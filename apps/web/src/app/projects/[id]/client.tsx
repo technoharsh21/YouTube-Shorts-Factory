@@ -30,6 +30,31 @@ type Analysis = {
   artifacts: { id: string; kind: string; size_bytes: number | null }[];
 };
 
+type CandidateRun = {
+  id: string;
+  source_id: string;
+  status: string;
+  requirements: Record<string, unknown>;
+  counts: Record<string, number> | null;
+  error: string | null;
+  created_at: string;
+};
+
+type Candidate = {
+  id: string;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  text: string;
+  status: string;
+  ai_evaluation: Record<string, unknown> | null;
+  final_score: number | null;
+  rank: number | null;
+  rejection_reason: string | null;
+};
+
+const RUN_DONE = ["completed", "failed", "cancelled"];
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, init);
   const body = await res.json().catch(() => ({}));
@@ -47,6 +72,10 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
+  const [runs, setRuns] = useState<Record<string, CandidateRun[]>>({});
+  const [runCandidates, setRunCandidates] = useState<
+    Record<string, Candidate[]>
+  >({});
 
   const refresh = useCallback(async () => {
     try {
@@ -59,25 +88,52 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
         ] as const),
       );
       setAnalyses(Object.fromEntries(entries));
+      const runEntries = await Promise.all(
+        list.map(async (s) => [
+          s.id,
+          await api<CandidateRun[]>(`/sources/${s.id}/candidate-runs`),
+        ] as const),
+      );
+      const runsMap = Object.fromEntries(runEntries);
+      setRuns(runsMap);
+      // Load ranked candidates for each source's latest finished run.
+      const need = Object.values(runsMap)
+        .map((rs) => rs.find((r) => RUN_DONE.includes(r.status)))
+        .filter((r): r is CandidateRun =>
+          Boolean(r && !runCandidates[r.id]),
+        );
+      if (need.length > 0) {
+        const cEntries = await Promise.all(
+          need.map(async (r) => [
+            r.id,
+            await api<Candidate[]>(`/candidate-runs/${r.id}/candidates`),
+          ] as const),
+        );
+        setRunCandidates((prev) => ({ ...prev, ...Object.fromEntries(cEntries) }));
+      }
       setError(null);
     } catch (e) {
       setError(String(e));
     }
-  }, [projectId]);
+  }, [projectId, runCandidates]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // Poll while any stage is active
+  // Poll while any analysis stage or candidate run is active
   useEffect(() => {
-    const active = Object.values(analyses).some((a) =>
-      a.stages.some((s) => s.status === "PENDING" || s.status === "RUNNING"),
-    );
+    const active =
+      Object.values(analyses).some((a) =>
+        a.stages.some((s) => s.status === "PENDING" || s.status === "RUNNING"),
+      ) ||
+      Object.values(runs).some((rs) =>
+        rs.some((r) => !RUN_DONE.includes(r.status)),
+      );
     if (!active) return;
     const t = setInterval(() => void refresh(), 2000);
     return () => clearInterval(t);
-  }, [analyses, refresh]);
+  }, [analyses, runs, refresh]);
 
   async function importSource() {
     setBusy(true);
@@ -101,6 +157,23 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     setError(null);
     try {
       await api(`/sources/${id}/analyze`, { method: "POST" });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function findMoments(id: string) {
+    setError(null);
+    try {
+      await api("/candidate-runs/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_id: id,
+          requirements: { count: 5 },
+        }),
+      });
       await refresh();
     } catch (e) {
       setError(String(e));
@@ -200,6 +273,86 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                 Artifacts: {a.artifacts.map((ar) => ar.kind).join(", ")}
               </p>
             )}
+
+            {/* Phase 3: candidate moments (no review/approval UI) */}
+            <div style={{ marginTop: 10 }}>
+              <button onClick={() => void findMoments(s.id)}>
+                Find moments
+              </button>
+              {(runs[s.id] ?? []).map((run) => {
+                const cands = runCandidates[run.id];
+                const counts = run.counts
+                  ? Object.entries(run.counts)
+                      .map(([k, v]) => `${k}=${v}`)
+                      .join(" · ")
+                  : "";
+                return (
+                  <div
+                    key={run.id}
+                    style={{
+                      marginTop: 8,
+                      borderTop: "1px dashed #bbb",
+                      paddingTop: 8,
+                    }}
+                  >
+                    <p style={{ fontSize: 13, margin: "0 0 6px" }}>
+                      Run <b>{run.status}</b>
+                      {counts ? ` · ${counts}` : ""}
+                      {run.error ? ` · error: ${run.error}` : ""}
+                    </p>
+                    {cands && cands.length > 0 && (
+                      <table style={{ fontSize: 13, width: "100%" }}>
+                        <thead>
+                          <tr>
+                            <th align="left">#</th>
+                            <th align="left">Score</th>
+                            <th align="left">Range</th>
+                            <th align="left">Status</th>
+                            <th align="left">Transcript</th>
+                            <th align="left">Reasoning</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {cands.map((c) => {
+                            const ev = c.ai_evaluation as
+                              | { reasoning?: string; recommendation?: string }
+                              | null;
+                            return (
+                              <tr key={c.id}>
+                                <td>{c.rank ?? "—"}</td>
+                                <td>
+                                  {c.final_score != null
+                                    ? c.final_score.toFixed(3)
+                                    : "—"}
+                                </td>
+                                <td>
+                                  {c.start_s.toFixed(1)}–{c.end_s.toFixed(1)}s
+                                  {" ("}
+                                  {c.duration_s.toFixed(1)}s)
+                                </td>
+                                <td>{c.status}</td>
+                                <td style={{ maxWidth: 320 }}>
+                                  {c.text.slice(0, 120)}
+                                  {c.text.length > 120 ? "…" : ""}
+                                </td>
+                                <td style={{ maxWidth: 320 }}>
+                                  {c.rejection_reason
+                                    ? `rejected: ${c.rejection_reason}`
+                                    : ev?.reasoning ?? ""}
+                                  {ev?.recommendation
+                                    ? ` [${ev.recommendation}]`
+                                    : ""}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         );
       })}

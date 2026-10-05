@@ -114,3 +114,17 @@ token-timestamp behavior, not media/normalization. Transcript schema bumped
 to v2 with explicit invariants (timestamps bounded by `source_duration_s`),
 documented clamping via persisted `timestamps_clamped`, drop of segments
 starting past audio end, and hard pydantic rejection of ordering violations.
+
+## ADR-015 — Deterministic candidate pipeline with AI-as-evaluator
+Status: Accepted (Phase 3)
+
+See `docs/adr/ADR-015-deterministic-candidate-pipeline.md`.
+
+Moment selection is five chained jobs (`generate → deduplicate → evaluate →
+score → rank`), each keyed `candidate:{run_id}:{stage}`. The LLM is confined
+to the `evaluate` stage and judges pre-built candidates by ID — it never
+supplies timestamps. Every candidate boundary is traceable to transcript or
+scene data; invalid AI references fail validation. `visual_interest` is
+always null (no visual AI yet); weights renormalise around unavailable
+signals. Providers are swappable; `none` produces an honest gap. Losers are
+retained with rejection reasons; shortages are reported, not fabricated.

@@ -126,6 +126,82 @@ MIGRATIONS: dict[int, str] = {
     ALTER TABLE artifacts ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
     CREATE INDEX ix_artifacts_source ON artifacts(source_id, kind);
     """,
+    3: """
+    -- Phase 3: candidate engine (runs, candidates, AI evaluation provenance).
+
+    CREATE TABLE candidate_runs (
+        id                     TEXT PRIMARY KEY,
+        project_id             TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id              TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        source_sha256          TEXT NOT NULL,
+        requirements_json      TEXT NOT NULL,
+        requirements_fingerprint TEXT NOT NULL,
+        status                 TEXT NOT NULL DEFAULT 'pending'
+                               CHECK (status IN ('pending','generating',
+                                                 'deduplicating','evaluating',
+                                                 'scoring','ranking',
+                                                 'completed','failed','cancelled')),
+        counts_json            TEXT NOT NULL DEFAULT '{}',
+        error                  TEXT,
+        created_at             TEXT NOT NULL,
+        updated_at             TEXT NOT NULL
+    );
+    CREATE INDEX ix_candidate_runs_source ON candidate_runs(source_id);
+    CREATE INDEX ix_candidate_runs_project ON candidate_runs(project_id);
+
+    CREATE TABLE candidates (
+        id                            TEXT PRIMARY KEY,
+        run_id                        TEXT NOT NULL REFERENCES candidate_runs(id) ON DELETE CASCADE,
+        project_id                    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id                     TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        source_sha256                 TEXT NOT NULL,
+        start_s                       REAL NOT NULL CHECK (start_s >= 0),
+        end_s                         REAL NOT NULL CHECK (end_s > start_s),
+        duration_s                    REAL NOT NULL CHECK (duration_s > 0),
+        transcript_segment_ids_json   TEXT NOT NULL,
+        scene_ids_json                TEXT NOT NULL DEFAULT '[]',
+        text                          TEXT NOT NULL DEFAULT '',
+        generation_method             TEXT NOT NULL DEFAULT 'transcript_window',
+        generation_config_json        TEXT NOT NULL DEFAULT '{}',
+        source_analysis_version_json  TEXT NOT NULL DEFAULT '{}',
+        status                        TEXT NOT NULL
+                                      CHECK (status IN ('proposed','duplicate',
+                                                        'evaluated','scored',
+                                                        'ranked','selected',
+                                                        'rejected')),
+        signals_json                  TEXT,
+        ai_evaluation_json            TEXT,
+        final_score                   REAL,
+        score_breakdown_json          TEXT,
+        rank                          INTEGER CHECK (rank IS NULL OR rank >= 1),
+        rejection_reason              TEXT,
+        created_at                    TEXT NOT NULL,
+        -- never drop a candidate without recording why
+        CHECK (status NOT IN ('duplicate','rejected')
+               OR rejection_reason IS NOT NULL)
+    );
+    CREATE INDEX ix_candidates_run ON candidates(run_id);
+    CREATE INDEX ix_candidates_source ON candidates(source_id);
+
+    -- Provenance of every AI call (provider/model/prompt version), incl.
+    -- failures — the evaluation half of the provenance chain.
+    CREATE TABLE ai_jobs (
+        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id             TEXT NOT NULL REFERENCES candidate_runs(id) ON DELETE CASCADE,
+        provider           TEXT NOT NULL,
+        model              TEXT NOT NULL,
+        prompt_id          TEXT NOT NULL,
+        prompt_version     INTEGER NOT NULL,
+        candidate_ids_json TEXT NOT NULL,
+        status             TEXT NOT NULL CHECK (status IN ('succeeded',
+                                                           'partial','failed')),
+        attempts           INTEGER NOT NULL CHECK (attempts >= 0),
+        prompt_chars       INTEGER,
+        error              TEXT,
+        created_at         TEXT NOT NULL
+    );
+    CREATE INDEX ix_ai_jobs_run ON ai_jobs(run_id);
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

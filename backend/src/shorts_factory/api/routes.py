@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
+from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.database import Database
 from ..db.repos import (
+    AiJobRepository,
     ArtifactRepository,
+    CandidateRepository,
+    CandidateRunRepository,
     ProjectRepository,
     SourceVideoRepository,
 )
@@ -22,11 +29,20 @@ from ..media.ingest import (
     UnsupportedFormatError,
 )
 from ..models import SourceVideo
-from ..pipeline import STAGE_ORDER, enqueue_analysis
+from ..pipeline import (
+    CANDIDATE_STAGE_ORDER,
+    STAGE_ORDER,
+    enqueue_analysis,
+    enqueue_candidate_run,
+)
 from ..storage.layout import StorageLayout
 from .schemas import (
     AnalysisStatusResponse,
     ArtifactResponse,
+    CandidateResponse,
+    CandidateRunCreate,
+    CandidateRunResponse,
+    CandidateRunStartResponse,
     HealthResponse,
     JobCreate,
     JobResponse,
@@ -278,6 +294,18 @@ def analysis_status(source_id: str) -> AnalysisStatusResponse:
     )
 
 
+@_sources.get("/{source_id}/candidate-runs",
+              response_model=list[CandidateRunResponse])
+def list_source_candidate_runs(source_id: str) -> list[CandidateRunResponse]:
+    """Candidate runs for a source, newest first (includes losers/runs)."""
+    assert _db is not None
+    if SourceVideoRepository(_db).get(source_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    return [_run_response(r)
+            for r in CandidateRunRepository(_db).list_for_source(source_id)]
+
+
 # ---------------------------------------------------------------------------
 # Jobs
 # ---------------------------------------------------------------------------
@@ -360,9 +388,155 @@ def queue_status() -> QueueStatusResponse:
     return QueueStatusResponse(running_job_id=s.running_job_id, queued_count=s.queued_count)
 
 
+# ---------------------------------------------------------------------------
+# Candidate runs (Phase 3)
+# ---------------------------------------------------------------------------
+
+_runs = APIRouter(prefix="/candidate-runs", tags=["candidates"])
+
+
+def _run_response(run: dict) -> CandidateRunResponse:
+    return CandidateRunResponse(
+        id=run["id"], project_id=run["project_id"],
+        source_id=run["source_id"], source_sha256=run["source_sha256"],
+        requirements=run["requirements"],
+        requirements_fingerprint=run["requirements_fingerprint"],
+        status=run["status"], counts=run["counts"], error=run["error"],
+        created_at=run["created_at"], updated_at=run["updated_at"],
+    )
+
+
+def _job_response(job) -> JobResponse:
+    return JobResponse(
+        id=job.id, project_id=job.project_id, type=job.type,
+        status=job.status.value, progress=job.progress,
+        attempt=job.attempt, max_attempts=job.max_attempts,
+        worker_id=job.worker_id, cancel_requested=job.cancel_requested,
+        error=job.error, input=job.input, output=job.output,
+        created_at=job.created_at, updated_at=job.updated_at,
+        started_at=job.started_at, finished_at=job.finished_at,
+    )
+
+
+def _candidate_response(c) -> CandidateResponse:
+    return CandidateResponse(
+        id=c.candidate_id, run_id=c.run_id, project_id=c.project_id,
+        source_id=c.source_id, start_s=c.start_s, end_s=c.end_s,
+        duration_s=c.duration_s,
+        transcript_segment_ids=c.transcript_segment_ids,
+        scene_ids=c.scene_ids, text=c.text, status=c.status,
+        signals=c.signals.model_dump() if c.signals else None,
+        ai_evaluation=c.ai_evaluation, final_score=c.final_score,
+        score_breakdown=c.score_breakdown, rank=c.rank,
+        rejection_reason=c.rejection_reason,
+        created_at=c.created_at.isoformat(),
+    )
+
+
+@_runs.post("/", response_model=CandidateRunStartResponse,
+            status_code=status.HTTP_202_ACCEPTED)
+def start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
+    """Create + enqueue a candidate run. Requires completed analysis."""
+    assert _db is not None and _queue is not None
+    src = SourceVideoRepository(_db).get(body.source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    # Business validation: all five analysis stages COMPLETED.
+    jobs = _queue.latest_jobs_for_source(src.id, list(STAGE_ORDER))
+    incomplete = [
+        stage for stage in STAGE_ORDER
+        if jobs.get(stage) is None
+        or jobs[stage].status.value != "COMPLETED"
+    ]
+    if incomplete:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"analysis not complete; stages pending: "
+                   f"{', '.join(incomplete)}")
+    if not src.sha256:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="source has no content hash")
+
+    try:
+        req = ShortRequirements.model_validate(body.requirements)
+    except ValidationError as exc:
+        # JSON-safe error list (exc.errors() may embed exception objects).
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=json.loads(exc.json())) from exc
+
+    runs = CandidateRunRepository(_db)
+    # Idempotent join: an unfinished run with the same fingerprint continues.
+    fingerprint = req.config_fingerprint()
+    for existing_run in runs.list_for_source(src.id):
+        if (existing_run["requirements_fingerprint"] == fingerprint
+                and existing_run["status"] not in
+                ("completed", "failed", "cancelled")):
+            jobs_map = _queue.latest_jobs_for_source(src.id, list(CANDIDATE_STAGE_ORDER))
+            active_job = next(
+                (j for j in jobs_map.values()
+                 if j.status.value in ("PENDING", "RUNNING", "RETRYING")),
+                None)
+            if active_job is not None:
+                return CandidateRunStartResponse(
+                    run=_run_response(existing_run),
+                    job=_job_response(active_job))
+
+    run = runs.create(
+        project_id=src.project_id, source_id=src.id,
+        source_sha256=src.sha256,
+        requirements=req.model_dump(),
+        requirements_fingerprint=fingerprint)
+    job = enqueue_candidate_run(_queue, run["id"], src.project_id,
+                                src.id, req)
+    log.info("candidate run started", extra={"context": {
+        "run_id": run["id"], "source_id": src.id}})
+    return CandidateRunStartResponse(run=_run_response(run),
+                                     job=_job_response(job))
+
+
+@_runs.get("/{run_id}", response_model=CandidateRunResponse)
+def get_candidate_run(run_id: str) -> CandidateRunResponse:
+    assert _db is not None
+    run = CandidateRunRepository(_db).get(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="candidate run not found")
+    return _run_response(run)
+
+
+@_runs.get("/{run_id}/candidates", response_model=list[CandidateResponse])
+def list_run_candidates(run_id: str,
+                        limit: int = 200) -> list[CandidateResponse]:
+    """All candidates incl. losers (dedup/rejected) — inspectable."""
+    assert _db is not None
+    run = CandidateRunRepository(_db).get(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="candidate run not found")
+    cands = CandidateRepository(_db).list_for_run(run_id)
+    # Ranked first (by rank), then unranked by score/start.
+    cands.sort(key=lambda c: (c.rank is None, c.rank or 0,
+                              -(c.final_score or 0.0), c.start_s))
+    return [_candidate_response(c) for c in cands[:limit]]
+
+
+@_runs.get("/{run_id}/provenance", response_model=list[dict])
+def run_provenance(run_id: str) -> list[dict]:
+    """AI call provenance (provider/model/prompt version, incl. failures)."""
+    assert _db is not None
+    run = CandidateRunRepository(_db).get(run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="candidate run not found")
+    return AiJobRepository(_db).list_for_run(run_id)
+
+
 # Wire sub-routers into main
 router = APIRouter()
 router.include_router(_router)  # health
 router.include_router(_projects)
 router.include_router(_sources)
 router.include_router(_jobs)
+router.include_router(_runs)

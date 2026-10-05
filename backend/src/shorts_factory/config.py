@@ -36,11 +36,29 @@ class Settings(BaseSettings):
     media_root: Path = Path("storage/media")
     temp_dir: Path = Path("storage/tmp")
 
-    # AI provider (interfaces only in Phase 2; no provider is invoked yet)
-    ai_provider: str = "none"  # none|qwen|gemini|ollama|openai-compatible
+    # AI provider (Phase 3: providers are live; keys never logged)
+    ai_provider: str = "none"  # none|mock|qwen|gemini|ollama|openai-compatible
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: SecretStr | None = None
+    #: Bounded AI retries when output fails validation (spec §13).
+    ai_max_retries: int = Field(default=2, ge=0, le=5)
+    #: Max candidates sent in one evaluation call (context size control).
+    ai_eval_batch_size: int = Field(default=8, ge=1, le=50)
+
+    # Candidate engine (Phase 3) — window generation defaults documented in
+    # candidates/windows.py; chunking in candidates/chunking.py.
+    candidate_target_duration_s: float = Field(default=30.0, gt=0)
+    candidate_min_duration_s: float = Field(default=15.0, gt=0)
+    candidate_max_duration_s: float = Field(default=60.0, gt=0)
+    candidate_overlap_s: float = Field(default=5.0, ge=0)
+    candidate_context_padding_s: float = Field(default=5.0, ge=0, le=120)
+    candidate_scene_snap_s: float = Field(default=1.0, ge=0, le=10)
+    candidate_chunk_max_segments: int = Field(default=40, ge=2, le=500)
+    candidate_chunk_overlap_segments: int = Field(default=5, ge=0, le=100)
+    candidate_dedup_iou_threshold: float = Field(default=0.6, gt=0, le=1)
+    candidate_dedup_containment_threshold: float = Field(
+        default=0.85, gt=0, le=1)
 
     # Media tools (paths configurable; resolved via PATH when bare)
     ffmpeg_path: str = "ffmpeg"

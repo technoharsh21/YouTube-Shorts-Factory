@@ -46,12 +46,13 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 2, 2026-10-05)
+## Current implementation (Phase 3, 2026-10-05)
 
-Monorepo: `apps/web` (Projects UI wired to API; other routes placeholder) +
-`backend` (Python). Entry points: `ssf-api` (FastAPI :8750), `ssf-worker`
-(CompositeRunner: test handlers + five real analysis stages).
-State: SQLite (WAL, schema v2) with migrations; persistent job queue with
+Monorepo: `apps/web` (Projects UI wired to API incl. Phase 3 candidate
+table; other routes placeholder) + `backend` (Python). Entry points:
+`ssf-api` (FastAPI :8750), `ssf-worker` (CompositeRunner: test handlers +
+five analysis stages + five candidate stages).
+State: SQLite (WAL, schema v3) with migrations; persistent job queue with
 6-state machine, retries, cancellation, idempotency, stale-recovery (ADR-012).
 Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
 with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
@@ -59,11 +60,23 @@ with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
 PySceneDetect scenes. Five chained jobs keyed
 `pipeline:{source_id}:{stage}`; artifacts reused via checksum + config
 fingerprint (ADR-013). CPU-only stack, `av>=12,<15` pinned (ADR-014).
+Candidate engine (Phase 3, see `PHASE_3_REPORT.md`, ADR-015): deterministic
+semantic windows from transcript segments (+ scene snapping), chunked AI
+context, temporal-IoU dedup, renormalizing weighted scoring, honest ranking
+— five chained jobs keyed `candidate:{run_id}:{stage}`. AI is evaluator-only:
+judges candidate IDs, never supplies timestamps; `visual_interest` recorded
+null (no visual AI yet). Providers: none/mock/ollama/openai-compatible
+(Qwen/Webelight)/gemini, keys SecretStr never logged; versioned markdown
+prompts packaged under `ai/prompts/` (deviation: not a top-level `prompts/`
+dir).
 Config: `SSF_`-prefixed env vars (incl. `SSF_WHISPER_*`, ffmpeg paths,
-scene threshold), `.env.example` documents all.
-Tests: 109 pytest (synthetic media fixtures, mocked ASR/scenes where needed),
-ruff + mypy strict + tsc clean. Real e2e verified on CPU: 6 s clip,
-5/5 stages, 3.1 s total.
+scene threshold, `SSF_AI_*`, candidate duration/IoU), `.env.example`
+documents all.
+Tests: 186 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
++ tsc clean. Real e2e on CPU: 32 s 4-scene multi-moment clip, all 10 stages
+COMPLETED, mock provider, 11.3 s analysis + 0.2 s candidate pipeline; crash
+kill mid-transcribe recovered (attempt 2); re-analysis reused artifacts in
+0.1 s.
 
 ## Critical architecture
 

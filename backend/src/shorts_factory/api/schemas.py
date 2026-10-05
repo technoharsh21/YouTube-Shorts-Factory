@@ -113,3 +113,53 @@ class AnalysisStatusResponse(BaseModel):
     source_status: str
     stages: list[StageStatusResponse]
     artifacts: list[ArtifactResponse]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: candidate engine
+# ---------------------------------------------------------------------------
+
+
+class CandidateRunCreate(BaseModel):
+    source_id: str = Field(min_length=1)
+    requirements: dict[str, Any] = Field(default_factory=dict)
+
+
+class CandidateRunResponse(BaseModel):
+    id: str
+    project_id: str
+    source_id: str
+    source_sha256: str
+    requirements: dict[str, Any]
+    requirements_fingerprint: str
+    status: str
+    counts: dict[str, Any]
+    error: str | None
+    created_at: str
+    updated_at: str
+
+
+class CandidateResponse(BaseModel):
+    id: str
+    run_id: str
+    project_id: str
+    source_id: str
+    start_s: float
+    end_s: float
+    duration_s: float
+    transcript_segment_ids: list[str]
+    scene_ids: list[str]
+    text: str
+    status: str
+    signals: dict[str, Any] | None
+    ai_evaluation: dict[str, Any] | None
+    final_score: float | None
+    score_breakdown: dict[str, Any] | None
+    rank: int | None
+    rejection_reason: str | None
+    created_at: str
+
+
+class CandidateRunStartResponse(BaseModel):
+    run: CandidateRunResponse
+    job: JobResponse

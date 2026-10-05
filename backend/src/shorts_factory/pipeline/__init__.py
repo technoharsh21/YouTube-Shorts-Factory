@@ -11,6 +11,12 @@ artifacts (missing file or checksum mismatch) are invalidated and rebuilt.
 Design documented in ADR-013.
 """
 
+from .candidates import (
+    CANDIDATE_STAGE_ORDER,
+    CandidateDeps,
+    CandidateRunner,
+    enqueue_candidate_run,
+)
 from .stages import (
     STAGE_ORDER,
     StageDeps,
@@ -18,4 +24,13 @@ from .stages import (
     enqueue_analysis,
 )
 
-__all__ = ["STAGE_ORDER", "StageDeps", "StageRunner", "enqueue_analysis"]
+__all__ = [
+    "STAGE_ORDER",
+    "CANDIDATE_STAGE_ORDER",
+    "StageDeps",
+    "StageRunner",
+    "enqueue_analysis",
+    "CandidateDeps",
+    "CandidateRunner",
+    "enqueue_candidate_run",
+]

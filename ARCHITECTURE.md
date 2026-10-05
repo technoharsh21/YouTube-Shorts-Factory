@@ -154,9 +154,9 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (Phase 2, 2026-10-05)
+## Implementation status (Phase 3, 2026-10-05)
 
-Implemented per ADR-010/011/012/013/014:
+Implemented per ADR-010/011/012/013/014/015:
 
 - `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
   and `/projects/[id]` (source import, media info, Start Analysis, live
@@ -165,16 +165,23 @@ Implemented per ADR-010/011/012/013/014:
 - `backend/` — Python 3.12 package `shorts_factory` with two processes:
   - `ssf-api`: FastAPI on 127.0.0.1:8750 — health (incl. `ffmpeg_available`),
     projects, source import/inspect (`/sources/import`, `/sources/{id}`,
-    `/sources/{id}/analyze`, `/sources/{id}/analysis`), job
+    `/sources/{id}/analyze`, `/sources/{id}/analysis`,
+    `/sources/{id}/candidate-runs`), candidate runs
+    (`POST /candidate-runs/` with idempotent join + completed-analysis gate,
+    `GET /candidate-runs/{id}`, `/{id}/candidates`, `/{id}/provenance`), job
     enqueue/list/get/cancel, queue status. The API process never executes jobs.
   - `ssf-worker`: persistent-queue executor running a `CompositeRunner`:
-    `test.*` handlers (Phase 1 semantics proofs) plus the five real analysis
-    stages via `StageRunner` (blocking work in `asyncio.to_thread`).
+    `test.*` handlers (Phase 1 semantics proofs), the five real analysis
+    stages via `StageRunner`, and the five candidate stages via
+    `CandidateRunner` (blocking work in `asyncio.to_thread` for both).
+    Startup recovery requeues jobs left RUNNING by a crash.
 - `backend/src/shorts_factory/` modules: `config`, `logging_setup`,
-  `storage/layout`, `db/database` (migrations to schema v2: source size,
-  sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json`),
+  `storage/layout`, `db/database` (migrations to schema v3: source size,
+  sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json`;
+  v3 adds `candidate_runs`, `candidates`, `ai_jobs`),
   `db/repos`, `models`, `jobs/queue`, `jobs/runner`, `api/`, `worker/`,
-  plus Phase 2's `media/` and `pipeline/`:
+  plus Phase 2's `media/` and `pipeline/`, and Phase 3's
+  `candidates/` and `ai/`:
   - `media/ingest` — source import: traversal guard, full-file SHA-256,
     duplicate detection by content hash, immutable copy (never video bytes
     in SQLite), rollback on failure.
@@ -194,12 +201,30 @@ Implemented per ADR-010/011/012/013/014:
     scene.detect`, idempotency key `pipeline:{source_id}:{stage}`, artifact
     reuse guarded by SHA-256 re-verification + config fingerprint (corrupt
     artifacts rebuilt), stage-weighted progress.
+  - `candidates/` (Phase 3, ADR-015) — `requirements` (typed user requests,
+    extensible content_type slugs), `model` (typed `Candidate` +
+    `CandidateSignals`, validated status enum, never dropped without a
+    reason), `windows` (deterministic semantic window generation on segment
+    boundaries w/ overlap + scene snapping — no blind N-second splits),
+    `chunking` (overlapping transcript chunks with absolute segment IDs),
+    `boundary` (segment-ID/word-index resolution, clamped, invalid refs
+    rejected), `signals` (raw deterministic evidence + minimal prefilter),
+    `dedup` (temporal IoU 0.6 / containment 0.85, strongest survives,
+    reason stored), `scoring` (weighted mean over available signals,
+    missing renormalised never fabricated, breakdown stored), `ranking`
+    (top-N, losers kept, shortage reported).
+  - `ai/` (Phase 3) — `providers` (`LLMProvider` protocol + factory:
+    none/mock/ollama/openai-compatible (Qwen/Webelight)/gemini; keys are
+    `SecretStr`, never logged), `evaluation` (LLM → JSON extract → Pydantic
+    → business validation → normalization pipeline, bounded retries carrying
+    validation errors), `registry` (versioned markdown prompts with
+    frontmatter, packaged at `ai/prompts/`), `schemas` (validated AI output).
 - Storage: media files on filesystem under `SSF_MEDIA_ROOT/projects/<id>/`
   (source/, analysis/{audio/, media-info.json, <id>.transcript.json,
   <id>.scenes.json}, ai_jobs, ai_results,
   scripts, narration, renders, metadata, logs, tmp). SQLite stores only
   metadata + artifact references.
 
-Not yet built (later phases): AI moment selection/scoring, candidate engine,
-representative frames, AI providers, TTS, renderer, subtitles/thumbnails,
-YouTube integration, offline-AI transfer, analytics.
+Not yet built (Phase 4+): TTS, renderer, subtitles, thumbnails, YouTube OAuth,
+YouTube upload, scheduling, OpenShorts integration, analytics, final Short
+approval workflow.

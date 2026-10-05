@@ -1,5 +1,52 @@
 # Changelog
 
+## Phase 3 — Candidate Engine + Moment Selection (2026-10-05)
+
+Added:
+- ADR-015 (deterministic candidate pipeline, AI confined to `evaluate`
+  stage and judges candidates by ID — never supplies timestamps) in
+  `docs/adr/`
+- `backend/src/shorts_factory/candidates/`: `requirements` (typed
+  `ShortRequirements`, extensible content_type slugs, min≥max rejected),
+  `model` (typed `Candidate` + signals, status enum, never dropped without
+  a reason), `windows` (deterministic semantic windows on transcript-segment
+  boundaries with configurable target/min/max/overlap + scene snapping —
+  no blind N-second splits), `chunking` (overlapping transcript chunks
+  with absolute segment IDs), `boundary` (segment-ID/word-index resolution,
+  clamped, invalid refs raise), `signals` (raw deterministic evidence,
+  None for unmeasurable; minimal prefilter), `dedup` (temporal IoU 0.6 /
+  containment 0.85, strongest survives, reason stored, no LLM), `scoring`
+  (`weighted_mean(available) − duplicate_penalty`, missing signals'
+  weights renormalised never fabricated, breakdown stored), `ranking`
+  (top-N, losers retained, shortage reported honestly)
+- `backend/src/shorts_factory/ai/`: `providers` (`LLMProvider` protocol +
+  factory: none/mock/ollama/openai-compatible (Qwen/Webelight)/gemini;
+  keys `SecretStr`, never logged), `evaluation` (LLM → JSON extract →
+  Pydantic → business validation → normalization → persistence; bounded
+  retries carry validation errors), `registry` (versioned markdown prompts
+  with frontmatter, packaged at `ai/prompts/` — deviation from top-level
+  `prompts/`, documented in PROMPT_REGISTRY.md), `schemas` (validated AI
+  output; `visual_interest` recorded null, never faked)
+- `pipeline/candidates.py`: five chained queue jobs
+  (`generate → deduplicate → evaluate → score → rank`) keyed
+  `candidate:{run_id}:{stage}`; `CandidateRunner`; `enqueue_candidate_run`
+  with idempotent join (`requirements_fingerprint`)
+- DB migration v3: `candidate_runs` (9-state machine), `candidates`
+  (CHECK: duplicate/rejected require `rejection_reason`), `ai_jobs`
+  (provider/model/prompt version/attempts/chars per call) + indexes
+- API: `POST /candidate-runs/` (409 until analysis complete; idempotent
+  join), `GET /candidate-runs/{id}` + `/candidates` + `/provenance`,
+  `GET /sources/{id}/candidate-runs`
+- Projects UI: candidate-results table on project detail (rank, score,
+  range, status, rejection reason)
+- 74 new backend tests (186 total, 1 SSF_E2E-gated). Full Phase 1+2 suite
+  green. ruff + mypy strict (43 files) + tsc clean
+- Real local e2e: 32 s 4-scene multi-moment clip — 10 stages COMPLETED
+  (11.3 s analysis + 0.2 s candidate pipeline, mock provider); crash test:
+  worker SIGKILLed mid-transcribe, restarted worker recovered the stage
+  (attempt 2) and completed a cross-process candidate run — see
+  `PHASE_3_REPORT.md`
+
 ## Phase 2 verification fix — transcript timestamp invariants (2026-10-05)
 
 Fixed:

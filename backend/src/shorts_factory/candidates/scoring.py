@@ -1,0 +1,108 @@
+"""Deterministic final scoring — per docs/QUALITY_MODEL.md.
+
+``final_score = weighted_mean(available quality signals) − duplicate_penalty``
+
+Separation is deliberate (spec §14):
+- AI confidence stays inside ``ai_evaluation`` (never folded in here),
+- deterministic signals stay in ``signals``,
+- this module only *combines* them; every component is recorded in
+  ``score_breakdown``.
+
+Unavailable signals are NOT fabricated: their weight is dropped and the
+remaining weights are renormalised, and the breakdown lists exactly which
+signals were missing. Weights are configurable and fingerprinted.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from ..media.hashing import stable_fingerprint
+from .model import Candidate
+
+
+class ScoringWeights(BaseModel):
+    #: Weights apply to signals on a 0..1 scale. Values are relative; they
+    #: do not need to sum to 1 (renormalised over available signals).
+    hook_strength: float = Field(default=0.25, ge=0)
+    visual_interest: float = Field(default=0.10, ge=0)
+    audio_clarity: float = Field(default=0.10, ge=0)
+    context_completeness: float = Field(default=0.15, ge=0)
+    novelty: float = Field(default=0.10, ge=0)
+    narration_fit: float = Field(default=0.05, ge=0)
+    duration_fit: float = Field(default=0.25, ge=0)
+    duplicate_penalty: float = Field(default=0.20, ge=0, le=1)
+
+    def config_fingerprint(self) -> str:
+        return stable_fingerprint(self.model_dump())
+
+
+def _signal_values(candidate: Candidate) -> dict[str, float | None]:
+    """Gather each quality signal value from its proper home.
+
+    AI-produced values come from the *validated* evaluation dict; raw None
+    means unavailable (never 0).
+    """
+    ai = candidate.ai_evaluation or {}
+    sig = candidate.signals
+
+    def ai_val(name: str) -> float | None:
+        v = ai.get(name)
+        return float(v) if isinstance(v, (int, float)) else None
+
+    audio_clarity: float | None
+    if sig is None or sig.audio_available is None:
+        audio_clarity = None
+    else:
+        # Deterministic proxy: audio extracted + speech actually present.
+        audio_clarity = 1.0 if (sig.audio_available and (sig.word_count or 0) > 0) else 0.0
+
+    return {
+        "hook_strength": ai_val("hook_strength"),
+        "visual_interest": ai_val("visual_interest"),  # normally None (no visual AI)
+        "audio_clarity": audio_clarity,
+        "context_completeness": ai_val("context_completeness"),
+        "novelty": ai_val("novelty"),
+        "narration_fit": ai_val("narration_fit"),
+        "duration_fit": sig.duration_fit if sig else None,
+    }
+
+
+def score_candidate(
+    candidate: Candidate,
+    weights: ScoringWeights,
+) -> None:
+    """Compute final_score + breakdown in place. Deterministic."""
+    values = _signal_values(candidate)
+    total_weight = 0.0
+    weighted_sum = 0.0
+    available: dict[str, float] = {}
+    missing: list[str] = []
+    for name, value in values.items():
+        w = getattr(weights, name)
+        if value is None or w == 0:
+            if value is None:
+                missing.append(name)
+            continue
+        total_weight += w
+        weighted_sum += w * value
+        available[name] = value
+
+    base = (weighted_sum / total_weight) if total_weight > 0 else 0.0
+
+    overlap = candidate.signals.overlap_ratio if candidate.signals else None
+    penalty = (weights.duplicate_penalty * (overlap or 0.0))
+
+    candidate.final_score = round(max(0.0, min(1.0, base - penalty)), 6)
+    breakdown: dict[str, Any] = {
+        "weights": weights.model_dump(),
+        "available_signals": available,
+        "missing_signals": missing,
+        "weight_total_used": round(total_weight, 6),
+        "base_score": round(base, 6),
+        "duplicate_penalty": round(penalty, 6),
+        "final_score": candidate.final_score,
+    }
+    candidate.score_breakdown = breakdown

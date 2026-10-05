@@ -13,13 +13,26 @@ import signal
 
 from ..config import Settings, get_settings
 from ..db.database import Database
-from ..db.repos import ArtifactRepository, SourceVideoRepository
+from ..db.repos import (
+    AiJobRepository,
+    ArtifactRepository,
+    CandidateRepository,
+    CandidateRunRepository,
+    SourceVideoRepository,
+)
 from ..jobs.queue import JobQueue
 from ..jobs.runner import PipelineRunner, TestRunner
 from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..models import Job
-from ..pipeline import STAGE_ORDER, StageDeps, StageRunner
+from ..pipeline import (
+    CANDIDATE_STAGE_ORDER,
+    STAGE_ORDER,
+    CandidateDeps,
+    CandidateRunner,
+    StageDeps,
+    StageRunner,
+)
 from ..storage.layout import StorageLayout
 
 log = get_logger("worker.main")
@@ -27,15 +40,25 @@ log = get_logger("worker.main")
 
 class CompositeRunner(PipelineRunner):
     """Dispatches by job type: ``test.*`` to the Phase 1 TestRunner,
-    everything else to the Phase 2 pipeline StageRunner."""
+    analysis stages to the Phase 2 StageRunner, candidate stages
+    (``generate/deduplicate/evaluate/score/rank``) to the Phase 3
+    CandidateRunner."""
 
-    def __init__(self, test_runner: TestRunner, stage_runner: StageRunner) -> None:
+    def __init__(
+        self,
+        test_runner: TestRunner,
+        stage_runner: StageRunner,
+        candidate_runner: CandidateRunner | None = None,
+    ) -> None:
         self._test = test_runner
         self._stages = stage_runner
+        self._candidates = candidate_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
             await self._stages.run(job, queue)
+        elif job.type in CANDIDATE_STAGE_ORDER and self._candidates is not None:
+            await self._candidates.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -62,9 +85,18 @@ async def amain(settings: Settings) -> None:
         settings=settings,
         media=media,
     )
+    candidate_deps = CandidateDeps(
+        sources=SourceVideoRepository(db),
+        artifacts=ArtifactRepository(db),
+        runs=CandidateRunRepository(db),
+        candidates=CandidateRepository(db),
+        ai_jobs=AiJobRepository(db),
+        settings=settings,
+    )
 
     def make_runner() -> PipelineRunner:
-        return CompositeRunner(TestRunner(), StageRunner(deps))
+        return CompositeRunner(
+            TestRunner(), StageRunner(deps), CandidateRunner(candidate_deps))
 
     queue = JobQueue(db, settings, make_runner=make_runner)
 

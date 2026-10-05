@@ -1,0 +1,259 @@
+"""LLM provider abstraction (no vendor SDKs — stdlib urllib only).
+
+Providers are selected by ``SSF_AI_PROVIDER``:
+
+- ``none``               → no provider (evaluation stage records the gap)
+- ``mock``               → deterministic offline provider for tests/e2e
+- ``ollama``             → local Ollama ``/api/chat`` (format=json)
+- ``openai-compatible``  → any OpenAI-compatible endpoint (Webelight/Qwen
+                           gateway, vLLM, llama.cpp server, …)
+- ``gemini``             → Google Generative Language API (JSON mode)
+
+Rules:
+- API keys come only from settings (``SecretStr``) and are NEVER logged,
+  included in exceptions, or persisted.
+- Providers are synchronous; callers run them in a thread.
+- Providers return raw text; ALL validation lives in ``evaluation.py``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Protocol
+
+from ..logging_setup import get_logger
+
+log = get_logger("ai.providers")
+
+HTTP_TIMEOUT_S = 120.0
+
+
+class ProviderError(RuntimeError):
+    """Provider failed. Message must never contain credentials."""
+
+
+class LLMProvider(Protocol):
+    name: str
+
+    def complete(self, system: str, user: str) -> str:
+        """One-shot JSON-oriented completion. Returns raw text."""
+        ...
+
+
+class _HttpProviderBase:
+    """Shared POST-JSON helper that scrubs the request from errors."""
+
+    def _post_json(self, url: str, payload: dict[str, object],
+                   headers: dict[str, str]) -> dict[str, object]:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body,
+            headers={"Content-Type": "application/json", **headers})
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            # Read the error body but never echo request headers/backoff
+            # URLs that may embed a key (Gemini puts key in the URL).
+            detail = ""
+            with contextlib.suppress(Exception):
+                detail = exc.read().decode("utf-8", errors="replace")[:400]
+            safe_url = _redact_url(url)
+            raise ProviderError(
+                f"{self.name}: HTTP {exc.code} from {safe_url}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            safe_url = _redact_url(url)
+            raise ProviderError(
+                f"{self.name}: request to {safe_url} failed: {exc}") from None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(
+                f"{self.name}: response is not JSON: {raw[:200]}") from exc
+        if not isinstance(parsed, dict):
+            raise ProviderError(f"{self.name}: response JSON is not an object")
+        return parsed
+
+    name: str
+
+
+def _redact_url(url: str) -> str:
+    """Strip query params (Gemini embeds ?key=… in the URL)."""
+    return url.split("?", 1)[0] if "generativelanguage" in url else url
+
+
+class OllamaProvider(_HttpProviderBase):
+    name = "ollama"
+
+    def __init__(self, model: str, base_url: str = "http://127.0.0.1:11434") -> None:
+        if not model:
+            raise ProviderError("ollama provider requires SSF_AI_MODEL")
+        self._model = model
+        self._base = base_url.rstrip("/")
+
+    def complete(self, system: str, user: str) -> str:
+        data = self._post_json(
+            f"{self._base}/api/chat",
+            {
+                "model": self._model,
+                "format": "json",
+                "stream": False,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            },
+            headers={},
+        )
+        msg = data.get("message")
+        if not isinstance(msg, dict) or "content" not in msg:
+            raise ProviderError("ollama: missing message.content in response")
+        return str(msg["content"])
+
+
+class OpenAICompatibleProvider(_HttpProviderBase):
+    """OpenAI chat-completions wire format (Qwen/Webelight gateway, vLLM…)."""
+
+    name = "openai-compatible"
+
+    def __init__(self, model: str, base_url: str,
+                 api_key: str | None = None) -> None:
+        if not model or not base_url:
+            raise ProviderError(
+                "openai-compatible provider requires SSF_AI_MODEL and SSF_AI_BASE_URL")
+        self._model = model
+        self._base = base_url.rstrip("/")
+        self._api_key = api_key
+
+    def complete(self, system: str, user: str) -> str:
+        headers: dict[str, str] = {}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        data = self._post_json(
+            f"{self._base}/chat/completions",
+            {
+                "model": self._model,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+            },
+            headers=headers,
+        )
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise ProviderError("openai-compatible: no choices in response")
+        first = choices[0]
+        msg = first.get("message") if isinstance(first, dict) else None
+        if not isinstance(msg, dict) or "content" not in msg:
+            raise ProviderError("openai-compatible: missing message.content")
+        return str(msg["content"])
+
+
+class GeminiProvider(_HttpProviderBase):
+    name = "gemini"
+
+    _API = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    def __init__(self, model: str, api_key: str) -> None:
+        if not model or not api_key:
+            raise ProviderError("gemini provider requires SSF_AI_MODEL and SSF_AI_API_KEY")
+        self._model = model
+        self._api_key = api_key
+
+    def complete(self, system: str, user: str) -> str:
+        data = self._post_json(
+            f"{self._API}/{self._model}:generateContent?key={self._api_key}",
+            {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
+            },
+            headers={},
+        )
+        # Key never appears in raised errors — _post_json redacts this URL.
+        if "error" in data:
+            raise ProviderError(f"gemini: {json.dumps(data['error'])[:300]}")
+        try:
+            data_any: Any = data
+            cand = data_any["candidates"][0]
+            parts = cand["content"]["parts"]
+            return "".join(str(p.get("text", "")) for p in parts)
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProviderError(f"gemini: unexpected response shape: {exc}") from None
+
+
+class MockProvider:
+    """Deterministic offline provider (tests + documented real e2e).
+
+    Understands ONLY the evaluation prompt shape produced by
+    ``evaluation.py`` (a JSON payload listing candidate_ids) and returns
+    plausible-but-mock scores derived from a stable hash of each
+    candidate_id — never random. Marked ``mock`` everywhere it lands.
+    """
+
+    name = "mock"
+
+    def complete(self, system: str, user: str) -> str:  # noqa: ARG002
+        import hashlib
+        import re
+
+        # Parse only the structured payload (after the "Candidates:"
+        # marker), not the whole prompt — the schema sample in the prompt
+        # body also contains candidate-looking text.
+        marker = user.rfind("Candidates:")
+        scope = user[marker:] if marker != -1 else user
+        ids = re.findall(r'"candidate_id"\s*:\s*"([^"]+)"', scope)
+        ids = [i for i in ids if "<" not in i]
+        if not ids:
+            # Not an evaluation payload — return an empty valid batch shape
+            # so malformed prompts fail loudly in validation, not here.
+            return json.dumps({"evaluations": [], "notes": "mock: no candidates"})
+        evals = []
+        for cid in sorted(set(ids)):
+            h = hashlib.sha256(cid.encode("utf-8")).digest()
+            base = h[0] / 255.0  # stable pseudo-score in 0..1
+            evals.append({
+                "candidate_id": cid,
+                "relevance_score": round(0.3 + 0.5 * base, 3),
+                "content_type_scores": {"interesting": round(0.2 + 0.6 * base, 3)},
+                "hook_strength": round(0.2 + 0.6 * (h[1] / 255.0), 3),
+                "visual_interest": None,  # mock has no visual access
+                "context_completeness": round(0.4 + 0.4 * (h[2] / 255.0), 3),
+                "novelty": round(0.1 + 0.5 * (h[3] / 255.0), 3),
+                "narration_fit": round(0.3 + 0.4 * (h[4] / 255.0), 3),
+                "reasoning": f"mock evaluation for {cid} (deterministic hash)",
+                "evidence_notes": "MOCK PROVIDER — no real model was called.",
+                "recommendation": "worth_test" if base > 0.4 else "weak",
+                "confidence": 0.5,
+            })
+        return json.dumps({
+            "evaluations": evals,
+            "notes": "generated by MockProvider — not a real model response",
+        })
+
+
+def make_provider(
+    provider: str,
+    *,
+    model: str = "",
+    base_url: str = "",
+    api_key: str | None = None,
+) -> LLMProvider | None:
+    """Factory from settings values. Returns None for ``none``."""
+    key = provider.strip().lower()
+    if key == "none" or not key:
+        return None
+    if key == "mock":
+        return MockProvider()
+    if key == "ollama":
+        return OllamaProvider(model=model, base_url=base_url or "http://127.0.0.1:11434")
+    if key in {"openai-compatible", "qwen", "webelight"}:
+        return OpenAICompatibleProvider(model=model, base_url=base_url, api_key=api_key)
+    if key == "gemini":
+        return GeminiProvider(model=model, api_key=api_key or "")
+    raise ProviderError(f"unknown ai_provider {provider!r}")

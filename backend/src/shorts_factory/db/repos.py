@@ -11,6 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from ..candidates.model import Candidate
 from ..models import Artifact, Project, SourceVideo
 from .database import Database
 
@@ -316,3 +317,292 @@ class ArtifactRepository:
                 "SELECT * FROM artifacts WHERE job_id = ? ORDER BY created_at", (job_id,)
             ).fetchall()
         return [_row_to_artifact(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: candidate engine persistence
+# ---------------------------------------------------------------------------
+
+def _row_to_candidate(row: Any) -> Candidate:
+    return Candidate(
+        candidate_id=row["id"],
+        run_id=row["run_id"],
+        project_id=row["project_id"],
+        source_id=row["source_id"],
+        source_sha256=row["source_sha256"],
+        start_s=row["start_s"],
+        end_s=row["end_s"],
+        duration_s=row["duration_s"],
+        transcript_segment_ids=json.loads(row["transcript_segment_ids_json"]),
+        scene_ids=json.loads(row["scene_ids_json"]),
+        text=row["text"],
+        generation_method=row["generation_method"],
+        generation_config=json.loads(row["generation_config_json"]),
+        source_analysis_version=json.loads(row["source_analysis_version_json"]),
+        created_at=datetime.fromisoformat(row["created_at"]),
+        status=row["status"],
+        signals=(
+            json.loads(row["signals_json"]) if row["signals_json"] else None),
+        ai_evaluation=(
+            json.loads(row["ai_evaluation_json"])
+            if row["ai_evaluation_json"] else None),
+        final_score=row["final_score"],
+        score_breakdown=(
+            json.loads(row["score_breakdown_json"])
+            if row["score_breakdown_json"] else None),
+        rank=row["rank"],
+        rejection_reason=row["rejection_reason"],
+    )
+
+
+def _candidate_to_row_fields(c: Candidate) -> tuple[Any, ...]:
+    return (
+        c.candidate_id, c.run_id, c.project_id, c.source_id, c.source_sha256,
+        c.start_s, c.end_s, c.duration_s,
+        json.dumps(c.transcript_segment_ids),
+        json.dumps(c.scene_ids),
+        c.text,
+        c.generation_method,
+        json.dumps(c.generation_config),
+        json.dumps(c.source_analysis_version),
+        c.status,
+        json.dumps(c.signals.model_dump()) if c.signals else None,
+        json.dumps(c.ai_evaluation) if c.ai_evaluation else None,
+        c.final_score,
+        json.dumps(c.score_breakdown) if c.score_breakdown else None,
+        c.rank,
+        c.rejection_reason,
+        c.created_at.isoformat(),
+    )
+
+
+_CANDIDATE_UPDATABLE = (
+    "status", "signals_json", "ai_evaluation_json", "final_score",
+    "score_breakdown_json", "rank", "rejection_reason", "text",
+)
+
+
+class CandidateRunRepository:
+    """Runs tie one requirements spec + one source together."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        *,
+        project_id: str,
+        source_id: str,
+        source_sha256: str,
+        requirements: dict[str, Any],
+        requirements_fingerprint: str,
+    ) -> dict[str, Any]:
+        run_id = _new_id()
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO candidate_runs (id, project_id, source_id,"
+                " source_sha256, requirements_json, requirements_fingerprint,"
+                " status, counts_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'pending', '{}', ?, ?)",
+                (run_id, project_id, source_id, source_sha256,
+                 json.dumps(requirements), requirements_fingerprint,
+                 now, now),
+            )
+        run = self.get(run_id)
+        assert run is not None
+        return run
+
+    def get(self, run_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM candidate_runs WHERE id = ?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "source_id": row["source_id"],
+            "source_sha256": row["source_sha256"],
+            "requirements": json.loads(row["requirements_json"]),
+            "requirements_fingerprint": row["requirements_fingerprint"],
+            "status": row["status"],
+            "counts": json.loads(row["counts_json"]),
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_for_source(self, source_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM candidate_runs WHERE source_id = ?"
+                " ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"], "project_id": r["project_id"],
+                "source_id": r["source_id"],
+                "source_sha256": r["source_sha256"],
+                "requirements": json.loads(r["requirements_json"]),
+                "requirements_fingerprint": r["requirements_fingerprint"],
+                "status": r["status"], "counts": json.loads(r["counts_json"]),
+                "error": r["error"], "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def set_status(
+        self, run_id: str, status: str, error: str | None = None
+    ) -> None:
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE candidate_runs SET status = ?, error = ?,"
+                " updated_at = ? WHERE id = ?",
+                (status, error, _utcnow_iso(), run_id),
+            )
+
+    def set_counts(self, run_id: str, counts: dict[str, Any]) -> None:
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE candidate_runs SET counts_json = ?, updated_at = ?"
+                " WHERE id = ?",
+                (json.dumps(counts), _utcnow_iso(), run_id),
+            )
+
+
+class CandidateRepository:
+    """Typed persistence for candidates. The model validates on read AND
+    write — a row that cannot round-trip through Candidate is a bug caught
+    at the repository boundary."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def insert_many(self, candidates: list[Candidate]) -> int:
+        if not candidates:
+            return 0
+        placeholders = ", ".join("?" * 22)
+        with self._db.connect() as conn:
+            conn.executemany(
+                "INSERT INTO candidates (id, run_id, project_id, source_id,"
+                " source_sha256, start_s, end_s, duration_s,"
+                " transcript_segment_ids_json, scene_ids_json, text,"
+                " generation_method, generation_config_json,"
+                " source_analysis_version_json, status, signals_json,"
+                " ai_evaluation_json, final_score, score_breakdown_json,"
+                " rank, rejection_reason, created_at)"
+                f" VALUES ({placeholders})",
+                [_candidate_to_row_fields(c) for c in candidates],
+            )
+        return len(candidates)
+
+    def get(self, candidate_id: str) -> Candidate | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM candidates WHERE id = ?", (candidate_id,)
+            ).fetchone()
+        return _row_to_candidate(row) if row else None
+
+    def list_for_run(
+        self, run_id: str, statuses: tuple[str, ...] | None = None
+    ) -> list[Candidate]:
+        query = "SELECT * FROM candidates WHERE run_id = ?"
+        params: list[Any] = [run_id]
+        if statuses:
+            query += " AND status IN (" + ", ".join("?" * len(statuses)) + ")"
+            params.extend(statuses)
+        query += " ORDER BY start_s, id"
+        with self._db.connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [_row_to_candidate(r) for r in rows]
+
+    def update(self, c: Candidate) -> None:
+        sets = ["status = ?"]
+        params: list[Any] = [c.status]
+        if "signals_json" in _CANDIDATE_UPDATABLE:
+            sets.append("signals_json = ?")
+            params.append(
+                json.dumps(c.signals.model_dump()) if c.signals else None)
+        sets.append("ai_evaluation_json = ?")
+        params.append(json.dumps(c.ai_evaluation) if c.ai_evaluation else None)
+        sets.append("final_score = ?")
+        params.append(c.final_score)
+        sets.append("score_breakdown_json = ?")
+        params.append(
+            json.dumps(c.score_breakdown) if c.score_breakdown else None)
+        sets.append("rank = ?")
+        params.append(c.rank)
+        sets.append("rejection_reason = ?")
+        params.append(c.rejection_reason)
+        params.append(c.candidate_id)
+        with self._db.connect() as conn:
+            conn.execute(
+                f"UPDATE candidates SET {', '.join(sets)} WHERE id = ?",
+                params,
+            )
+        # Round-trip validation: reading back must reconstruct a valid model.
+        assert self.get(c.candidate_id) is not None
+
+    def delete_for_run(self, run_id: str) -> int:
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM candidates WHERE run_id = ?", (run_id,))
+        return cur.rowcount
+
+
+class AiJobRepository:
+    """Provenance for every AI evaluation call (success or failure)."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def record(
+        self,
+        *,
+        run_id: str,
+        provider: str,
+        model: str,
+        prompt_id: str,
+        prompt_version: int,
+        candidate_ids: list[str],
+        status: str,
+        attempts: int,
+        prompt_chars: int | None = None,
+        error: str | None = None,
+    ) -> int:
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO ai_jobs (run_id, provider, model, prompt_id,"
+                " prompt_version, candidate_ids_json, status, attempts,"
+                " prompt_chars, error, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (run_id, provider, model, prompt_id, prompt_version,
+                 json.dumps(candidate_ids), status, attempts, prompt_chars,
+                 error, now),
+            )
+        return int(cur.lastrowid or 0)
+
+    def list_for_run(self, run_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ai_jobs WHERE run_id = ? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"], "run_id": r["run_id"],
+                "provider": r["provider"], "model": r["model"],
+                "prompt_id": r["prompt_id"],
+                "prompt_version": r["prompt_version"],
+                "candidate_ids": json.loads(r["candidate_ids_json"]),
+                "status": r["status"], "attempts": r["attempts"],
+                "prompt_chars": r["prompt_chars"], "error": r["error"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]

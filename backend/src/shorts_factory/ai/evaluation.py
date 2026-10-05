@@ -1,0 +1,162 @@
+"""Structured AI output pipeline (spec §10, §12, §13).
+
+    LLM text → JSON extraction → pydantic schema validation →
+    business validation → normalization → (caller persists)
+
+Business validation here is deliberately strict: the model must address
+exactly the candidate_ids we supplied, and it may not claim abilities it
+does not have. Failures are retried BOUNDED with the validation error
+echoed back; anything still failing after the budget is persisted as an
+explicit evaluation failure — never silently dropped, never repaired.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..candidates.model import Candidate
+from ..candidates.requirements import ShortRequirements
+from ..logging_setup import get_logger
+from .providers import LLMProvider, ProviderError
+from .registry import EVALUATE_PROMPT_PATH, PromptSpec, load_prompt
+from .schemas import AIEvaluation, AIEvaluationBatch, extract_json_object
+
+log = get_logger("ai.evaluation")
+
+#: Cap on how much transcript text goes into one call (chars). Long
+#: transcripts are chunked before this point; this is a last safety rail.
+MAX_PROMPT_CHARS = 24_000
+
+
+@dataclass
+class EvalOutcome:
+    """Result of evaluating ONE batch of candidates."""
+
+    #: candidate_id -> validated evaluation
+    evaluations: dict[str, AIEvaluation] = field(default_factory=dict)
+    #: candidate_id -> failure reason (after the retry budget)
+    failures: dict[str, str] = field(default_factory=dict)
+    attempts: int = 0
+    #: provenance recorded for every evaluation in this batch
+    metadata: dict[str, Any] = field(default_factory=dict)
+    #: performance measurement: total prompt chars sent across attempts
+    prompt_chars_sent: int = 0
+
+
+def build_batch_payload(
+    candidates: list[Candidate],
+    requirements: ShortRequirements,
+    context_text: dict[str, str] | None = None,
+) -> str:
+    """Deterministic JSON payload of candidates for the prompt.
+
+    Only verbatim transcript text + metadata; no instructions to the model
+    here beyond data fields.
+    """
+    items: list[dict[str, Any]] = []
+    for c in candidates:
+        item: dict[str, Any] = {
+            "candidate_id": c.candidate_id,
+            "duration_s": round(c.duration_s, 3),
+            "transcript": c.text,
+        }
+        ctx = (context_text or {}).get(c.candidate_id)
+        if ctx:
+            item["context"] = ctx[:4000]
+        items.append(item)
+    payload = {
+        "requirements": requirements.model_dump(),
+        "candidates": items,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=1)
+
+
+def evaluate_batch(
+    candidates: list[Candidate],
+    requirements: ShortRequirements,
+    provider: LLMProvider,
+    *,
+    provider_model: str = "",
+    max_retries: int = 2,
+    context_text: dict[str, str] | None = None,
+    prompt: PromptSpec | None = None,
+) -> EvalOutcome:
+    """Evaluate one batch with bounded validation retries."""
+    prompt = prompt or load_prompt(EVALUATE_PROMPT_PATH)
+    candidates_json = build_batch_payload(candidates, requirements, context_text)
+    if len(candidates_json) > MAX_PROMPT_CHARS:
+        candidates_json = candidates_json[:MAX_PROMPT_CHARS] + "\n…truncated"
+    requirements_json = json.dumps(
+        requirements.model_dump(), ensure_ascii=False)
+
+    system = (
+        "You evaluate candidate short-video moments and respond ONLY with "
+        "a JSON object in the exact schema given.")
+    base_user = prompt.render(
+        requirements=requirements_json, candidates_json=candidates_json)
+
+    wanted = {c.candidate_id for c in candidates}
+    outcome = EvalOutcome()
+    collected: dict[str, AIEvaluation] = {}
+    last_errors: list[str] = []
+
+    for attempt in range(1, max_retries + 2):
+        user = base_user
+        if last_errors:
+            user += (
+                "\n\nYour previous response FAILED validation:\n- "
+                + "\n- ".join(last_errors[:10])
+                + "\nCorrect every issue and respond with ONLY the JSON "
+                  "object covering ALL listed candidate_ids.")
+        outcome.attempts = attempt
+        outcome.prompt_chars_sent += len(system) + len(user)
+        try:
+            raw = provider.complete(system, user)
+        except ProviderError as exc:
+            last_errors = [f"provider error: {exc}"]
+            log.warning("ai provider call failed", extra={"context": {
+                "attempt": attempt, "provider": provider.name,
+                "error": str(exc)}})
+            continue
+
+        try:
+            obj = extract_json_object(raw)
+            batch = AIEvaluationBatch.model_validate(obj)
+            by_id = batch.by_candidate()
+        except (ValueError, TypeError) as exc:
+            last_errors = [f"output invalid: {exc}"]
+            continue
+
+        errors: list[str] = []
+        for cid, ev in by_id.items():
+            if cid not in wanted:
+                errors.append(f"unknown candidate_id {cid!r} in response")
+                continue
+            collected[cid] = ev
+        missing = wanted - set(collected)
+        if missing:
+            errors.append(
+                "missing evaluations for: " + ", ".join(sorted(missing)))
+        last_errors = errors
+        if not errors:
+            break
+
+    outcome.evaluations = collected
+    for cid in sorted(wanted - set(collected)):
+        outcome.failures[cid] = (
+            f"no valid evaluation after {outcome.attempts} attempt(s): "
+            + (last_errors[0] if last_errors else "unknown"))
+
+    outcome.metadata = {
+        "prompt_id": prompt.id,
+        "prompt_version": prompt.version,
+        "provider": provider.name,
+        "model": provider_model or provider.name,
+        "attempts": outcome.attempts,
+        "prompt_chars_sent": outcome.prompt_chars_sent,
+        "visual_understanding": "unavailable — transcript-only evaluation "
+                                "(visual_interest recorded as null)",
+    }
+    return outcome
