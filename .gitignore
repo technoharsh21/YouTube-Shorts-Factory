@@ -24,6 +24,7 @@ dist/
 *.tsbuildinfo
 
 # Runtime data (media, database, artifacts) — never commit
+runtime/
 storage/
 *.db
 *.db-journal

@@ -219,12 +219,39 @@ Implemented per ADR-010/011/012/013/014/015:
     → business validation → normalization pipeline, bounded retries carrying
     validation errors), `registry` (versioned markdown prompts with
     frontmatter, packaged at `ai/prompts/`), `schemas` (validated AI output).
+  - `narration/` (Phase 4, ADR-016) — `model` (frozen `NarrationScript` /
+    `NarrationSegment`, `extra="forbid"`, word counts recomputed — AI
+    output is untrusted), `generate` (payload with deterministic word
+    budget from duration × max WPM, provider/model/prompt provenance,
+    honest `origin="disabled"` empty script when narration is off),
+    `timing` (deterministic segment timing from word counts at
+    configurable WPM — gap tightening then rate ceiling, never AI-chosen
+    timestamps; `TimingError` when narration cannot fit the window).
+  - `tts/` (Phase 4) — `engine` (`TTSAdapter` protocol + factory:
+    piper/mock/none. `PiperTTS` shells the `piper` CLI via argv list
+    (never `shell=True`), atomic `.part`→rename, config-derived
+    fingerprint over text hash + voice + params; `MockTTS` emits silent
+    WAVs at the deterministic estimated duration).
+  - `audio/` (Phase 4) — `mix` (FFmpeg amix of source bed + narration
+    WAV with configurable volumes, `MixConfig` fingerprinted; honest
+    silent path when neither input exists).
+  - `render/` (Phase 4) — vertical 9:16 renderer: blurred-enlarged
+    background + sharp centered 16:9 foreground, H.264 CRF/preset/fps
+    configurable (reference 1080x1920@30 CRF18 slow), AAC, `+faststart`,
+    argv-list FFmpeg only; `RenderConfig.fingerprint()` feeds the render
+    fingerprint.
+  - `pipeline/shorts.py` (Phase 4, ADR-016) — six chained jobs
+    `narrate → time → tts → compose → render → validate`, key
+    `short:{short_id}:{stage}`; strict sequential status machine;
+    fingerprint-keyed artifact reuse (incl. cross-short TTS sharing);
+    post-render ffprobe validation gate before `completed`.
 - Storage: media files on filesystem under `SSF_MEDIA_ROOT/projects/<id>/`
   (source/, analysis/{audio/, media-info.json, <id>.transcript.json,
   <id>.scenes.json}, ai_jobs, ai_results,
   scripts, narration, renders, metadata, logs, tmp). SQLite stores only
   metadata + artifact references.
 
-Not yet built (Phase 4+): TTS, renderer, subtitles, thumbnails, YouTube OAuth,
+Not yet built (Phase 5+): subtitles, thumbnails, YouTube OAuth,
 YouTube upload, scheduling, OpenShorts integration, analytics, final Short
-approval workflow.
+approval workflow. (Built in Phase 4: narration, TTS, audio mix, 9:16
+renderer, post-render validation.)

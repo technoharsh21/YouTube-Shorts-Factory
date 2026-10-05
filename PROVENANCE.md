@@ -85,8 +85,48 @@ ai_jobs (provider, model, prompt_id, prompt_version, candidate_ids_json,
 
 `GET /candidate-runs/{id}/provenance` returns the AI-job half; the
 candidate row carries the deterministic half (segment IDs → transcript
-artifact → source hash). Script/TTS/render versions become meaningful in
-Phase 4+ and are not yet written.
+artifact → source hash).
+
+## Implemented chain (Phase 4, 2026-10-07) — through the rendered MP4
+
+The full chain from Phase 3 plus:
+
+```text
+shorts (id, project/source/candidate/run ids, requirements_json,
+       status, error,
+       narration_json + narration_fingerprint,   ← script version
+       tts_fingerprint,                          ← TTS version
+       audio_fingerprint,                        ← mix version
+       render_fingerprint, output_path,          ← render version
+       meta_json: provider, model, prompt_id,
+       prompt_version, adapter, validation,
+       tts_skipped / silent flags)
+  ↓
+artifacts (kind: tts-wav | audio-mix | short-mp4;
+          checksum_sha256 + size + meta.fingerprint — reused only when
+          the file exists AND its fingerprint re-matches current config)
+  ↓
+GET /shorts/{id}/provenance → {source, candidate, run, narration,
+                               stages, output_path}
+```
+
+- Narration provenance records `origin` (`generated` | `disabled`),
+  provider, model, `prompt_id` + `prompt_version`
+  (`moment-narration/generate` v1) and a text fingerprint over the script
+  — "which exact words, from which prompt version" is answerable from the
+  DB. A disabled-narration short records `origin="disabled"` with no
+  fabricated text.
+- TTS/mix/render fingerprints hash the exact stage inputs (text or audio
+  config sha, source sha + candidate range, voice model, mix volumes,
+  render config), so any artifact on disk can be checked against the
+  short's recorded stage fingerprint.
+- `meta_json.validation` stores the post-render ffprobe facts (codec,
+  dimensions, fps, duration, audio codec) that the validate stage
+  verified; a short is `completed` only when they match config.
+- No secret values (API keys, tokens) are stored in any provenance field,
+  log line, or artifact meta.
+
+Review Decision and YouTube Publication arrive with the publishing phase.
 
 Notes:
 - `ai_jobs` rows are written for failures too — a failed evaluation is

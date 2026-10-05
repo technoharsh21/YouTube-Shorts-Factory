@@ -163,6 +163,20 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     }
   }
 
+  async function renderShort(candidateId: string) {
+    setError(null);
+    try {
+      await api("/shorts/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ candidate_id: candidateId }),
+      });
+      await refresh();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   async function findMoments(id: string) {
     setError(null);
     try {
@@ -310,6 +324,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                             <th align="left">Status</th>
                             <th align="left">Transcript</th>
                             <th align="left">Reasoning</th>
+                            <th align="left">Short</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -342,6 +357,16 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                                   {ev?.recommendation
                                     ? ` [${ev.recommendation}]`
                                     : ""}
+                                </td>
+                                <td>
+                                  {(c.status === "selected" ||
+                                    c.status === "ranked") && (
+                                    <button
+                                      onClick={() => void renderShort(c.id)}
+                                    >
+                                      Render short
+                                    </button>
+                                  )}
                                 </td>
                               </tr>
                             );

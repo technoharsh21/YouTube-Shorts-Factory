@@ -17,6 +17,12 @@ from .candidates import (
     CandidateRunner,
     enqueue_candidate_run,
 )
+from .shorts import (
+    SHORT_STAGE_ORDER,
+    ShortDeps,
+    ShortRunner,
+    enqueue_short,
+)
 from .stages import (
     STAGE_ORDER,
     StageDeps,
@@ -27,10 +33,14 @@ from .stages import (
 __all__ = [
     "STAGE_ORDER",
     "CANDIDATE_STAGE_ORDER",
+    "SHORT_STAGE_ORDER",
     "StageDeps",
     "StageRunner",
     "enqueue_analysis",
     "CandidateDeps",
     "CandidateRunner",
     "enqueue_candidate_run",
+    "ShortDeps",
+    "ShortRunner",
+    "enqueue_short",
 ]

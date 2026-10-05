@@ -163,3 +163,36 @@ class CandidateResponse(BaseModel):
 class CandidateRunStartResponse(BaseModel):
     run: CandidateRunResponse
     job: JobResponse
+
+
+class ShortCreate(BaseModel):
+    """Request a short for a selected candidate. Requirements come from the
+    originating candidate run (not caller-supplied) so the short stays
+    traceable to the exact selection criteria."""
+
+    candidate_id: str
+
+
+class ShortResponse(BaseModel):
+    id: str
+    project_id: str
+    source_id: str
+    candidate_id: str
+    run_id: str
+    status: str
+    error: str | None
+    requirements: dict[str, Any]
+    narration: dict[str, Any] | None
+    narration_fingerprint: str | None
+    tts_fingerprint: str | None
+    audio_fingerprint: str | None
+    render_fingerprint: str | None
+    output_path: str | None
+    meta: dict[str, Any] | None
+    created_at: str
+    updated_at: str
+
+
+class ShortStartResponse(BaseModel):
+    short: ShortResponse
+    job: JobResponse

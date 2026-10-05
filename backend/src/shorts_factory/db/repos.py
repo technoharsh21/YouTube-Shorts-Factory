@@ -606,3 +606,154 @@ class AiJobRepository:
             }
             for r in rows
         ]
+
+
+#: Allowed shorts status transitions (Phase 4). Every stage advances one
+#: step; failure/cancellation may occur from any in-flight status.
+SHORT_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"narrating", "failed", "cancelled"},
+    "narrating": {"timing", "failed", "cancelled"},
+    "timing": {"tts", "failed", "cancelled"},
+    "tts": {"composing", "failed", "cancelled"},
+    "composing": {"rendering", "failed", "cancelled"},
+    "rendering": {"validating", "failed", "cancelled"},
+    "validating": {"completed", "failed", "cancelled"},
+    "completed": set(),
+    "failed": {"pending"},  # explicit retry re-enters the pipeline
+    "cancelled": {"pending"},
+}
+
+
+class ShortRepository:
+    """One row per requested short (Phase 4 render pipeline root)."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        *,
+        project_id: str,
+        source_id: str,
+        candidate_id: str,
+        run_id: str,
+        requirements: dict[str, Any],
+    ) -> dict[str, Any]:
+        short_id = _new_id()
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO shorts (id, project_id, source_id, candidate_id,"
+                " run_id, status, requirements_json, meta_json,"
+                " created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', ?, ?)",
+                (short_id, project_id, source_id, candidate_id, run_id,
+                 json.dumps(requirements), now, now),
+            )
+        short = self.get(short_id)
+        assert short is not None
+        return short
+
+    def get(self, short_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM shorts WHERE id = ?", (short_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "source_id": row["source_id"],
+            "candidate_id": row["candidate_id"],
+            "run_id": row["run_id"],
+            "status": row["status"],
+            "error": row["error"],
+            "requirements": json.loads(row["requirements_json"]),
+            "narration": (
+                json.loads(row["narration_json"])
+                if row["narration_json"] else None),
+            "narration_fingerprint": row["narration_fingerprint"],
+            "tts_fingerprint": row["tts_fingerprint"],
+            "audio_fingerprint": row["audio_fingerprint"],
+            "render_fingerprint": row["render_fingerprint"],
+            "output_path": row["output_path"],
+            "meta": json.loads(row["meta_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_for_project(self, project_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM shorts WHERE project_id = ?"
+                " ORDER BY created_at DESC",
+                (project_id,),
+            ).fetchall()
+        return [s for r in rows if (s := self.get(r["id"])) is not None]
+
+    def set_status(
+        self, short_id: str, status: str, error: str | None = None
+    ) -> dict[str, Any]:
+        short = self.get(short_id)
+        if short is None:
+            raise KeyError(f"short {short_id} not found")
+        current = short["status"]
+        allowed = SHORT_TRANSITIONS.get(current, set())
+        if status not in allowed:
+            raise ValueError(
+                f"invalid short transition {current!r} -> {status!r}")
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE shorts SET status = ?, error = ?, updated_at = ?"
+                " WHERE id = ?",
+                (status, error, _utcnow_iso(), short_id),
+            )
+        updated = self.get(short_id)
+        assert updated is not None
+        return updated
+
+    def set_stage_output(
+        self,
+        short_id: str,
+        *,
+        narration: dict[str, Any] | None = None,
+        narration_fingerprint: str | None = None,
+        tts_fingerprint: str | None = None,
+        audio_fingerprint: str | None = None,
+        render_fingerprint: str | None = None,
+        output_path: str | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        """Persist stage products incrementally (each stage adds its own)."""
+        sets: list[str] = []
+        args: list[Any] = []
+        if narration is not None:
+            sets.append("narration_json = ?")
+            args.append(json.dumps(narration))
+        fingerprints = {
+            "narration_fingerprint": narration_fingerprint,
+            "tts_fingerprint": tts_fingerprint,
+            "audio_fingerprint": audio_fingerprint,
+            "render_fingerprint": render_fingerprint,
+        }
+        for field, value in fingerprints.items():
+            if value is not None:
+                sets.append(f"{field} = ?")
+                args.append(value)
+        if output_path is not None:
+            sets.append("output_path = ?")
+            args.append(output_path)
+        if meta is not None:
+            cur = self.get(short_id)
+            merged = {**(cur["meta"] if cur else {}), **meta}
+            sets.append("meta_json = ?")
+            args.append(json.dumps(merged))
+        if not sets:
+            return
+        sets.append("updated_at = ?")
+        args.append(_utcnow_iso())
+        args.append(short_id)
+        with self._db.connect() as conn:
+            conn.execute(
+                f"UPDATE shorts SET {', '.join(sets)} WHERE id = ?", args)

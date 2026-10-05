@@ -44,7 +44,7 @@ from shorts_factory.candidates.requirements import ShortRequirements
 from shorts_factory.candidates.scoring import ScoringWeights, score_candidate
 from shorts_factory.candidates.signals import compute_signals, prefilter
 from shorts_factory.candidates.windows import WindowConfig, generate_windows
-from shorts_factory.db.database import Database
+from shorts_factory.db.database import LATEST_SCHEMA_VERSION, Database
 from shorts_factory.db.repos import (
     AiJobRepository,
     ArtifactRepository,
@@ -749,9 +749,9 @@ def _db_seeded(tmp_path: Path) -> tuple[Any, Database, str, str]:
 
 
 class TestCandidateRepo:
-    def test_migrate_is_version_3(self, tmp_path: Path) -> None:
+    def test_migrate_is_latest_version(self, tmp_path: Path) -> None:
         _, db, _, _ = _db_seeded(tmp_path)
-        assert db.schema_version() == 3
+        assert db.schema_version() == LATEST_SCHEMA_VERSION
 
     def test_candidate_run_crud(self, tmp_path: Path) -> None:
         _, db, project_id, source_id = _db_seeded(tmp_path)

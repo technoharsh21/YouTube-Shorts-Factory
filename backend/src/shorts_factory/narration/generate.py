@@ -1,0 +1,251 @@
+"""Narration generation pipeline (Phase 4).
+
+LLM text → JSON extraction → pydantic schema → business validation →
+normalization → caller persists
+
+Mirrors the evaluation pipeline in ai/evaluation.py. The model never controls
+timing; word counts and durations are recomputed from segment text, never
+trusted from the model output.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from ..ai.providers import LLMProvider, ProviderError
+from ..ai.registry import NARRATE_PROMPT_PATH, PromptSpec, load_prompt
+from ..ai.schemas import NarrationResponse, extract_json_object
+from ..candidates.model import Candidate
+from ..candidates.requirements import ShortRequirements
+from ..logging_setup import get_logger
+from .model import NarrationScript, NarrationSegment, count_words
+from .timing import estimate_duration_s
+
+log = get_logger("narration.generate")
+
+#: Upper bound on transcript text sent to the narration model (chars).
+MAX_PROMPT_CHARS = 24_000
+
+
+@dataclass
+class NarrationOutcome:
+    """Result of one narration generation attempt."""
+
+    script: NarrationScript | None = None
+    error: str | None = None
+    attempts: int = 0
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+def _build_payload(
+    candidate: Candidate,
+    requirements: ShortRequirements,
+    words_per_minute: float,
+    max_words_per_minute: float,
+) -> str:
+    """Build the candidate JSON for the narration prompt.
+
+    The AI needs the transcript, context, and an explicit word budget derived
+    from the candidate duration and the fastest admissible TTS rate.
+    """
+    # Word budget: allow up to the max rate so prompts always match what
+    # timing.py will actually try before raising rate.
+    budget = math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
+    payload = {
+        "candidate": {
+            "candidate_id": candidate.candidate_id,
+            "duration_s": round(candidate.duration_s, 3),
+            "language": requirements.language,
+            "tone": requirements.tone or "neutral",
+            "max_words": budget,
+            "transcript": candidate.text,
+        },
+        "requirements": {
+            "tone": requirements.tone or "",
+            "language": requirements.language,
+            "subject": requirements.subject or "",
+            "topic": requirements.topic or "",
+            "custom_instruction": requirements.custom_instruction or "",
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=1)
+
+
+def generate_narration(
+    candidate: Candidate,
+    requirements: ShortRequirements,
+    provider: LLMProvider,
+    *,
+    provider_model: str = "",
+    max_retries: int = 2,
+    words_per_minute: float = 150.0,
+    max_words_per_minute: float = 190.0,
+    segment_gap_s: float = 0.3,
+    prompt: PromptSpec | None = None,
+) -> NarrationOutcome:
+    """Generate, validate and normalize one narration script (untimed).
+
+    The model supplies text only; word counts and the duration estimate are
+    recomputed here. Segment timestamps are assigned separately by the
+    timing stage (``apply_timing``) — never by this function and never by
+    the model. If the final script cannot fit the candidate window the
+    timing stage fails loudly so narration is regenerated with a tighter
+    word budget; nothing is silently truncated.
+    """
+    prompt = prompt or load_prompt(NARRATE_PROMPT_PATH)
+    payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
+    if len(payload_json) > MAX_PROMPT_CHARS:
+        payload_json = payload_json[:MAX_PROMPT_CHARS] + "\n…truncated"
+
+    system = (
+        "You write original voiceover narration for a short-video moment. "
+        "Respond ONLY with a JSON object in the exact schema given. "
+        "Do not output timestamps. Do not output any field not in the schema."
+    )
+    base_user = prompt.render(
+        requirements=requirements.model_dump_json(), candidate_json=payload_json
+    )
+
+    outcome = NarrationOutcome()
+    last_errors: list[str] = []
+    collected: NarrationResponse | None = None
+
+    for attempt in range(1, max_retries + 2):
+        user = base_user
+        if last_errors:
+            user += (
+                "\n\nYour previous response FAILED validation:\n- "
+                + "\n- ".join(last_errors[:10])
+                + "\nFix every issue and respond with ONLY the JSON object."
+            )
+        outcome.attempts = attempt
+        try:
+            raw = provider.complete(system, user)
+        except ProviderError as exc:
+            last_errors = [f"provider error: {exc}"]
+            log.warning(
+                "narration provider call failed", extra={"attempt": attempt, "error": str(exc)}
+            )
+            continue
+
+        try:
+            obj = extract_json_object(raw)
+            collected = NarrationResponse.model_validate(obj)
+        except (ValueError, TypeError) as exc:
+            last_errors = [f"output invalid: {exc}"]
+            continue
+
+        errors: list[str] = []
+        if collected.candidate_id != candidate.candidate_id:
+            errors.append(
+                f"candidate_id mismatch: expected {candidate.candidate_id!r}, "
+                f"got {collected.candidate_id!r}"
+            )
+        if not collected.segments:
+            errors.append("no segments in response")
+        for seg in collected.segments:
+            if len(seg.text.split()) == 0:
+                errors.append(f"segment {seg.segment_id} has no words")
+        last_errors = errors
+        if not errors:
+            break
+
+    if collected is None or last_errors:
+        return NarrationOutcome(
+            error=(
+                f"no valid narration after {outcome.attempts} attempt(s): "
+                + (last_errors[0] if last_errors else "unknown")
+            ),
+            attempts=outcome.attempts,
+            metadata={
+                "prompt_id": prompt.id,
+                "prompt_version": prompt.version,
+                "provider": provider.name,
+                "model": provider_model or provider.name,
+                "words_per_minute": words_per_minute,
+            },
+        )
+
+    # Normalize: recompute word counts, discard any timing the model invented.
+    norm_segments: list[NarrationSegment] = []
+    for raw_seg in collected.segments:
+        words = count_words(raw_seg.text)
+        norm_segments.append(
+            NarrationSegment(
+                segment_id=raw_seg.segment_id,
+                text=raw_seg.text,
+                role=raw_seg.role,
+                relative_start_s=0.0,
+                relative_end_s=0.0,
+                word_count=words,
+            )
+        )
+
+    script = NarrationScript(
+        script_id=f"narr_{uuid.uuid4().hex[:12]}",
+        candidate_id=candidate.candidate_id,
+        project_id=candidate.project_id,
+        source_id=candidate.source_id,
+        language=requirements.language,
+        tone=requirements.tone or "",
+        narration_disabled=False,
+        segments=norm_segments,
+        full_text=" ".join(s.text for s in norm_segments),
+        word_count=sum(s.word_count for s in norm_segments),
+        estimated_duration_s=estimate_duration_s(
+            sum(s.word_count for s in norm_segments), words_per_minute
+        ),
+        candidate_duration_s=candidate.duration_s,
+        prompt_id=prompt.id,
+        prompt_version=prompt.version,
+        provider=provider.name,
+        model=provider_model or provider.name,
+        origin="generated",
+        words_per_minute=words_per_minute,
+        created_at=datetime.now(UTC),
+    )
+
+    outcome.script = script
+    outcome.metadata = {
+        "prompt_id": prompt.id,
+        "prompt_version": prompt.version,
+        "provider": provider.name,
+        "model": provider_model or provider.name,
+        "words_per_minute": words_per_minute,
+        "segment_gap_s": segment_gap_s,
+    }
+    return outcome
+
+
+def disabled_narration(
+    candidate: Candidate,
+    requirements: ShortRequirements,
+    prompt: PromptSpec | None = None,
+) -> NarrationScript:
+    """Return an honest 'disabled' script when narration_preference=original_audio."""
+    return NarrationScript(
+        script_id=f"narr_{uuid.uuid4().hex[:12]}",
+        candidate_id=candidate.candidate_id,
+        project_id=candidate.project_id,
+        source_id=candidate.source_id,
+        language=requirements.language,
+        tone=requirements.tone or "",
+        narration_disabled=True,
+        segments=[],
+        full_text="",
+        word_count=0,
+        estimated_duration_s=0.0,
+        candidate_duration_s=candidate.duration_s,
+        prompt_id=prompt.id if prompt else "",
+        prompt_version=prompt.version if prompt else None,
+        provider="",
+        model="",
+        origin="disabled",
+        words_per_minute=None,
+        created_at=datetime.now(UTC),
+    )

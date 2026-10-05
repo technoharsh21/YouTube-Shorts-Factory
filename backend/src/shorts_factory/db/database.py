@@ -202,6 +202,36 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX ix_ai_jobs_run ON ai_jobs(run_id);
     """,
+    4: """
+    -- Phase 4: Shorts — one render job per selected candidate. The short
+    -- REFERENCES the candidate (immutable input, RESTRICT prevents deleting
+    -- a candidate a short was built from) and carries the narration provenance
+    -- the candidate-scoped ai_jobs table cannot hold (see ADR-016).
+    CREATE TABLE shorts (
+        id                        TEXT PRIMARY KEY,
+        project_id                TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id                 TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        candidate_id              TEXT NOT NULL REFERENCES candidates(id) ON DELETE RESTRICT,
+        run_id                    TEXT NOT NULL,
+        status                    TEXT NOT NULL CHECK (status IN ('pending',
+            'narrating', 'timing', 'tts', 'composing', 'rendering',
+            'validating', 'completed', 'failed', 'cancelled')),
+        error                     TEXT,
+        requirements_json         TEXT NOT NULL,
+        narration_json            TEXT,
+        narration_fingerprint     TEXT,
+        tts_fingerprint           TEXT,
+        audio_fingerprint         TEXT,
+        render_fingerprint        TEXT,
+        output_path               TEXT,
+        meta_json                 TEXT,
+        created_at                TEXT NOT NULL,
+        updated_at                TEXT NOT NULL
+    );
+    CREATE INDEX ix_shorts_project ON shorts(project_id);
+    CREATE INDEX ix_shorts_source  ON shorts(source_id);
+    CREATE INDEX ix_shorts_candidate ON shorts(candidate_id);
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

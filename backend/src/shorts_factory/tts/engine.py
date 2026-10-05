@@ -1,0 +1,197 @@
+"""TTS engine (Phase 4): Piper adapter + deterministic mock.
+
+Security-critical rules (spec §28):
+- Piper is invoked ONLY via an argument array (no shell, ever); model /
+  executable paths come from configuration, never from AI output.
+- Output is written atomically (``.part`` → rename), then checksummed and
+  registered; a WAV that fails ffprobe inspection is deleted and treated as
+  a failure (exit codes alone are never trusted).
+- Reuse is fingerprint-based over text + voice/config so an identical
+  request never re-synthesizes.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from ..logging_setup import get_logger
+from ..media.hashing import stable_fingerprint
+from ..narration.model import NarrationScript, count_words
+from ..narration.timing import estimate_duration_s
+
+log = get_logger("tts.engine")
+
+
+class TTSError(RuntimeError):
+    """TTS synthesis or post-check failed."""
+
+
+@dataclass(frozen=True)
+class TTSConfig:
+    """Synthesis configuration — part of the artifact fingerprint."""
+
+    provider: str  # piper | mock
+    executable: str = "piper"
+    model: Path | None = None
+    config: Path | None = None
+    length_scale: float = 1.0
+    sentence_silence: float = 0.2
+    timeout_s: float = 600.0
+
+    def fingerprint(self, text: str) -> str:
+        return stable_fingerprint({
+            "text_sha256": sha256_text(text),
+            "provider": self.provider,
+            "executable": self.executable,
+            "model": str(self.model) if self.model else None,
+            "config": str(self.config) if self.config else None,
+            "length_scale": self.length_scale,
+            "sentence_silence": self.sentence_silence,
+        })
+
+
+class TTSAdapter(Protocol):
+    name: str
+
+    def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
+        """Write a valid 16-bit PCM mono WAV to ``out_path`` or raise."""
+        ...
+
+
+def sha256_text(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class PiperTTS:
+    """Real Piper subprocess adapter (argv only — no shell)."""
+
+    name = "piper"
+
+    def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
+        exe = shutil.which(cfg.executable)
+        if exe is None:
+            raise TTSError(
+                f"piper executable not found: {cfg.executable!r} "
+                "(set SSF_PIPER_EXECUTABLE or install piper)")
+        if cfg.model is None or not cfg.model.is_file():
+            raise TTSError(
+                f"piper model not found: {cfg.model} (set SSF_PIPER_MODEL)")
+        cfg_file = cfg.config
+        if cfg_file is None:
+            derived = cfg.model.with_suffix("").with_suffix(".onnx.json")
+            cfg_file = derived if derived.is_file() else None
+
+        # Piper reads lines from -i and writes the wav to -f. Use temp files
+        # in the same dir so the atomic-rename contract stays with caller.
+        text_in = out_path.with_suffix(out_path.suffix + ".txt")
+        wav_part = out_path.with_suffix(out_path.suffix + ".part")
+        args = [exe, "-m", str(cfg.model), "-i", str(text_in),
+                "-f", str(wav_part),
+                "--length-scale", str(cfg.length_scale),
+                "--sentence-silence", str(cfg.sentence_silence)]
+        if cfg_file is not None:
+            args[3:3] = ["-c", str(cfg_file)]
+        try:
+            text_in.write_text(text, encoding="utf-8")
+            proc = subprocess.run(  # noqa: S603 — argv list, no shell
+                args, stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=cfg.timeout_s, check=False)
+            if proc.returncode != 0:
+                tail = proc.stderr.decode("utf-8", "replace")[-800:]
+                raise TTSError(f"piper exited {proc.returncode}: {tail}")
+            if not wav_part.is_file() or wav_part.stat().st_size == 0:
+                raise TTSError("piper produced no output file")
+            wav_part.replace(out_path)
+        finally:
+            text_in.unlink(missing_ok=True)
+            wav_part.unlink(missing_ok=True)
+
+
+class MockTTS:
+    """Deterministic silent-WAV adapter for environments without Piper.
+
+    Clearly labelled mock: audio is silence of the estimated speech
+    duration. Never presented as real synthesis (spec §26 honesty rule).
+    """
+
+    name = "mock"
+    SAMPLE_RATE = 22050
+
+    def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
+        # Duration estimate at 150 wpm / length_scale, from the same word
+        # counting the timing model uses.
+        words = count_words(text)
+        duration_s = max(0.1, estimate_duration_s(
+            words, 150.0 / max(cfg.length_scale, 0.1)))
+        frames = int(duration_s * self.SAMPLE_RATE)
+        part = out_path.with_suffix(out_path.suffix + ".part")
+        try:
+            with wave.open(str(part), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(self.SAMPLE_RATE)
+                wav.writeframes(b"\x00\x00" * frames)
+            part.replace(out_path)
+        finally:
+            part.unlink(missing_ok=True)
+
+
+def make_tts(provider: str) -> TTSAdapter:
+    key = provider.strip().lower()
+    if key == "piper":
+        return PiperTTS()
+    if key == "mock":
+        return MockTTS()
+    raise TTSError(f"unknown tts provider: {provider!r} (expected piper|mock|none)")
+
+
+def synthesize_script(
+    adapter: TTSAdapter,
+    script: NarrationScript,
+    out_path: Path,
+    cfg: TTSConfig,
+) -> tuple[str, bool]:
+    """Synthesize (or reuse) the WAV for ``script``.
+
+    Returns ``(fingerprint, produced_now)``. Reuse decisions live in the
+    pipeline stage (which can see the artifact registry); this function
+    only does synthesis + atomic write + post-synthesis inspection.
+    """
+    if script.narration_disabled or not script.full_text.strip():
+        raise TTSError("cannot synthesize an empty/disabled narration script")
+    fp = cfg.fingerprint(script.full_text)
+    adapter.synthesize(script.full_text, out_path, cfg)
+    inspect_wav(out_path)
+    return fp, True
+
+
+def inspect_wav(path: Path) -> float:
+    """Post-synthesis inspection: valid PCM WAV with positive duration.
+
+    We deliberately do NOT trust the synthesizer's exit code alone: the
+    file itself must parse as a WAV and have duration > 0. Returns the
+    duration in seconds.
+    """
+    try:
+        with wave.open(str(path), "rb") as wav:
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+            width = wav.getsampwidth()
+            chans = wav.getnchannels()
+    except (wave.Error, EOFError) as exc:
+        path.unlink(missing_ok=True)
+        raise TTSError(f"TTS output is not a valid WAV: {path.name}: {exc}") from exc
+    duration = frames / rate if rate else 0.0
+    if duration <= 0 or width != 2 or chans < 1:
+        path.unlink(missing_ok=True)
+        raise TTSError(
+            f"TTS output invalid: duration={duration:.3f}s width={width} "
+            f"channels={chans}")
+    return round(duration, 3)

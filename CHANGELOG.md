@@ -1,5 +1,60 @@
 # Changelog
 
+## Phase 4 — Narration, TTS and Rendering (2026-10-07)
+
+Added:
+- ADR-016 (shorts table: `candidate_id` RESTRICT FK keeps the source
+  window immutable; strict sequential status machine
+  `pending → narrating → timing → tts → composing → rendering →
+  validating → completed`) in `docs/adr/`
+- DB migration v4: `shorts` table (requirements, narration script +
+  per-stage fingerprints, output path, meta) + indexes
+- `narration/` package: frozen/`extra="forbid"` `NarrationScript` /
+  `NarrationSegment` models (word counts recomputed — AI output is
+  untrusted), `generate` (deterministic word budget from candidate
+  duration × max WPM; provider/model/prompt provenance; honest
+  `origin="disabled"` empty script when `narration_preference=
+  original_audio`), `timing` (deterministic segment timing from word
+  counts at configurable WPM — gap tightening then rate ceiling;
+  `TimingError` when narration cannot fit the window)
+- Prompt `moment-narration/generate` v1 (original commentary only, no
+  timestamps, no quoting the source, `max_words` honored; roles
+  hook/context/commentary/payoff/ending) — registered in
+  `PROMPT_REGISTRY.md`
+- `tts/` package: `TTSAdapter` protocol + piper/mock/none factory;
+  `PiperTTS` shells the piper CLI via argv lists (never `shell=True`),
+  atomic `.part`→rename, fingerprint over text hash + voice + params;
+  `MockTTS` silent WAVs at estimated durations
+- `audio/mix.py`: FFmpeg amix of narration + low-volume source bed,
+  configurable volumes, `MixConfig` fingerprint, honest silent path
+- `render/`: 9:16 vertical renderer — blurred-enlarged background +
+  sharp centered 16:9 foreground, H.264 (reference 1080x1920@30 CRF18
+  preset slow), AAC 192k, `+faststart`, `RenderConfig.fingerprint()`;
+  post-render ffprobe validation (codec/dimensions/fps/duration/audio
+  codec) gates the `completed` status
+- `pipeline/shorts.py`: six chained jobs keyed `short:{short_id}:{stage}`
+  with fingerprint-keyed artifact reuse (crash resume at the dead stage,
+  cross-short TTS WAV sharing), one status step per handler
+- API: `POST /shorts/` (202, idempotent re-request returns existing
+  short/job), `GET /shorts/{id}`, `GET /shorts/?project_id=`,
+  `GET /shorts/{id}/artifacts`, `GET /shorts/{id}/provenance`
+- UI: "Render short" button per selected/ranked candidate; Shorts page
+  lists shorts with live status polling
+- 68 tests (254 total, 1 SSF_E2E-gated): 44 unit, 15 pipeline (chain,
+  reuse guards, crash boundaries after narration/TTS/render, cross-short
+  TTS sharing), 9 API
+- `.env.example`: narration WPM/gap, `SSF_TTS_*`/`SSF_PIPER_*`, mix
+  volumes, `SSF_RENDER_*` reference defaults
+- Verified real e2e (2026-10-07): REAL piper 1.8.0
+  (en_US-lessac-medium) + MOCK AI provider, 6 s clip → 1080x1920@30
+  h264/aac CRF18/slow MP4 (~2,794 KB, faststart confirmed), full chain
+  7.36 s wall (tts 1.67 s, render 5.43 s) on CPU-only hardware;
+  cross-process crash recovery (worker killed mid-compose, restarted
+  worker requeued + resumed in 0.14 s, TTS WAV not regenerated) and
+  zero-new-file artifact reuse (third identical short reused
+  tts+mix+render in 0.21 s) verified on real media; piper voice under
+  `runtime/` (gitignored)
+
 ## Phase 3 — Candidate Engine + Moment Selection (2026-10-05)
 
 Added:

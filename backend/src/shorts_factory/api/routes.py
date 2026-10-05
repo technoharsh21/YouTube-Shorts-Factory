@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.database import Database
@@ -17,6 +19,7 @@ from ..db.repos import (
     CandidateRepository,
     CandidateRunRepository,
     ProjectRepository,
+    ShortRepository,
     SourceVideoRepository,
 )
 from ..jobs.queue import JobQueue
@@ -28,12 +31,14 @@ from ..media.ingest import (
     SourceNotFoundError,
     UnsupportedFormatError,
 )
-from ..models import SourceVideo
+from ..models import Job, SourceVideo
 from ..pipeline import (
     CANDIDATE_STAGE_ORDER,
+    SHORT_STAGE_ORDER,
     STAGE_ORDER,
     enqueue_analysis,
     enqueue_candidate_run,
+    enqueue_short,
 )
 from ..storage.layout import StorageLayout
 from .schemas import (
@@ -49,6 +54,9 @@ from .schemas import (
     ProjectCreate,
     ProjectResponse,
     QueueStatusResponse,
+    ShortCreate,
+    ShortResponse,
+    ShortStartResponse,
     SourceImportRequest,
     SourceVideoRegister,
     SourceVideoResponse,
@@ -395,7 +403,7 @@ def queue_status() -> QueueStatusResponse:
 _runs = APIRouter(prefix="/candidate-runs", tags=["candidates"])
 
 
-def _run_response(run: dict) -> CandidateRunResponse:
+def _run_response(run: dict[str, Any]) -> CandidateRunResponse:
     return CandidateRunResponse(
         id=run["id"], project_id=run["project_id"],
         source_id=run["source_id"], source_sha256=run["source_sha256"],
@@ -406,7 +414,7 @@ def _run_response(run: dict) -> CandidateRunResponse:
     )
 
 
-def _job_response(job) -> JobResponse:
+def _job_response(job: Job) -> JobResponse:
     return JobResponse(
         id=job.id, project_id=job.project_id, type=job.type,
         status=job.status.value, progress=job.progress,
@@ -418,7 +426,7 @@ def _job_response(job) -> JobResponse:
     )
 
 
-def _candidate_response(c) -> CandidateResponse:
+def _candidate_response(c: Candidate) -> CandidateResponse:
     return CandidateResponse(
         id=c.candidate_id, run_id=c.run_id, project_id=c.project_id,
         source_id=c.source_id, start_s=c.start_s, end_s=c.end_s,
@@ -522,8 +530,8 @@ def list_run_candidates(run_id: str,
     return [_candidate_response(c) for c in cands[:limit]]
 
 
-@_runs.get("/{run_id}/provenance", response_model=list[dict])
-def run_provenance(run_id: str) -> list[dict]:
+@_runs.get("/{run_id}/provenance", response_model=list[dict[str, Any]])
+def run_provenance(run_id: str) -> list[dict[str, Any]]:
     """AI call provenance (provider/model/prompt version, incl. failures)."""
     assert _db is not None
     run = CandidateRunRepository(_db).get(run_id)
@@ -533,6 +541,189 @@ def run_provenance(run_id: str) -> list[dict]:
     return AiJobRepository(_db).list_for_run(run_id)
 
 
+# ---------------------------------------------------------------------------
+# Shorts (Phase 4)
+# ---------------------------------------------------------------------------
+
+_shorts = APIRouter(prefix="/shorts", tags=["shorts"])
+
+#: artifact kinds produced by the short pipeline, in stage order
+_SHORT_ARTIFACT_KINDS = {
+    "tts-wav": "tts",
+    "audio-mix": "compose",
+    "short-mp4": "render",
+}
+
+
+def _short_response(short: dict[str, Any]) -> ShortResponse:
+    return ShortResponse(
+        id=short["id"], project_id=short["project_id"],
+        source_id=short["source_id"], candidate_id=short["candidate_id"],
+        run_id=short["run_id"], status=short["status"], error=short["error"],
+        requirements=short["requirements"], narration=short["narration"],
+        narration_fingerprint=short["narration_fingerprint"],
+        tts_fingerprint=short["tts_fingerprint"],
+        audio_fingerprint=short["audio_fingerprint"],
+        render_fingerprint=short["render_fingerprint"],
+        output_path=short["output_path"], meta=short.get("meta"),
+        created_at=short["created_at"], updated_at=short["updated_at"],
+    )
+
+
+@_shorts.post("/", response_model=ShortStartResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def create_short(body: ShortCreate) -> ShortStartResponse:
+    """Request rendering of a selected candidate. The candidate is an
+    immutable input: its window, text and ranking provenance are frozen;
+    the shorts row references it by FK (RESTRICT)."""
+    assert _db is not None and _queue is not None
+    cand = CandidateRepository(_db).get(body.candidate_id)
+    if cand is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="candidate not found")
+    if cand.status not in ("selected", "ranked"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"candidate status is {cand.status!r}; "
+                   "only selected/ranked candidates can be rendered")
+    run = CandidateRunRepository(_db).get(cand.run_id)
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="candidate run not found")
+    src = SourceVideoRepository(_db).get(cand.source_id)
+    if src is None or not src.sha256:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="source missing or unhashed")
+
+    shorts = ShortRepository(_db)
+    # Idempotent join: an unfinished short for the same candidate continues.
+    for existing in shorts.list_for_project(cand.project_id):
+        if (existing["candidate_id"] == cand.candidate_id
+                and existing["status"] not in
+                ("completed", "failed", "cancelled")):
+            jobs = _queue.latest_jobs_for_source(
+                cand.source_id, list(SHORT_STAGE_ORDER))
+            active = next((j for j in jobs.values()
+                           if j.status.value in
+                           ("PENDING", "RUNNING", "RETRYING")
+                           and j.input.get("short_id") == existing["id"]),
+                          None)
+            if active is not None:
+                return ShortStartResponse(
+                    short=_short_response(existing),
+                    job=_job_response(active))
+
+    short = shorts.create(
+        project_id=cand.project_id, source_id=cand.source_id,
+        candidate_id=cand.candidate_id, run_id=cand.run_id,
+        requirements=run["requirements"])
+    job = enqueue_short(_queue, short)
+    log.info("short requested", extra={"context": {
+        "short_id": short["id"], "candidate_id": cand.candidate_id}})
+    return ShortStartResponse(short=_short_response(short),
+                              job=_job_response(job))
+
+
+@_shorts.get("/", response_model=list[ShortResponse])
+def list_shorts(project_id: str, limit: int = 100) -> list[ShortResponse]:
+    assert _db is not None
+    shorts = ShortRepository(_db).list_for_project(project_id)
+    return [_short_response(s) for s in shorts[:limit]]
+
+
+@_shorts.get("/{short_id}", response_model=ShortResponse)
+def get_short(short_id: str) -> ShortResponse:
+    assert _db is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    return _short_response(short)
+
+
+@_shorts.get("/{short_id}/artifacts")
+def short_artifacts(short_id: str) -> list[dict[str, Any]]:
+    """TTS/mix/MP4 artifacts belonging to this short (matched by the
+    fingerprints stored on the shorts row — not just by source)."""
+    assert _db is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    fps = {"tts": short["tts_fingerprint"],
+           "compose": short["audio_fingerprint"],
+           "render": short["render_fingerprint"]}
+    out: list[dict[str, Any]] = []
+    for art in ArtifactRepository(_db).list_for_source(short["source_id"]):
+        stage = _SHORT_ARTIFACT_KINDS.get(art.kind)
+        if stage is None:
+            continue
+        want = fps.get(stage)
+        if want is None or art.meta.get("fingerprint") != want:
+            continue
+        out.append({
+            "stage": stage, "kind": art.kind,
+            "storage_path": art.storage_path,
+            "checksum_sha256": art.checksum_sha256,
+            "size_bytes": art.size_bytes,
+            "fingerprint": art.meta.get("fingerprint"),
+            "created_at": art.created_at,
+        })
+    return out
+
+
+@_shorts.get("/{short_id}/provenance")
+def short_provenance(short_id: str) -> dict[str, Any]:
+    """Full provenance chain: source sha -> candidate (immutable window)
+    -> run requirements -> narration provenance -> stage fingerprints."""
+    assert _db is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    cand = CandidateRepository(_db).get(short["candidate_id"])
+    run = CandidateRunRepository(_db).get(short["run_id"])
+    src = SourceVideoRepository(_db).get(short["source_id"])
+    meta = short.get("meta") or {}
+    narration = short.get("narration") or {}
+    return {
+        "short_id": short["id"],
+        "status": short["status"],
+        "source": {
+            "id": src.id if src else None,
+            "sha256": src.sha256 if src else None,
+            "filename": src.filename if src else None,
+        },
+        "candidate": {
+            "id": cand.candidate_id if cand else None,
+            "start_s": cand.start_s if cand else None,
+            "end_s": cand.end_s if cand else None,
+            "status": cand.status if cand else None,
+            "rank": cand.rank if cand else None,
+        },
+        "run": {
+            "id": run["id"] if run else None,
+            "requirements_fingerprint":
+                run["requirements_fingerprint"] if run else None,
+        },
+        "narration": {
+            "origin": narration.get("origin"),
+            "provider": meta.get("provider"),
+            "model": meta.get("model"),
+            "prompt_id": meta.get("prompt_id"),
+            "prompt_version": meta.get("prompt_version"),
+            "fingerprint": short["narration_fingerprint"],
+        },
+        "stages": {
+            "tts_fingerprint": short["tts_fingerprint"],
+            "audio_fingerprint": short["audio_fingerprint"],
+            "render_fingerprint": short["render_fingerprint"],
+        },
+        "output_path": short["output_path"],
+        "validation": meta.get("validation"),
+    }
+
+
 # Wire sub-routers into main
 router = APIRouter()
 router.include_router(_router)  # health
@@ -540,3 +731,4 @@ router.include_router(_projects)
 router.include_router(_sources)
 router.include_router(_jobs)
 router.include_router(_runs)
+router.include_router(_shorts)

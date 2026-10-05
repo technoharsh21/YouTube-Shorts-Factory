@@ -40,20 +40,22 @@ Transfer is via USB/HDD/SSD.
 - TypeScript
 - Python 3.12 (FastAPI API + worker; NestJS rejected in ADR-010)
 - FFmpeg
-- faster-whisper (later phase)
-- PySceneDetect (later phase)
-- Piper (later phase)
+- faster-whisper (Phase 2)
+- PySceneDetect (Phase 2)
+- Piper (Phase 4, `piper-tts` pip package, CPU)
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 3, 2026-10-05)
+## Current implementation (Phase 4, 2026-10-07)
 
-Monorepo: `apps/web` (Projects UI wired to API incl. Phase 3 candidate
-table; other routes placeholder) + `backend` (Python). Entry points:
-`ssf-api` (FastAPI :8750), `ssf-worker` (CompositeRunner: test handlers +
-five analysis stages + five candidate stages).
-State: SQLite (WAL, schema v3) with migrations; persistent job queue with
-6-state machine, retries, cancellation, idempotency, stale-recovery (ADR-012).
+Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
+shorts rendering trigger/detail; other routes placeholder) + `backend`
+(Python). Entry points: `ssf-api` (FastAPI :8750), `ssf-worker`
+(CompositeRunner: test handlers + five analysis stages + five candidate
+stages + six short stages).
+State: SQLite (WAL, schema v4: `shorts` table, ADR-016) with migrations;
+persistent job queue with 6-state machine, retries, cancellation,
+idempotency, stale-recovery (ADR-012).
 Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
 with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
 16 kHz mono WAV extraction → faster-whisper CPU int8 transcription →
@@ -69,14 +71,32 @@ null (no visual AI yet). Providers: none/mock/ollama/openai-compatible
 (Qwen/Webelight)/gemini, keys SecretStr never logged; versioned markdown
 prompts packaged under `ai/prompts/` (deviation: not a top-level `prompts/`
 dir).
+Shorts pipeline (Phase 4, see `PHASE_4_REPORT.md`, ADR-016): selected
+candidate → six chained jobs keyed `short:{short_id}:{stage}`
+(`narrate → time → tts → compose → render → validate`). Original narration
+via `moment-narration/generate` v1 prompt (word budget from candidate
+duration, output pydantic-validated as untrusted text, honest
+`origin="disabled"` when `narration_preference=original_audio`);
+deterministic word-count timing (configurable WPM, AI never picks
+timestamps); TTS via piper CLI (argv arrays only) or mock/none; FFmpeg mix
+of narration + low source bed; 9:16 render (blurred-enlarged bg + sharp
+centered fg, reference 1080x1920@30 CRF18 slow, AAC, +faststart);
+ffprobe post-render validation gates `completed`. Fingerprints
+(`stable_fingerprint` over exact stage inputs) key artifact reuse —
+idempotent stages, crash resume, cross-short TTS WAV sharing.
 Config: `SSF_`-prefixed env vars (incl. `SSF_WHISPER_*`, ffmpeg paths,
-scene threshold, `SSF_AI_*`, candidate duration/IoU), `.env.example`
-documents all.
-Tests: 186 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
-+ tsc clean. Real e2e on CPU: 32 s 4-scene multi-moment clip, all 10 stages
-COMPLETED, mock provider, 11.3 s analysis + 0.2 s candidate pipeline; crash
-kill mid-transcribe recovered (attempt 2); re-analysis reused artifacts in
-0.1 s.
+scene threshold, `SSF_AI_*`, candidate duration/IoU, `SSF_NARRATION_*`,
+`SSF_TTS_*`/`SSF_PIPER_*`, `SSF_SOURCE_AUDIO_VOLUME`/
+`SSF_NARRATION_AUDIO_VOLUME`, `SSF_RENDER_*`), `.env.example` documents
+all.
+Tests: 254 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
++ tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
+kill recovered. Phase 4 real e2e (2026-10-07): REAL piper
+(en_US-lessac-medium) + MOCK AI provider, 6 s clip through all six short
+stages in 7.36 s wall (tts 1.67 s, render 5.43 s), output ffprobe-verified
+1080x1920 h264 + aac, CRF18/slow, faststart; cross-process crash recovery
+(worker killed mid-compose, recovered + resumed without re-synthesizing)
+and zero-new-file artifact reuse verified with real media. Test/provider labels always honest (REAL/MOCK).
 
 ## Critical architecture
 

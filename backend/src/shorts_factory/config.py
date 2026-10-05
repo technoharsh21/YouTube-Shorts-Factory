@@ -80,6 +80,41 @@ class Settings(BaseSettings):
     scene_threshold: float = Field(default=27.0, gt=0)
     scene_min_scene_len: int = Field(default=15, ge=1)
 
+    # Narration (Phase 4) — deterministic timing lives in narration/timing.py
+    #: Target narration speech rate (words/minute) used for deterministic
+    #: duration estimates and segment timing. Configurable, not magic.
+    narration_words_per_minute: float = Field(default=150.0, gt=0, le=400)
+    #: Pause inserted between narration segments when allocating timing.
+    narration_segment_gap_s: float = Field(default=0.3, ge=0, le=5)
+    #: Speech-rate ceiling allowed when tightening to fit (timing stage
+    #: compresses gap first, then raises rate up to this bound).
+    narration_max_words_per_minute: float = Field(default=190.0, gt=0, le=400)
+
+    # TTS / Piper (Phase 4). Paths are configuration, never hard-coded.
+    tts_provider: str = "piper"  # piper | mock | none
+    piper_executable: str = "piper"
+    piper_model: Path | None = None  # .onnx model file
+    piper_config: Path | None = None  # optional .onnx.json (auto-derived)
+    #: Piper --length-scale: >1 slower, <1 faster (NOT a speed multiplier).
+    piper_length_scale: float = Field(default=1.0, gt=0, le=3)
+    piper_sentence_silence: float = Field(default=0.2, ge=0, le=2)
+
+    # Audio mix (Phase 4) — narration primary, source bed low.
+    source_audio_volume: float = Field(default=0.06, ge=0, le=1)
+    narration_audio_volume: float = Field(default=1.0, ge=0, le=2)
+
+    # Render (Phase 4) — 9:16 output; encoder settings configurable.
+    render_encoder: str = "cpu"  # cpu | nvenc (NVENC via config, never assumed)
+    render_width: int = Field(default=1080, gt=0)
+    render_height: int = Field(default=1920, gt=0)
+    render_fps: int = Field(default=30, gt=0, le=120)
+    #: H.264 CRF. 18 is the accepted prototype reference quality.
+    render_crf: int = Field(default=18, ge=0, le=51)
+    #: libx264 preset (reference: "slow"). NVENC maps to its own presets.
+    render_preset: str = "slow"
+    render_audio_bitrate: str = "192k"
+    render_gblur_sigma: float = Field(default=20.0, gt=0, le=100)
+
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).
     allowed_source_extensions: tuple[str, ...] = (

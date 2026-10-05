@@ -1,0 +1,197 @@
+"""9:16 vertical short renderer (Phase 4).
+
+Visual layout (accepted prototype style):
+
+    ┌──────────────┐
+    │ blurred,     │   background: source frame scaled to FILL the
+    │ enlarged bg  │   1080x1920 canvas (increase + center crop) and
+    ├──────────────┤   Gaussian-blurred — never stretched
+    │              │   foreground: source scaled to canvas WIDTH,
+    │  sharp 16:9  │   centered vertically, aspect preserved
+    │              │
+    └──────────────┘
+
+Everything about the render (canvas size, fps, CRF, preset, encoder, blur)
+is configuration — FFmpeg always receives an argument array, never a shell
+string, and never any AI-authored value. A render is NOT complete until
+``validate_render`` passes ffprobe inspection (dimensions, codecs, fps,
+duration bounds, streams).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..logging_setup import get_logger
+from ..media.ffmpeg import FFmpegError, FFmpegService, MediaInfo
+from ..media.hashing import stable_fingerprint
+
+log = get_logger("render.vertical")
+
+
+class RenderError(RuntimeError):
+    """Rendering or post-render validation failed."""
+
+
+@dataclass(frozen=True)
+class RenderConfig:
+    """All knobs of the visual render. Defaults = accepted prototype style."""
+
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    #: cpu → libx264 (CRF + preset); nvenc → h264_nvenc (CQ + p-preset).
+    encoder: str = "cpu"
+    crf: int = 18
+    preset: str = "slow"
+    audio_bitrate: str = "192k"
+    gblur_sigma: float = 20.0
+    timeout_s: float = 1800.0
+
+    def fingerprint(self) -> str:
+        return stable_fingerprint({
+            "width": self.width, "height": self.height, "fps": self.fps,
+            "encoder": self.encoder, "crf": self.crf, "preset": self.preset,
+            "audio_bitrate": self.audio_bitrate,
+            "gblur_sigma": self.gblur_sigma,
+        })
+
+    def video_args(self) -> list[str]:
+        if self.encoder == "cpu":
+            return ["-c:v", "libx264", "-preset", self.preset,
+                    "-crf", str(self.crf)]
+        if self.encoder == "nvenc":
+            # NVENC only when explicitly configured — no GPU assumption.
+            return ["-c:v", "h264_nvenc", "-preset", "p5", "-cq",
+                    str(self.crf)]
+        raise RenderError(f"unknown render encoder: {self.encoder!r}")
+
+
+def _filter_graph(cfg: RenderConfig) -> str:
+    w, h = cfg.width, cfg.height
+    return (
+        f"[0:v]split=2[bg][fg];"
+        f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
+        f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
+        f"[fg]scale={w}:-2[fgs];"
+        f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+    )
+
+
+def render_vertical(
+    ffmpeg: FFmpegService,
+    *,
+    source_path: Path,
+    start_s: float,
+    end_s: float,
+    audio_wav: Path | None,
+    out_path: Path,
+    cfg: RenderConfig | None = None,
+) -> Path:
+    """Render the selected candidate window as a 9:16 H.264/AAC MP4.
+
+    ``start_s``/``end_s`` are absolute source timestamps; the caller has
+    already re-validated them against the source duration. ``audio_wav`` is
+    the composed mix track (None → silent video). Atomic ``.part`` write.
+    """
+    cfg = cfg or RenderConfig()
+    duration_s = end_s - start_s
+    if duration_s <= 0:
+        raise RenderError(f"non-positive render window {start_s}..{end_s}")
+    if audio_wav is not None and not audio_wav.is_file():
+        raise RenderError(f"audio track missing: {audio_wav.name}")
+
+    args: list[str] = [
+        "-hide_banner", "-loglevel", "error",
+        "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
+        "-i", str(source_path),
+    ]
+    if audio_wav is not None:
+        args += ["-i", str(audio_wav)]
+
+    args += [
+        "-filter_complex", _filter_graph(cfg),
+        "-map", "[v]",
+        "-r", str(cfg.fps),
+        *cfg.video_args(),
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+    ]
+    if audio_wav is not None:
+        args += ["-map", "1:a", "-c:a", "aac", "-b:a", cfg.audio_bitrate,
+                 "-t", f"{duration_s:.3f}"]
+    else:
+        args += ["-an"]
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    part = out_path.with_name(out_path.name + ".part")
+    try:
+        # Explicit mp4 format: the .part temp name hides the extension.
+        ffmpeg.run(ffmpeg.ffmpeg_path,
+                   [*args, "-f", "mp4", str(part)], cfg.timeout_s)
+        if not part.is_file() or part.stat().st_size == 0:
+            raise RenderError("render produced an empty file")
+        part.replace(out_path)
+    except FFmpegError as exc:
+        raise RenderError(f"render failed: {exc}") from exc
+    finally:
+        part.unlink(missing_ok=True)
+    log.info("vertical render written", extra={"context": {
+        "out": out_path.name, "duration_s": round(duration_s, 3)}})
+    return out_path
+
+
+def validate_render(
+    ffmpeg: FFmpegService,
+    *,
+    path: Path,
+    cfg: RenderConfig,
+    expected_duration_s: float,
+    duration_tolerance_s: float = 0.35,
+    expect_audio: bool = True,
+) -> MediaInfo:
+    """Post-render validation. Raises RenderError with ALL problems found.
+
+    'A render is not COMPLETE until post-render validation succeeds.'
+    """
+    try:
+        info = ffmpeg.probe(path)
+    except FFmpegError as exc:
+        raise RenderError(f"post-render probe failed: {exc}") from exc
+
+    problems: list[str] = []
+    if "mp4" not in (info.container_format or "").lower():
+        problems.append(f"container is {info.container_format!r}, not mp4")
+    v = info.video
+    if v is None:
+        problems.append("no video stream")
+    else:
+        if v.codec != "h264":
+            problems.append(f"video codec {v.codec!r}, expected h264")
+        if (v.width, v.height) != (cfg.width, cfg.height):
+            problems.append(
+                f"dimensions {v.width}x{v.height} != "
+                f"{cfg.width}x{cfg.height}")
+        if v.frame_rate is None or abs(v.frame_rate - cfg.fps) > 0.5:
+            problems.append(
+                f"frame rate {v.frame_rate} != target {cfg.fps}")
+        if v.pix_fmt != "yuv420p":
+            problems.append(f"pixel format {v.pix_fmt!r}, expected yuv420p")
+    a = info.audio
+    if expect_audio:
+        if a is None:
+            problems.append("expected an audio stream, found none")
+        elif a.codec != "aac":
+            problems.append(f"audio codec {a.codec!r}, expected aac")
+    if info.duration_s is None or abs(
+            info.duration_s - expected_duration_s) > duration_tolerance_s:
+        problems.append(
+            f"duration {info.duration_s} outside "
+            f"{expected_duration_s}±{duration_tolerance_s}s")
+
+    if problems:
+        raise RenderError(
+            "render validation failed: " + "; ".join(problems))
+    return info

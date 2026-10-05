@@ -1,85 +1,97 @@
 # Project Status
 
 ## Current Phase
-Phase 3 — Candidate Engine + Moment Selection (COMPLETE)
+Phase 4 — Narration, TTS and Rendering (COMPLETE)
 
 ## Current Task
-None. Phase 3 finished and verified 2026-10-05. Phase 4 NOT started —
-awaiting explicit instruction (per Phase 3 boundary: STOP after Phase 3).
+None. Phase 4 finished and verified 2026-10-07. Phase 5 NOT started —
+awaiting explicit instruction (per Phase 4 boundary: STOP after Phase 4).
 
 ## Status
-PHASE 3 COMPLETE. Deterministic candidate engine (semantic windows,
-overlapping chunks, boundary resolution, signals, IoU dedup,
-renormalizing scoring, honest ranking), AI evaluator layer (provider
-abstraction, validated structured outputs, versioned prompts), five-stage
-candidate queue pipeline, DB schema v3, candidate API + UI table, and 186
-tests are in place and verified. Details: `PHASE_3_REPORT.md`.
+PHASE 4 COMPLETE. Original narration generation (versioned prompt,
+pydantic-validated untrusted output, honest disabled state), deterministic
+word-count timing (configurable WPM), Piper/mock TTS, narration+source
+audio mix, 9:16 vertical rendering (blurred bg + sharp fg, reference
+1080x1920@30 CRF18 slow, AAC, faststart), post-render ffprobe validation,
+shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
+254 tests are in place and verified. Details: `PHASE_4_REPORT.md`.
 
 ## Completed Phases
 - Phase 0 — Repository Inspection
 - Phase 1 — Foundation + Persistent State
 - Phase 2 — Source Ingestion + Media Intelligence
 - Phase 3 — Candidate Engine + Moment Selection
+- Phase 4 — Narration, TTS and Rendering
 
-## Phase 3 Summary
+## Phase 4 Summary
 
 ### Architecture decision (docs/adr/)
-- ADR-015: deterministic candidate pipeline (`generate → deduplicate →
-  evaluate → score → rank`, key `candidate:{run_id}:{stage}`). LLM is
-  confined to `evaluate` and judges candidate IDs — it never supplies
-  timestamps; invalid AI references fail validation.
+- ADR-016: shorts table with `candidate_id` RESTRICT FK (candidate window
+  immutable while a short references it) and a strict sequential stage
+  machine (`pending → narrating → timing → tts → composing → rendering →
+  validating → completed`), six chained jobs keyed
+  `short:{short_id}:{stage}`, fingerprint-keyed artifact reuse.
 
 ### Built
-- `candidates/` package: `requirements` (typed `ShortRequirements`),
-  `model` (typed `Candidate`, status enum, no silent drops), `windows`
-  (deterministic semantic windows + scene snapping, no blind N-s splits),
-  `chunking` (overlap + absolute segment IDs), `boundary` (ID/word-index
-  resolution, clamped, invalid refs raise), `signals` (deterministic
-  evidence, None = unmeasurable; minimal prefilter), `dedup` (IoU 0.6 /
-  containment 0.85, strongest survives, reason stored, no LLM), `scoring`
-  (`weighted_mean(available) − duplicate_penalty`, renormalized,
-  breakdown stored), `ranking` (top-N, losers kept, shortage reported).
-- `ai/` package: `providers` (none/mock/ollama/openai-compatible
-  (Qwen/Webelight)/gemini; keys `SecretStr`, never logged), `evaluation`
-  (LLM → JSON → Pydantic → business validation → persistence, bounded
-  retries carrying validation errors), `registry` (versioned markdown
-  prompts packaged at `ai/prompts/`), `schemas`. `visual_interest`
-  recorded null — never faked.
-- `pipeline/candidates.py`: five chained jobs + `CandidateRunner` +
-  `enqueue_candidate_run` (idempotent join via
-  `requirements_fingerprint`).
-- DB migration v3: `candidate_runs`, `candidates` (CHECK: dropped
-  candidates require a reason), `ai_jobs` + indexes.
-- API: `POST /candidate-runs/` (409 until analysis done), run status /
-  candidates / provenance reads, `GET /sources/{id}/candidate-runs`.
-- UI: candidate results table on project detail.
-- 74 new backend tests (186 total, 1 SSF_E2E-gated). Full Phase 1+2 suite
-  green. ruff + mypy strict (43 files) + tsc clean.
+- `narration/`: frozen `extra="forbid"` script models (word counts
+  recomputed — AI text is untrusted), `generate` (deterministic word
+  budget from duration × max WPM; provider/model/prompt provenance;
+  honest `origin="disabled"` script for `narration_preference=
+  original_audio`), `timing` (word-count timing at configurable WPM, gap
+  tightening then rate ceiling; `TimingError` on unfit narration).
+- Prompt `moment-narration/generate` v1 — original commentary only, never
+  timestamps, never quoting the source; roles
+  hook/context/commentary/payoff/ending (`PROMPT_REGISTRY.md`).
+- `tts/`: adapter protocol + piper/mock/none factory; piper CLI via argv
+  arrays only (never `shell=True`), atomic write, config fingerprint;
+  mock emits silent WAVs at estimated durations.
+- `audio/mix.py`: FFmpeg amix, narration primary + low source bed
+  (0.06/1.0 defaults), `MixConfig` fingerprint, honest silent path.
+- `render/`: 9:16 renderer (blurred-enlarged bg + sharp centered fg,
+  `gblur_sigma` configurable), H.264 CRF18/preset-slow reference, AAC
+  192k, `+faststart`; ffprobe validation gates `completed`.
+- `pipeline/shorts.py`: six chained jobs, one status step per handler,
+  reuse guards via status rank + artifact fingerprint (crash resume,
+  cross-short TTS WAV sharing).
+- DB migration v4: `shorts` table + indexes.
+- API: `POST /shorts/` (202, idempotent), GET list/detail/artifacts/
+  provenance.
+- UI: "Render short" button per selected/ranked candidate; Shorts page
+  with live status polling.
+- 68 new backend tests (254 total, 1 SSF_E2E-gated). ruff + mypy strict
+  (54 files) + tsc clean.
 
-### Verified end-to-end (2026-10-05, real media, mock provider)
-32 s 4-scene multi-moment clip: all 10 stages COMPLETED (analysis 11.3 s,
-candidate pipeline 0.2 s); run reported 1 candidate + shortage 4 honestly
-(`reported_shortage=true`); AI provenance row (mock/mock-model,
-moment-selection/evaluate v1, 1 attempt, 2477 chars). Restart survival:
-jobs/candidates intact; re-analysis reused artifacts in 0.1 s (vs 11.3 s).
-Crash test: real `ssf-worker` SIGKILLed mid-transcribe, restarted worker
-recovered the stage (attempt 2) and completed a cross-process candidate
-run. Test media lives in /tmp, not committed.
+### Verified end-to-end (2026-10-07, real media)
+6 s synthetic clip through all six short stages with **REAL piper 1.8.0**
+(voice `en_US-lessac-medium`, length_scale 1.0) + **MOCK AI provider**
+(honestly labelled): output MP4 ffprobe-verified 1080x1920, 30/1 fps,
+h264 + aac 48kHz, 6.0 s, ~2,794 KB, CRF18/preset-slow, moov before mdat
+(faststart). Per-stage wall: tts 1.67 s, render 5.43 s, rest <0.15 s each,
+total 7.36 s, CPU-only. Crash-recovery at three boundaries proven in tests,
+and cross-process in the real E2E: a worker hard-killed mid-compose
+(left RUNNING) was recovered at restart (RETRYING), resumed in 0.14 s
+without regenerating the TTS WAV; a third identical short completed all
+6 stages in 0.21 s with zero new artifacts (tts+mix+render reused by
+fingerprint). Piper voice files live under gitignored `runtime/`. A combined
+run through the real `ssf-worker` subprocess additionally exercised
+ingest → REAL whisper analysis → mock-AI candidate ranking → short chain
+(REAL piper) on a 40 s piper-speech clip: 40 s @1080x1920 rendered in 38.4 s;
+reused short 0.9 s / zero new files.
 
 ### Known limitations (intentional)
-- `visual_interest` always null — no visual AI analysis in Phase 3.
-- Continuous-speech short sources can yield one window ≤ max duration;
-  algorithm never splits mid-segment, shortage reported (multi-window
-  paths covered by unit fixtures).
-- Single-worker sequential execution; claim race with 2+ workers
-  (BEGIN IMMEDIATE later).
-- No SSE progress streaming; UI polls every 2 s.
+- Narration provider in all automated tests and in the e2e run is the
+  deterministic MOCK provider — real LLM narration quality untested.
+- No subtitles/burned captions, no thumbnails, no review gate or YouTube
+  upload yet (Phase 5+).
+- No claim on copyright safety: narration is original commentary over a
+  user-provided source; the user owns clearance responsibility.
+- Single-worker sequential execution; no SSE progress (UI polls).
 
 ## Environment
 Ubuntu 24.04.5, 12 cores, 22GiB RAM, NO GPU, Node v24.21.0, pnpm 12.6.0,
 Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
-PySceneDetect 0.7.1.
+PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 4 (narration / TTS / rendering per DEVELOPMENT_PLAN).
+Phase 5 (subtitles/metadata/approval per DEVELOPMENT_PLAN).
 Do not start without explicit instruction.

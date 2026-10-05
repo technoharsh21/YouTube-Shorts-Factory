@@ -30,6 +30,7 @@ When changing a prompt:
 | ID | Version | File | Used by |
 |---|---|---|---|
 | `moment-selection/evaluate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v1.md` | candidate `evaluate` stage (all providers) |
+| `moment-narration/generate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/generate-v1.md` | short `narrate` stage (all providers) |
 
 **Layout deviation**: prompts live packaged inside the Python package
 (`backend/src/shorts_factory/ai/prompts/`), not at a top-level `prompts/`
@@ -53,3 +54,18 @@ distinguish evidence vs inference vs uncertainty, `visual_interest` must
 be `null` unless visual data was actually provided. Output is strict JSON
 keyed by `candidate_id` (validated by `ai/schemas.py`; `recommendation`
 enum `worth_test | weak | skip`).
+
+### moment-narration/generate v1 (2026-10-07)
+
+Original voiceover narration prompt for one selected candidate moment.
+Hard rules baked in: write ORIGINAL commentary (never quote the source's
+words as narration lines), never choose timestamps or edit the moment,
+honour the payload's `max_words` budget (derived deterministically from
+the candidate duration and `narration_max_words_per_minute`), output
+strict JSON `{candidate_id, segments: [{segment_id, role, text}], notes}`
+with role enum `hook | context | commentary | payoff | ending`
+(validated by `narration/model.py`; word counts are recomputed, output
+that violates them fails validation). Output is treated as untrusted
+text: pydantic `extra="forbid"`, frozen models. `ai_jobs` rows record
+provider/model/prompt_id/prompt_version/attempts/prompt_chars, so the
+exact prompt version behind any narration is always traceable.

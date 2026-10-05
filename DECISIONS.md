@@ -128,3 +128,24 @@ scene data; invalid AI references fail validation. `visual_interest` is
 always null (no visual AI yet); weights renormalise around unavailable
 signals. Providers are swappable; `none` produces an honest gap. Losers are
 retained with rejection reasons; shortages are reported, not fabricated.
+
+## ADR-016 — Shorts table: immutable candidate link, sequential stage machine
+Status: Accepted (Phase 4)
+
+See `docs/adr/ADR-016-shorts-table.md`.
+
+A `shorts` row is created per selected candidate and owns the six-stage
+render pipeline (`narrate → time → tts → compose → render → validate`,
+keys `short:{id}:{stage}`, statuses
+`pending → narrating → timing → tts → composing → rendering → validating →
+completed`). `shorts.candidate_id` carries a RESTRICT FK: candidate rows —
+the immutable source window — can never be deleted or rewritten while a
+short references them, so every MP4 stays reproducible from its recorded
+fingerprints. TTS (`narration_preference=original_audio`) produces an
+honest empty script with `origin="disabled"` — never fabricated narration.
+Narration text is untrusted AI output: pydantic-validated, word counts
+recomputed, and timing derived deterministically from word counts at a
+configurable WPM — the AI never dictates timestamps here either. Expensive
+stages (TTS, mix, render) are fingerprint-keyed and idempotent: identical
+inputs reuse existing artifacts (including across shorts), so crash
+recovery never re-synthesizes completed work.

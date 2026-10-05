@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 Recommendation = Literal["strong", "worth_test", "weak", "reject"]
 
@@ -137,3 +137,27 @@ def extract_json_object(raw: str) -> dict[str, Any]:
                     raise ValueError("extracted JSON is not an object")
                 return parsed
     raise ValueError("unbalanced JSON object in model response")
+
+
+class NarrationResponseSegment(BaseModel):
+    """Raw model-shaped narration segment (Phase 4). No timing allowed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    segment_id: str = Field(min_length=1, max_length=64)
+    role: Literal["hook", "context", "commentary", "payoff", "ending"]
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class NarrationResponse(BaseModel):
+    """Raw model-shaped narration response (Phase 4).
+
+    Deliberately has no timestamp fields: the schema itself rejects any
+    attempt by the model to control timing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(min_length=1, max_length=64)
+    segments: list[NarrationResponseSegment] = Field(min_length=1, max_length=8)
+    notes: str = Field(default="", max_length=2000)

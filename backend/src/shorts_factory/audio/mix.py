@@ -1,0 +1,117 @@
+"""Narration + source audio composition (Phase 4).
+
+Mix policy is explicit configuration, not a magic constant:
+
+- narration at ``narration_volume`` (default 1.0 — narration is primary);
+- source audio as a quiet bed at ``source_volume`` (default 0.06, i.e. the
+  accepted prototype's ~6% level);
+- when narration is disabled (original-audio preference) the source audio
+  plays at full volume — it *is* the primary track then;
+- a source without any audio stream still renders with narration alone
+  (narration-only mix is valid).
+
+FFmpeg is invoked with an argument array only (never shell), output written
+atomically (``.part`` → replace).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..logging_setup import get_logger
+from ..media.ffmpeg import FFmpegError, FFmpegService
+
+log = get_logger("audio.mix")
+
+
+class MixError(RuntimeError):
+    """Audio composition could not be performed."""
+
+
+@dataclass(frozen=True)
+class MixConfig:
+    source_volume: float = 0.06
+    narration_volume: float = 1.0
+    sample_rate: int = 48000
+    channels: int = 2
+    timeout_s: float = 600.0
+
+
+def compose_audio(
+    ffmpeg: FFmpegService,
+    *,
+    source_path: Path,
+    start_s: float,
+    end_s: float,
+    source_has_audio: bool,
+    narration_wav: Path | None,
+    out_path: Path,
+    cfg: MixConfig | None = None,
+) -> Path:
+    """Mix the candidate's source audio with narration into one WAV.
+
+    ``start_s``/``end_s`` are absolute source timestamps (already
+    re-validated by the caller against the source duration). Raises
+    ``MixError`` when there is nothing to mix at all.
+    """
+    cfg = cfg or MixConfig()
+    if narration_wav is not None and not narration_wav.is_file():
+        raise MixError(f"narration WAV missing: {narration_wav.name}")
+    if not source_has_audio and narration_wav is None:
+        raise MixError(
+            "nothing to mix: source has no audio stream and no narration "
+            "was provided")
+
+    duration_s = end_s - start_s
+    if duration_s <= 0:
+        raise MixError(f"non-positive mix window {start_s}..{end_s}")
+
+    args: list[str] = [
+        "-hide_banner", "-loglevel", "error",
+        "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
+        "-i", str(source_path),
+    ]
+    if narration_wav is not None:
+        args += ["-i", str(narration_wav)]
+
+    if narration_wav is not None and source_has_audio:
+        args += ["-filter_complex",
+                 f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                 "[bed][voice]amix=inputs=2:duration=longest:normalize=0[mix]",
+                 "-map", "[mix]"]
+    elif narration_wav is not None:
+        args += ["-filter_complex",
+                 f"[1:a]volume={cfg.narration_volume:.4f}[voice]",
+                 "-map", "[voice]"]
+    else:
+        # Narration disabled: source audio is primary — full volume.
+        args += ["-map", "0:a"]
+
+    args += [
+        "-vn",
+        "-ar", str(cfg.sample_rate),
+        "-ac", str(cfg.channels),
+        "-c:a", "pcm_s16le",
+        "-t", f"{duration_s:.3f}",
+    ]
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    part = out_path.with_name(out_path.name + ".part")
+    try:
+        # Explicit format: the .part temp name hides the wav extension.
+        ffmpeg.run(ffmpeg.ffmpeg_path, [*args, "-f", "wav", str(part)],
+                   cfg.timeout_s)
+        if not part.is_file() or part.stat().st_size == 0:
+            raise MixError("mix produced an empty file")
+        part.replace(out_path)
+    except FFmpegError as exc:
+        raise MixError(f"audio mix failed: {exc}") from exc
+    finally:
+        part.unlink(missing_ok=True)
+    log.info("audio mix composed", extra={"context": {
+        "out": out_path.name, "narration": narration_wav is not None,
+        "source_has_audio": source_has_audio}})
+    return out_path
