@@ -1,5 +1,16 @@
 # Changelog
 
+## Phase 2 verification fix — transcript timestamp invariants (2026-10-05)
+
+Fixed:
+- Real-e2e transcript contained a segment ending at 8.00 s on a 5.952 s audio
+  (faster-whisper final-segment overshoot; verified not a media or
+  normalization bug via ffprobe of container/video/audio streams + WAV).
+- Transcript schema v2: persisted timestamps must stay within
+  `source_duration_s`; overshoots clamp with the adjustment count recorded
+  in `timestamps_clamped`; segments starting past audio end are dropped;
+  ordering violations still raise. 3 regression tests (suite now 112).
+
 ## Phase 2 — Source Ingestion + Media Intelligence (2026-10-05)
 
 Added:

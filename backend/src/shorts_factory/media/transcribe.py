@@ -169,27 +169,59 @@ def build_transcript_document(
 ) -> TranscriptDocument:
     """Convert a raw backend result into our normalized, validated schema.
 
+    Timestamp normalization (INV-1/INV-2 in ``transcript.py``): whisper can
+    report a final-segment end that overshoots the audio (token-timestamp
+    behavior, not a media bug). Overshooting timestamps are clamped to the
+    duration of the audio actually transcribed (``raw.duration_s``) and the
+    number of adjustments is persisted in ``timestamps_clamped``. Segment
+    *text* is never edited. A segment whose start is already past the end of
+    the audio is hallucinated timing: it is dropped (and counted). Ordering
+    violations (end before start) are NEVER repaired — pydantic rejects the
+    document. If the backend reported no duration, nothing is clamped and
+    the None duration itself documents why the invariant is unenforceable.
+
     Raises ValueError (via pydantic) if the result violates the schema —
     transcript content is never invented or repaired here.
     """
-    segments = [
-        TranscriptSegment(
-            id=f"seg_{i:05d}",
-            start=seg.start,
-            end=seg.end,
-            text=seg.text,
-            words=(
-                [TranscriptWord(start=w.start, end=w.end, word=w.word) for w in seg.words]
-                or None
-            ),
+    limit = raw.duration_s
+    clamped = 0
+
+    def _clamp(value: float) -> float:
+        nonlocal clamped
+        if limit is not None and value > limit:
+            clamped += 1
+            return limit
+        return value
+
+    segments: list[TranscriptSegment] = []
+    for i, seg in enumerate(raw.segments):
+        if seg.end < seg.start:
+            # Never repair an ordering violation — surface it.
+            TranscriptSegment(id=f"seg_{i:05d}", start=seg.start,
+                              end=seg.end, text=seg.text)
+        if limit is not None and seg.start >= limit:
+            clamped += 1  # counted: dropped as timing past end of audio
+            continue
+        end = _clamp(seg.end)
+        words = [
+            TranscriptWord(start=_clamp(w.start), end=_clamp(w.end), word=w.word)
+            for w in seg.words
+        ] or None
+        segments.append(
+            TranscriptSegment(
+                id=f"seg_{len(segments):05d}",
+                start=seg.start,
+                end=end,
+                text=seg.text,
+                words=words,
+            )
         )
-        for i, seg in enumerate(raw.segments)
-    ]
     return TranscriptDocument(
         source_sha256=source_sha256,
         language=raw.language,
         language_probability=raw.language_probability,
         source_duration_s=raw.duration_s,
+        timestamps_clamped=clamped,
         model=str(provenance.get("model", "")),
         device=str(provenance.get("device", "")),
         compute_type=str(provenance.get("compute_type", "")),

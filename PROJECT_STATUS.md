@@ -11,7 +11,7 @@ awaiting explicit instruction (per Phase 2 boundary: STOP after Phase 2).
 PHASE 2 COMPLETE. Source ingestion (hash dedupe, immutable copy), FFmpeg
 service, audio extraction, faster-whisper transcription (CPU int8),
 PySceneDetect scene detection, five-stage resumable pipeline, Phase 2 API,
-Projects UI wiring, and 109 tests are in place and verified. Details:
+Projects UI wiring, and 112 tests are in place and verified. Details:
 `PHASE_2_REPORT.md`.
 
 ## Completed Phases
@@ -48,7 +48,7 @@ Projects UI wiring, and 109 tests are in place and verified. Details:
   health ffmpeg_available flag.
 - UI: Projects list/create + project detail (import form, media info cards,
   Start Analysis, stage status table, 2s polling).
-- 49 new backend tests (109 total). ruff + mypy strict (27 files) + tsc clean.
+- 49 new backend tests (112 total incl. timestamp-invariant regression tests). ruff + mypy strict (27 files) + tsc clean.
 
 ### Verified end-to-end (2026-10-05, real media)
 6 s 640×480 h264+aac video with synthesized speech through full pipeline:

@@ -32,3 +32,7 @@ PyAV ≥15).
 - `av` upgrade requires a faster-whisper release note check first.
 - int8 has small accuracy cost vs fp16/GPU; acceptable at this scale, and
   model/compute are recorded in every transcript artifact for reproducibility.
+- Whisper's token-timestamp model can overshoot the end of the audio on the
+  final segment (real run: 5.952 s audio → segment end 8.00 s). Transcript
+  schema v2 defines explicit invariants and clamps overshoots with a
+  persisted `timestamps_clamped` count instead of trusting raw model times.

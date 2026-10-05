@@ -2,7 +2,7 @@
 
 **Date**: 2026-10-05
 **Status**: Complete
-**Verifiers**: pytest 109 ✓ | ruff clean ✓ | mypy strict 27 files ✓ | tsc ✓ | real e2e ✓
+**Verifiers**: pytest 112 ✓ | ruff clean ✓ | mypy strict 27 files ✓ | tsc ✓ | real e2e ✓
 
 ---
 
@@ -69,11 +69,12 @@
 
 ### Transcript schema (`backend/src/shorts_factory/media/transcript.py`)
 
-- `TranscriptDocument` v1: source_sha256, language, language_probability,
+- `TranscriptDocument` v2: source_sha256, language, language_probability,
   source_duration_s, model/device/compute_type/word_timestamps/configured_language,
   created_at, segments (id/start/end/text/words). Full round-trip via
   `to_json_dict()` / `model_validate`.
-- Never validates audio content — only structural schema.
+- Never validates audio content — only structural schema + timestamp
+  invariants (schema v2 — see 'Transcript overshoot' below).
 
 ### Scene detection (`backend/src/shorts_factory/media/scenes.py`)
 
@@ -158,16 +159,57 @@ scene .20). Returns `None` if no analysis started.
 | transcribe | COMPLETED | 1 | ~1.9 s (warm, model cached) |
 | scene.detect | COMPLETED | 1 | ~0.1 s |
 
-**Total pipeline**: 3.1 s end-to-end
+**Total pipeline**: 2.5–3.1 s end-to-end (two runs)
 **Model**: `base` int8 CPU
 **Transcript**: 2 segments, English, p=0.99
 
 ```
 [  0.00 →   4.00] Hello there, this is a real test of the transcription pipeline.
-[  4.00 →   8.00] The quick brown fox jumps over the...
+[  4.00 →   5.95] The quick brown fox jumps over the...
 ```
 
 **Scenes**: 0 detected (static test video, threshold 27.0)
+
+### Transcript overshoot — investigation + fix
+
+The first e2e persisted a final segment `4.00 → 8.00` on a 6 s video.
+Measured facts:
+
+| Layer | Duration |
+|---|---|
+| MP4 container | 6.000 s |
+| h264 video stream | 6.000 s (150 frames @ 25 fps) |
+| AAC audio stream | 5.952 s |
+| extracted WAV | 5.952 s |
+| whisper `info.duration` | 5.952 s (correct, persisted) |
+| whisper final segment end | **8.00 s** ← overshoots audio by 2.05 s |
+
+**Cause**: faster-whisper behavior, not our media handling or
+normalization. Whisper predicts timestamps from tokens and is known to
+extend the final segment past the end of the audio (text also truncated:
+"…over the..."). Not a container/A-V mismatch — the overshoot exceeds even
+the audio duration.
+
+**Fix** (schema v2, invariant-based, in `media/transcript.py` +
+`build_transcript_document`):
+
+- INV-1: `0 ≤ segment.start ≤ segment.end ≤ source_duration_s`
+- INV-2: same bounds for word timestamps
+- INV-3: `source_duration_s` = duration of the audio actually transcribed
+  (`info.duration`), not the container
+- End-of-audio overshoots are clamped and every adjustment counted in the
+  persisted `timestamps_clamped` field (the recorded reason); segment
+  *text* is never edited.
+- A segment starting at/past audio end is hallucinated timing → dropped
+  (counted). Ordering violations (end before start) are never repaired —
+  pydantic raises.
+- `TranscriptDocument` gained a model validator rejecting any persisted
+  document violating INV-1/INV-2; when `source_duration_s` is None the
+  invariant is documented as unenforceable by that value itself.
+- `schema_version` 1 → 2.
+
+Verified: 3 new regression tests (`test_media.py`); full suite 112 passed;
+e2e re-run persists `end: 5.952`, `timestamps_clamped: 1`, v2.
 
 ---
 
@@ -215,13 +257,13 @@ backend/src/shorts_factory/media/
   hashing.py      — sha256_file, stable_fingerprint
   ffmpeg.py       — FFmpegService (from_settings, is_available, probe, extract_audio), MediaInfo
   transcribe.py   — Transcriber protocol, FasterWhisperTranscriber, build_transcript_document
-  transcript.py   — TranscriptDocument/Segment/Word (schema v1)
+  transcript.py   — TranscriptDocument/Segment/Word (schema v2, timestamp invariants)
   scenes.py       — SceneDetector protocol, PySceneDetectDetector, SceneListDocument (v1)
 backend/src/shorts_factory/pipeline/
   __init__.py, stages.py — five handlers, StageRunner, StageDeps, enqueue_analysis,
                            artifact reuse (sha + fingerprint), STAGE_ORDER, weights
 backend/tests/
-  conftest.py (synthetic media fixtures), test_media.py (15), test_ingest.py (6),
+  conftest.py (synthetic media fixtures), test_media.py (18), test_ingest.py (6),
   test_pipeline.py (18), test_api_phase2.py (10)
 apps/web/src/app/projects/       — page.tsx (list/create), [id]/page.tsx + client.tsx
 docs/adr/ADR-013-five-stage-analysis-pipeline.md

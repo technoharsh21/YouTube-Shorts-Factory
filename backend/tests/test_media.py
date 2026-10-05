@@ -128,11 +128,64 @@ def test_build_transcript_document() -> None:
                     "compute_type": "int8", "word_timestamps": True,
                     "configured_language": ""},
     )
-    assert doc.schema_version == 1
+    assert doc.schema_version == 2
     assert [s.id for s in doc.segments] == ["seg_00000", "seg_00001"]
     assert doc.segments[0].words and doc.segments[1].words is None
     round = TranscriptDocument.model_validate(doc.to_json_dict())
     assert round.model_dump() == doc.model_dump()
+
+
+def test_transcript_clamps_whisper_overshoot() -> None:
+    """Regression (real e2e 2026-10-05): 5.952 s of audio, whisper reported
+    final segment end 8.00 s. Overshoots clamp to the audio duration and the
+    adjustment count is persisted; text is never touched."""
+    raw = RawTranscription(
+        language="en",
+        language_probability=0.99,
+        duration_s=5.952,
+        segments=[
+            RawSegment(start=0.0, end=4.0, text=" Hello there."),
+            RawSegment(
+                start=4.0, end=8.0, text=" The quick brown fox...",
+                words=[RawWord(4.0, 7.5, "fox")],
+            ),
+            RawSegment(start=7.0, end=9.0, text=" phantom"),  # fully outside
+        ],
+    )
+    doc = build_transcript_document(
+        raw, source_sha256="d" * 64, provenance={"model": "base"},
+    )
+    assert len(doc.segments) == 2  # phantom segment dropped
+    assert doc.segments[1].end == 5.952
+    assert doc.segments[1].words and doc.segments[1].words[0].end == 5.952
+    assert doc.segments[1].text == " The quick brown fox..."  # verbatim
+    # seg_1 end + its word end + phantom segment dropped (start past audio)
+    assert doc.timestamps_clamped == 3
+    round = TranscriptDocument.model_validate(doc.to_json_dict())
+    assert round.model_dump() == doc.model_dump()
+
+
+def test_transcript_overshoot_without_duration_is_not_clamped() -> None:
+    raw = RawTranscription(
+        language="en", language_probability=1.0, duration_s=None,
+        segments=[RawSegment(start=0.0, end=8.0, text=" x")],
+    )
+    doc = build_transcript_document(
+        raw, source_sha256="e" * 64, provenance={"model": "base"},
+    )
+    assert doc.segments[0].end == 8.0  # nothing to clamp against, and the
+    assert doc.source_duration_s is None  # None documents why
+
+
+def test_transcript_persisted_invariant_rejects_overshoot() -> None:
+    from shorts_factory.media.transcript import TranscriptSegment
+
+    with pytest.raises(ValidationError):
+        TranscriptDocument(
+            source_sha256="f" * 64, created_at=datetime.now(UTC),
+            source_duration_s=5.0,
+            segments=[TranscriptSegment(id="s0", start=0.0, end=6.0, text="x")],
+        )
 
 
 def test_transcript_rejects_end_before_start() -> None:

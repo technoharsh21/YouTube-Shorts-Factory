@@ -106,3 +106,11 @@ default) + PySceneDetect ContentDetector. Heavy imports are lazy; ASR/detector
 sit behind protocols so tests inject fakes. `av>=12,<15` is pinned because
 faster-whisper 1.2.1 passes a kwarg PyAV 15 removed. Verified on
 GPU-less hardware: 6 s clip transcribes in ~1.4 s warm.
+
+### Addendum (2026-10-05, post-verification) — transcript timestamp invariants
+Real-e2e investigation found faster-whisper reporting a final segment end
+(8.00 s) past the transcribed audio (5.952 s). Root cause: whisper's
+token-timestamp behavior, not media/normalization. Transcript schema bumped
+to v2 with explicit invariants (timestamps bounded by `source_duration_s`),
+documented clamping via persisted `timestamps_clamped`, drop of segments
+starting past audio end, and hard pydantic rejection of ordering violations.
