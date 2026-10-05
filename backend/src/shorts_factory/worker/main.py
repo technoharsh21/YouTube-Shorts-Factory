@@ -13,12 +13,33 @@ import signal
 
 from ..config import Settings, get_settings
 from ..db.database import Database
+from ..db.repos import ArtifactRepository, SourceVideoRepository
 from ..jobs.queue import JobQueue
-from ..jobs.runner import TestRunner
+from ..jobs.runner import PipelineRunner, TestRunner
 from ..logging_setup import configure_logging, get_logger
+from ..media.ffmpeg import FFmpegService
+from ..models import Job
+from ..pipeline import STAGE_ORDER, StageDeps, StageRunner
 from ..storage.layout import StorageLayout
 
 log = get_logger("worker.main")
+
+
+class CompositeRunner(PipelineRunner):
+    """Dispatches by job type: ``test.*`` to the Phase 1 TestRunner,
+    everything else to the Phase 2 pipeline StageRunner."""
+
+    def __init__(self, test_runner: TestRunner, stage_runner: StageRunner) -> None:
+        self._test = test_runner
+        self._stages = stage_runner
+
+    async def run(self, job: Job, queue: JobQueue) -> None:
+        if job.type in STAGE_ORDER:
+            await self._stages.run(job, queue)
+        elif job.type.startswith("test."):
+            await self._test.run(job, queue)
+        else:
+            queue.fail(job.id, f"no runner registered for job type: {job.type}")
 
 
 async def amain(settings: Settings) -> None:
@@ -30,7 +51,22 @@ async def amain(settings: Settings) -> None:
     )
     storage.ensure_root()
 
-    queue = JobQueue(db, settings, make_runner=TestRunner)
+    media = FFmpegService.from_settings(settings)
+    if not media.is_available():
+        log.warning("ffmpeg/ffprobe not available — media stages will fail")
+
+    deps = StageDeps(
+        sources=SourceVideoRepository(db),
+        artifacts=ArtifactRepository(db),
+        storage=storage,
+        settings=settings,
+        media=media,
+    )
+
+    def make_runner() -> PipelineRunner:
+        return CompositeRunner(TestRunner(), StageRunner(deps))
+
+    queue = JobQueue(db, settings, make_runner=make_runner)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

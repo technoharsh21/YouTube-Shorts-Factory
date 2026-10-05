@@ -1,0 +1,21 @@
+"""Analysis pipeline: five independently-executable persistent jobs.
+
+    source.validate → source.metadata → audio.extract → transcribe → scene.detect
+
+Each stage is its own queue job (own state, retries, progress, cancellation).
+A stage that completes with ``"pipeline": true`` in its input enqueues the
+next stage. Every stage is resumable: valid existing artifacts (verified by
+SHA-256 + config fingerprint) are reused, never blindly redone; corrupt
+artifacts (missing file or checksum mismatch) are invalidated and rebuilt.
+
+Design documented in ADR-013.
+"""
+
+from .stages import (
+    STAGE_ORDER,
+    StageDeps,
+    StageRunner,
+    enqueue_analysis,
+)
+
+__all__ = ["STAGE_ORDER", "StageDeps", "StageRunner", "enqueue_analysis"]

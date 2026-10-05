@@ -22,23 +22,23 @@ Do not rewrite working code.
 - provenance model foundation
 - prompt registry foundation
 
-## Phase 2 — Source Video
-- import/upload
-- preview
-- media information
-- SHA-256 hash
-- validation
-- duplicate detection
+## Phase 2 — Source Video ✅ DONE (executed as "Phase 2", 2026-10-05, see PHASE_2_REPORT.md)
+- import/upload ✅ (path import; upload UI deferred)
+- preview ⏸ (not in executed scope)
+- media information ✅ (ffprobe → MediaInfo on the source)
+- SHA-256 hash ✅
+- validation ✅ (ffprobe-based, never trusts extension)
+- duplicate detection ✅ (by content hash, 409 on duplicate)
 
-## Phase 3 — Media Intelligence
-- FFmpeg
-- faster-whisper
-- PySceneDetect
-- transcript
-- scenes
-- representative frames
-- candidate engine
-- extensible visual/audio intelligence
+## Phase 3 — Media Intelligence (partially done, ahead of schedule in "Phase 2")
+- FFmpeg ✅ (executed in our Phase 2 — FFmpegService, argument arrays only)
+- faster-whisper ✅ (CPU int8, Transcriber protocol)
+- PySceneDetect ✅ (ContentDetector, schema v1)
+- transcript ✅ (normalized TranscriptDocument v1)
+- scenes ✅ (SceneListDocument v1)
+- representative frames ⏳ (next)
+- candidate engine ⏳ (next — NOT started, per STOP-after-Phase-2 boundary)
+- extensible visual/audio intelligence ⏳
 
 ## Phase 4 — Candidate Dashboard
 - candidate list

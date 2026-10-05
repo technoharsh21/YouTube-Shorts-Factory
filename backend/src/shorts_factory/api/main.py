@@ -15,6 +15,7 @@ from ..config import Settings, get_settings
 from ..db.database import Database
 from ..jobs.queue import JobQueue
 from ..logging_setup import configure_logging, get_logger
+from ..media.ffmpeg import FFmpegService
 from ..storage.layout import StorageLayout
 from .routes import router, set_state
 
@@ -39,9 +40,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         storage.ensure_root()
         # Queue is used for enqueue/cancel/status only; no worker loop here.
         queue = JobQueue(db, settings)
-        set_state(db, queue, storage)
+        ffmpeg_ok = FFmpegService.from_settings(settings).is_available()
+        if not ffmpeg_ok:
+            log.warning("ffmpeg/ffprobe not available — media stages "
+                        "will fail until installed")
+        set_state(db, queue, storage, settings=settings,
+                  ffmpeg_available=ffmpeg_ok)
         log.info("api started", extra={"context": {
-            "db_path": str(db.path), "media_root": str(storage.media_root)}})
+            "db_path": str(db.path), "media_root": str(storage.media_root),
+            "ffmpeg_available": ffmpeg_ok}})
         yield
         log.info("api stopped")
 

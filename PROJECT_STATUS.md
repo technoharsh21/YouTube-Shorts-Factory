@@ -1,70 +1,76 @@
 # Project Status
 
 ## Current Phase
-Phase 1 — Foundation + Persistent State (COMPLETE)
+Phase 2 — Source Ingestion + Media Intelligence (COMPLETE)
 
 ## Current Task
-None. Phase 1 finished and verified 2026-10-05. Phase 2 (media intelligence)
-NOT started — awaiting instruction.
+None. Phase 2 finished and verified 2026-10-05. Phase 3 NOT started —
+awaiting explicit instruction (per Phase 2 boundary: STOP after Phase 2).
 
 ## Status
-PHASE 1 COMPLETE. Backend (FastAPI API + Python worker), SQLite persistent
-state, persistent job queue, storage layout, Next.js UI shell, tests,
-documentation and ADRs 010–012 are in place and verified.
+PHASE 2 COMPLETE. Source ingestion (hash dedupe, immutable copy), FFmpeg
+service, audio extraction, faster-whisper transcription (CPU int8),
+PySceneDetect scene detection, five-stage resumable pipeline, Phase 2 API,
+Projects UI wiring, and 109 tests are in place and verified. Details:
+`PHASE_2_REPORT.md`.
 
 ## Completed Phases
 - Phase 0 — Repository Inspection
 - Phase 1 — Foundation + Persistent State
+- Phase 2 — Source Ingestion + Media Intelligence
 
-## Phase 1 Summary
+## Phase 2 Summary
 
 ### Architecture decisions (docs/adr/)
-- ADR-010: Next.js UI + Python FastAPI (API + worker). NestJS rejected.
-- ADR-011: SQLite (WAL, stdlib sqlite3) first; Postgres deferred.
-- ADR-012: In-house persistent job queue (AutoClip studied as reference only).
+- ADR-013: five independent chained queue jobs
+  (source.validate → source.metadata → audio.extract → transcribe →
+  scene.detect), idempotency key `pipeline:{source_id}:{stage}`, artifact
+  reuse via SHA-256 + config fingerprint.
+- ADR-014: CPU-only media stack — faster-whisper int8, PySceneDetect
+  ContentDetector, lazy heavy imports, `av>=12,<15` pin (PyAV 15+ breaks
+  faster-whisper 1.2.1).
 
 ### Built
-- `backend/` Python 3.12 package `shorts_factory` (hatchling, editable install
-  in repo-root `.venv`): entrypoints `ssf-api` (FastAPI, 127.0.0.1:8750) and
-  `ssf-worker` (queue executor).
-- Typed config (pydantic-settings, `SSF_` prefix, SecretStr), `.env.example`.
-- JSON structured logging with component/project/job context.
-- SQLite migrations (schema v1): projects, source_videos, jobs, job_attempts,
-  artifacts (+schema_version). WAL, FKs, CHECK-constrained job states, partial
-  unique index for idempotency keys.
-- Job queue: PENDING/RUNNING/COMPLETED/FAILED/CANCELLED/RETRYING with
-  validated transitions, claim/complete/fail, attempt rows, retry budget,
-  cross-process cancellation (DB flag), startup stale recovery
-  (STALE attempt + RETRYING/FAILED/CANCELLED), poll+event worker loop.
-- Storage layout: deterministic per-project tree under `SSF_MEDIA_ROOT`,
-  traversal-safe ids, writability probe.
-- REST API: `/health`, `/projects`, `/sources`, `/jobs` (+cancel, +queue
-  status). Validation at every boundary (422/400/404/409).
-- `apps/web` Next.js 15 shell: Dashboard, Projects, Project detail, Jobs,
-  Shorts, Settings (placeholders only).
-- 60 backend tests (config/db/storage/queue/API incl. crash-recovery).
-  ruff + mypy strict + tsc all clean.
+- `media/` package: `ingest` (traversal guard, full-file SHA-256, dedupe by
+  content, immutable copy w/ rollback), `hashing` (sha256_file,
+  stable_fingerprint), `ffmpeg` (FFmpegService: argument-array subprocesses,
+  from_settings/is_available/probe/extract_audio → 16 kHz mono PCM WAV,
+  atomic .part writes), `transcribe` (Transcriber protocol, lazy
+  faster-whisper), `transcript` (schema v1, pydantic-validated), `scenes`
+  (SceneDetector protocol, ContentDetector, schema v1).
+- `pipeline/stages.py`: five handlers with cancel checks, artifact reuse,
+  stage-weighted progress, `_chain` enqueue; `StageRunner` (to_thread),
+  `CompositeRunner` in worker dispatches test.* vs pipeline stages.
+- DB migration v2: source size, sha256 index, jobs.source_id,
+  artifacts.source_id + meta_json.
+- API: POST /sources/import (404/409/415), GET /sources/{id},
+  POST /sources/{id}/analyze (202, idempotent), GET /sources/{id}/analysis,
+  health ffmpeg_available flag.
+- UI: Projects list/create + project detail (import form, media info cards,
+  Start Analysis, stage status table, 2s polling).
+- 49 new backend tests (109 total). ruff + mypy strict (27 files) + tsc clean.
 
-### Verified end-to-end (2026-10-05)
-web (6 routes 200) + API + worker running; created project + jobs;
-test.echo completed w/ output; test.fail retried to exhaustion → FAILED;
-test.sleep cancelled via API; kill -9 worker mid-job → restart → stale job
-requeued attempt 2; DB survived API restart; project fs tree correct;
-clean-env DB recreation tested.
+### Verified end-to-end (2026-10-05, real media)
+6 s 640×480 h264+aac video with synthesized speech through full pipeline:
+all 5 stages COMPLETED attempt 1, **3.1 s total wall** on CPU
+(faster-whisper `base` int8, model cached). Transcript: 2 segments, en,
+p=0.99, correct text. Scenes: 0 (static clip, threshold 27). 5 artifacts
+registered with checksums. Not committed to git (lives in /tmp).
 
-### Known limitations (intentional, Phase 1 scope)
-- Job claim is single-worker safe (SELECT-then-UPDATE race with 2+ workers;
-  use `BEGIN IMMEDIATE` in Phase 2+).
-- Web UI not wired to API yet (placeholders).
-- `worker_max_concurrency` config exists but worker runs one job at a time.
-- No SSE/progress streaming endpoint yet (subscriber hooks exist).
-- No real pipeline stages (by design).
+### Known limitations (intentional)
+- `source.metadata` job output `size_bytes` = artifact JSON size (video size
+  is on the source row).
+- Single-worker sequential execution; claim race with 2+ workers
+  (BEGIN IMMEDIATE later).
+- No SSE progress streaming; UI polls every 2 s.
+- Scene detection threshold tuned for real content; static synthetic clips
+  yield zero scenes (correct behavior).
 
-## Environment (unchanged from Phase 0)
+## Environment
 Ubuntu 24.04.5, 12 cores, 22GiB RAM, NO GPU, Node v24.21.0, pnpm 12.6.0,
-Python 3.12.3, FFmpeg 6.1.1, no CUDA/NVENC usable.
+Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
+PySceneDetect 0.7.1.
 
 ## Next Phase
-Phase 2 — Media Intelligence (source ingest, hashing, ffprobe metadata,
-transcription with faster-whisper, scene detection). Do not start without
-explicit instruction.
+Phase 3 (candidate intelligence / dashboard per DEVELOPMENT_PLAN).
+Do not start without explicit instruction.

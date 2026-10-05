@@ -82,3 +82,27 @@ recovery at worker startup, idempotency keys, cooperative cancellation).
 AutoClip's queue (MIT) was studied as an architectural reference only; no code
 is copied. External queue systems (Celery/Redis/DBOS) are rejected for the
 local-first footprint.
+
+## ADR-013 — Five-stage resumable analysis pipeline
+Status: Accepted (Phase 2)
+
+See `docs/adr/ADR-013-five-stage-analysis-pipeline.md`.
+
+Analysis is five independent chained queue jobs
+(`source.validate → source.metadata → audio.extract → transcribe →
+scene.detect`), each keyed `pipeline:{source_id}:{stage}`. Completion of one
+stage enqueues the next; failures and crashes resume at the failed stage.
+Artifacts are reused only when their SHA-256 re-verifies on disk AND their
+stored config fingerprint matches current config — corrupt artifacts are
+rebuild, not trusted.
+
+## ADR-014 — CPU-only media intelligence stack
+Status: Accepted (Phase 2)
+
+See `docs/adr/ADR-014-cpu-only-media-stack.md`.
+
+faster-whisper (CTranslate2, device=cpu, compute_type=int8, base model
+default) + PySceneDetect ContentDetector. Heavy imports are lazy; ASR/detector
+sit behind protocols so tests inject fakes. `av>=12,<15` is pinned because
+faster-whisper 1.2.1 passes a kwarg PyAV 15 removed. Verified on
+GPU-less hardware: 6 s clip transcribes in ~1.4 s warm.

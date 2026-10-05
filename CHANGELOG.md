@@ -1,5 +1,38 @@
 # Changelog
 
+## Phase 2 — Source Ingestion + Media Intelligence (2026-10-05)
+
+Added:
+- ADR-013 (five-stage chained pipeline, idempotency-keyed stages, artifact
+  reuse via SHA-256 + config fingerprint), ADR-014 (CPU-only media stack:
+  faster-whisper int8, PySceneDetect, `av>=12,<15` pin) in `docs/adr/`
+- `backend/src/shorts_factory/media/`: `ingest` (path-traversal guard,
+  full-file SHA-256, duplicate detection by content, immutable copy with
+  rollback — video bytes never stored in SQLite), `hashing` (`sha256_file`,
+  `stable_fingerprint`), `ffmpeg` (`FFmpegService`: argument-array
+  subprocesses only, `from_settings`/`is_available`/`probe`/`extract_audio`
+  → 16 kHz mono PCM WAV with atomic `.part` writes; never trusts extensions),
+  `transcribe` (`Transcriber` protocol, lazy faster-whisper, CPU int8),
+  `transcript` (normalized schema v1, pydantic-validated before persistence),
+  `scenes` (`SceneDetector` protocol, PySceneDetect ContentDetector,
+  deterministic, schema v1)
+- `pipeline/stages.py`: five resumable queue jobs
+  (`source.validate → source.metadata → audio.extract → transcribe →
+  scene.detect`) chained with idempotency key `pipeline:{source_id}:{stage}`;
+  corrupt artifacts detected (checksum) and rebuilt; config-fingerprint
+  reuse skips unchanged work; stage-weighted progress 0..1
+- DB migration v2: `source_videos.size_bytes`, sha256 index, `jobs.source_id`,
+  `artifacts.source_id` + `meta_json`
+- API: `POST /sources/import` (404/409/415 errors), `GET /sources/{id}`,
+  `POST /sources/{id}/analyze` (202, idempotent), `GET /sources/{id}/analysis`
+  (per-stage status + artifacts), `/health` `ffmpeg_available`
+- Projects UI wired: project list/create, source import, media info,
+  Start Analysis, live stage status table (2s polling)
+- 49 new backend tests (109 total) incl. synthetic-media fixtures; full
+  Phase 1 suite re-run green
+- Real local e2e test on 6 s CPU pipeline: 5/5 stages COMPLETED in 3.1 s
+  (whisper base int8), correct transcript — see `PHASE_2_REPORT.md`
+
 ## Phase 1 — Foundation + Persistent State (2026-10-05)
 
 Added:

@@ -71,6 +71,8 @@ def _row_to_job(row: Any) -> Job:
     return Job(
         id=row["id"],
         project_id=row["project_id"],
+        source_id=(row["source_id"] if "source_id" in tuple(row.keys())
+                   else None),
         type=row["type"],
         status=JobStatus(row["status"]),
         idempotency_key=row["idempotency_key"],
@@ -289,6 +291,7 @@ class JobQueue:
         project_id: str | None = None,
         idempotency_key: str | None = None,
         max_attempts: int | None = None,
+        source_id: str | None = None,
     ) -> Job:
         """Persist a new PENDING job."""
         if idempotency_key:
@@ -309,15 +312,16 @@ class JobQueue:
         now = _utcnow_iso()
         with self._db.connect() as conn:
             conn.execute(
-                "INSERT INTO jobs (id, project_id, type, status, idempotency_key,"
-                " input_json, output_json, progress, attempt, max_attempts,"
-                " cancel_requested, created_at, updated_at)"
-                " VALUES (?, ?, ?, 'PENDING', ?, ?, '{}', 0, 0, ?, 0, ?, ?)",
-                (job_id, project_id, job_type, idempotency_key,
+                "INSERT INTO jobs (id, project_id, source_id, type, status,"
+                " idempotency_key, input_json, output_json, progress, attempt,"
+                " max_attempts, cancel_requested, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'PENDING', ?, ?, '{}', 0, 0, ?, 0, ?, ?)",
+                (job_id, project_id, source_id, job_type, idempotency_key,
                  json.dumps(input_data), max_att, now, now),
             )
         job = Job(
-            id=job_id, project_id=project_id, type=job_type,
+            id=job_id, project_id=project_id, source_id=source_id,
+            type=job_type,
             status=JobStatus.PENDING, idempotency_key=idempotency_key,
             input=input_data, output={}, progress=0.0,
             attempt=0, max_attempts=max_att, cancel_requested=False,
@@ -332,6 +336,25 @@ class JobQueue:
                                "project_id": project_id}},
         )
         return job
+
+    def latest_jobs_for_source(
+        self, source_id: str, types: list[str]
+    ) -> dict[str, Job]:
+        """Newest job per type for one source (analysis-status queries)."""
+        if not types:
+            return {}
+        placeholders = ",".join("?" for _ in types)
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM jobs WHERE source_id = ? AND type IN ({placeholders})"
+                " ORDER BY created_at ASC",
+                (source_id, *types),
+            ).fetchall()
+        latest: dict[str, Job] = {}
+        for r in rows:
+            job = _row_to_job(r)
+            latest[job.type] = job  # ASC order -> last write wins per type
+        return latest
 
     def get_job(self, job_id: str) -> Job | None:
         with self._db.connect() as conn:

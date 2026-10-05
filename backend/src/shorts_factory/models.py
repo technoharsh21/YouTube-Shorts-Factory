@@ -71,6 +71,7 @@ class SourceVideo(BaseModel):
     storage_path: str
     sha256: str | None = None
     duration_s: float | None = None
+    size_bytes: int | None = None
     media_info: dict[str, Any] = Field(default_factory=dict)
     status: str = "registered"
     created_at: datetime
@@ -80,6 +81,7 @@ class SourceVideo(BaseModel):
 class Job(BaseModel):
     id: str
     project_id: str | None = None
+    source_id: str | None = None
     type: str
     status: JobStatus = JobStatus.PENDING
     idempotency_key: str | None = None
@@ -112,8 +114,10 @@ class Artifact(BaseModel):
     id: str
     project_id: str | None = None
     job_id: str | None = None
+    source_id: str | None = None
     kind: str
     storage_path: str
     checksum_sha256: str | None = None
     size_bytes: int | None = None
+    meta: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime

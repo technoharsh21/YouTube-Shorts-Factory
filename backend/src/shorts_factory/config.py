@@ -36,11 +36,38 @@ class Settings(BaseSettings):
     media_root: Path = Path("storage/media")
     temp_dir: Path = Path("storage/tmp")
 
-    # AI provider (interfaces only in Phase 1; no provider is invoked yet)
+    # AI provider (interfaces only in Phase 2; no provider is invoked yet)
     ai_provider: str = "none"  # none|qwen|gemini|ollama|openai-compatible
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: SecretStr | None = None
+
+    # Media tools (paths configurable; resolved via PATH when bare)
+    ffmpeg_path: str = "ffmpeg"
+    ffprobe_path: str = "ffprobe"
+    ffmpeg_timeout_s: float = Field(default=1800.0, gt=0)
+    ffprobe_timeout_s: float = Field(default=60.0, gt=0)
+
+    # Transcription (CPU-only friendly defaults; model swappable via config)
+    whisper_model: str = Field(default="base", max_length=50)
+    whisper_device: Literal["cpu", "cuda", "auto"] = "cpu"
+    whisper_compute_type: Literal[
+        "int8", "int8_float16", "int8_float32", "float16", "float32"
+    ] = "int8"
+    whisper_model_dir: Path | None = None  # empty = HF default cache
+    whisper_language: str = ""  # empty = auto-detect
+    whisper_word_timestamps: bool = False  # optional, not required in Phase 2
+
+    # Scene detection (deterministic content detector)
+    scene_threshold: float = Field(default=27.0, gt=0)
+    scene_min_scene_len: int = Field(default=15, ge=1)
+
+    # Source import: extension allow-list is a cheap first gate only —
+    # real validation is ffprobe-based (never trust the extension alone).
+    allowed_source_extensions: tuple[str, ...] = (
+        ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v",
+        ".mpg", ".mpeg", ".ts", ".flv", ".wmv", ".ogv",
+    )
 
     # Worker / concurrency
     worker_id: str = "worker-local-1"

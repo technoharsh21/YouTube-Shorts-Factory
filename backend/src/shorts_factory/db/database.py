@@ -107,6 +107,25 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_artifacts_project ON artifacts(project_id);
     CREATE INDEX ix_artifacts_job ON artifacts(job_id);
     """,
+    2: """
+    -- Phase 2: media intelligence.
+    ALTER TABLE source_videos ADD COLUMN size_bytes INTEGER;
+
+    -- Duplicate-source lookups by content hash.
+    CREATE INDEX ix_source_videos_sha256 ON source_videos(sha256);
+
+    -- Jobs know their source (pipeline stages, analysis status queries).
+    ALTER TABLE jobs ADD COLUMN source_id TEXT
+        REFERENCES source_videos(id) ON DELETE SET NULL;
+    CREATE INDEX ix_jobs_source ON jobs(source_id);
+
+    -- Artifacts know their source and carry stage metadata used for
+    -- deterministic reuse checks (config fingerprint, stage parameters).
+    ALTER TABLE artifacts ADD COLUMN source_id TEXT
+        REFERENCES source_videos(id) ON DELETE SET NULL;
+    ALTER TABLE artifacts ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+    CREATE INDEX ix_artifacts_source ON artifacts(source_id, kind);
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

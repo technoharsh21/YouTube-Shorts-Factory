@@ -154,28 +154,52 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (Phase 1, 2026-10-05)
+## Implementation status (Phase 2, 2026-10-05)
 
-Implemented per ADR-010/011/012:
+Implemented per ADR-010/011/012/013/014:
 
-- `apps/web` — Next.js (App Router, TypeScript) UI shell with placeholder
-  routes: Dashboard `/`, `/projects`, `/projects/[id]`, `/jobs`, `/shorts`,
-  `/settings`. No API wiring yet.
+- `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
+  and `/projects/[id]` (source import, media info, Start Analysis, live
+  stage-status table) are wired to the API; Dashboard/Jobs/Shorts/Settings
+  remain placeholders.
 - `backend/` — Python 3.12 package `shorts_factory` with two processes:
-  - `ssf-api`: FastAPI on 127.0.0.1:8750 — health, projects, source-video
-    registration, job enqueue/list/get/cancel, queue status. The API process
-    never executes jobs.
-  - `ssf-worker`: persistent-queue executor; Phase 1 handlers are the
-    `test.*` trio that prove queue semantics.
-- `backend/src/shorts_factory/` modules: `config` (pydantic-settings, `SSF_`
-  prefix, `SecretStr`), `logging_setup` (JSON + context adapter),
-  `storage/layout` (deterministic per-project tree, traversal-safe ids),
-  `db/database` (migrations, WAL SQLite), `db/repos`, `models` (validated job
-  state machine), `jobs/queue` (claim/complete/fail/cancel/recover),
-  `jobs/runner` (handler contract), `api/`, `worker/`.
+  - `ssf-api`: FastAPI on 127.0.0.1:8750 — health (incl. `ffmpeg_available`),
+    projects, source import/inspect (`/sources/import`, `/sources/{id}`,
+    `/sources/{id}/analyze`, `/sources/{id}/analysis`), job
+    enqueue/list/get/cancel, queue status. The API process never executes jobs.
+  - `ssf-worker`: persistent-queue executor running a `CompositeRunner`:
+    `test.*` handlers (Phase 1 semantics proofs) plus the five real analysis
+    stages via `StageRunner` (blocking work in `asyncio.to_thread`).
+- `backend/src/shorts_factory/` modules: `config`, `logging_setup`,
+  `storage/layout`, `db/database` (migrations to schema v2: source size,
+  sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json`),
+  `db/repos`, `models`, `jobs/queue`, `jobs/runner`, `api/`, `worker/`,
+  plus Phase 2's `media/` and `pipeline/`:
+  - `media/ingest` — source import: traversal guard, full-file SHA-256,
+    duplicate detection by content hash, immutable copy (never video bytes
+    in SQLite), rollback on failure.
+  - `media/ffmpeg` — `FFmpegService`: argument-array subprocesses only (no
+    shell strings), configurable paths/timeouts, `is_available()` startup
+    check, ffprobe JSON → `MediaInfo`, audio extraction to 16 kHz mono PCM
+    WAV (atomic `.part` write). Extensions never trusted — ffprobe decides.
+  - `media/transcribe` + `media/transcript` — `Transcriber` protocol,
+    faster-whisper backend (lazy import, CPU int8 default), normalized
+    pydantic `TranscriptDocument` v1 with provenance (model/device/compute/
+    language/probability) + source hash.
+  - `media/scenes` — `SceneDetector` protocol, PySceneDetect
+    `ContentDetector` (configurable threshold/min-scene-len, deterministic,
+    no AI), `SceneListDocument` v1.
+  - `pipeline/stages` — five chained jobs (ADR-013):
+    `source.validate → source.metadata → audio.extract → transcribe →
+    scene.detect`, idempotency key `pipeline:{source_id}:{stage}`, artifact
+    reuse guarded by SHA-256 re-verification + config fingerprint (corrupt
+    artifacts rebuilt), stage-weighted progress.
 - Storage: media files on filesystem under `SSF_MEDIA_ROOT/projects/<id>/`
-  (source, analysis, ai_jobs, ai_results, scripts, narration, renders,
-  metadata, logs, tmp). SQLite stores only metadata.
+  (source/, analysis/{audio/, media-info.json, <id>.transcript.json,
+  <id>.scenes.json}, ai_jobs, ai_results,
+  scripts, narration, renders, metadata, logs, tmp). SQLite stores only
+  metadata + artifact references.
 
-Not yet built (later phases): real pipeline stages, AI providers, TTS,
-renderer, YouTube integration, offline-AI transfer, DB wiring in the web UI.
+Not yet built (later phases): AI moment selection/scoring, candidate engine,
+representative frames, AI providers, TTS, renderer, subtitles/thumbnails,
+YouTube integration, offline-AI transfer, analytics.

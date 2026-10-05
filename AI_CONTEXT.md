@@ -46,14 +46,24 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 1, 2026-10-05)
+## Current implementation (Phase 2, 2026-10-05)
 
-Monorepo: `apps/web` (Next.js placeholders) + `backend` (Python).
-Entry points: `ssf-api` (FastAPI :8750), `ssf-worker` (queue executor).
-State: SQLite (WAL) with migrations; persistent job queue with 6-state
-machine, retries, cancellation, idempotency, stale-recovery (ADR-012).
-Config: `SSF_`-prefixed env vars, `.env.example` documents all.
-Dev commands: see `README.md`. Tests: `backend/tests` (pytest).
+Monorepo: `apps/web` (Projects UI wired to API; other routes placeholder) +
+`backend` (Python). Entry points: `ssf-api` (FastAPI :8750), `ssf-worker`
+(CompositeRunner: test handlers + five real analysis stages).
+State: SQLite (WAL, schema v2) with migrations; persistent job queue with
+6-state machine, retries, cancellation, idempotency, stale-recovery (ADR-012).
+Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
+with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
+16 kHz mono WAV extraction → faster-whisper CPU int8 transcription →
+PySceneDetect scenes. Five chained jobs keyed
+`pipeline:{source_id}:{stage}`; artifacts reused via checksum + config
+fingerprint (ADR-013). CPU-only stack, `av>=12,<15` pinned (ADR-014).
+Config: `SSF_`-prefixed env vars (incl. `SSF_WHISPER_*`, ffmpeg paths,
+scene threshold), `.env.example` documents all.
+Tests: 109 pytest (synthetic media fixtures, mocked ASR/scenes where needed),
+ruff + mypy strict + tsc clean. Real e2e verified on CPU: 6 s clip,
+5/5 stages, 3.1 s total.
 
 ## Critical architecture
 

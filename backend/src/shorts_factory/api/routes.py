@@ -5,20 +5,38 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
 
+from ..config import Settings
 from ..db.database import Database
-from ..db.repos import ProjectRepository, SourceVideoRepository
+from ..db.repos import (
+    ArtifactRepository,
+    ProjectRepository,
+    SourceVideoRepository,
+)
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
+from ..media.ingest import (
+    DuplicateSourceError,
+    SourceImportError,
+    SourceIngestor,
+    SourceNotFoundError,
+    UnsupportedFormatError,
+)
+from ..models import SourceVideo
+from ..pipeline import STAGE_ORDER, enqueue_analysis
 from ..storage.layout import StorageLayout
 from .schemas import (
+    AnalysisStatusResponse,
+    ArtifactResponse,
     HealthResponse,
     JobCreate,
     JobResponse,
     ProjectCreate,
     ProjectResponse,
     QueueStatusResponse,
+    SourceImportRequest,
     SourceVideoRegister,
     SourceVideoResponse,
+    StageStatusResponse,
 )
 
 log = get_logger("api")
@@ -28,13 +46,33 @@ _router = APIRouter()
 _db: Database | None = None
 _queue: JobQueue | None = None
 _storage: StorageLayout | None = None
+_settings: Settings | None = None
+_ffmpeg_available: bool | None = None
 
 
-def set_state(db: Database, queue: JobQueue, storage: StorageLayout) -> None:
-    global _db, _queue, _storage
+def set_state(
+    db: Database,
+    queue: JobQueue,
+    storage: StorageLayout,
+    settings: Settings | None = None,
+    ffmpeg_available: bool | None = None,
+) -> None:
+    global _db, _queue, _storage, _settings, _ffmpeg_available
     _db = db
     _queue = queue
     _storage = storage
+    _settings = settings
+    _ffmpeg_available = ffmpeg_available
+
+
+def _source_response(src: SourceVideo) -> SourceVideoResponse:
+    return SourceVideoResponse(
+        id=src.id, project_id=src.project_id, filename=src.filename,
+        storage_path=src.storage_path, sha256=src.sha256,
+        duration_s=src.duration_s, size_bytes=src.size_bytes,
+        media_info=src.media_info, status=src.status,
+        created_at=src.created_at, updated_at=src.updated_at,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +89,7 @@ def health() -> HealthResponse:
         version="0.1.0",
         schema_version=_db.schema_version(),
         storage_writable=_storage.is_writable(),
+        ffmpeg_available=_ffmpeg_available,
     )
 
 
@@ -133,12 +172,7 @@ def register_source(body: SourceVideoRegister) -> SourceVideoResponse:
     repo = SourceVideoRepository(_db)
     try:
         src = repo.register(body.project_id, body.filename, body.storage_path, body.media_info)
-        return SourceVideoResponse(
-            id=src.id, project_id=src.project_id, filename=src.filename,
-            storage_path=src.storage_path, sha256=src.sha256,
-            duration_s=src.duration_s, media_info=src.media_info,
-            status=src.status, created_at=src.created_at, updated_at=src.updated_at,
-        )
+        return _source_response(src)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
@@ -149,15 +183,99 @@ def register_source(body: SourceVideoRegister) -> SourceVideoResponse:
 def list_sources(project_id: str) -> list[SourceVideoResponse]:
     assert _db is not None
     repo = SourceVideoRepository(_db)
-    return [
-        SourceVideoResponse(
-            id=s.id, project_id=s.project_id, filename=s.filename,
-            storage_path=s.storage_path, sha256=s.sha256,
-            duration_s=s.duration_s, media_info=s.media_info,
-            status=s.status, created_at=s.created_at, updated_at=s.updated_at,
+    return [_source_response(s) for s in repo.list_for_project(project_id)]
+
+
+@_sources.post("/import", response_model=SourceVideoResponse,
+               status_code=status.HTTP_201_CREATED)
+def import_source(body: SourceImportRequest) -> SourceVideoResponse:
+    """Import a source video from a local path: hash, dedupe, immutable copy."""
+    assert _db is not None and _storage is not None and _settings is not None
+    ingestor = SourceIngestor(
+        SourceVideoRepository(_db), ArtifactRepository(_db), _storage, _settings
+    )
+    try:
+        result = ingestor.import_source(body.project_id, body.source_path)
+    except SourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=str(exc)) from exc
+    except DuplicateSourceError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
+    except UnsupportedFormatError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=str(exc)) from exc
+    except SourceImportError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=str(exc)) from exc
+    return _source_response(result.source)
+
+
+@_sources.get("/{source_id}", response_model=SourceVideoResponse)
+def get_source(source_id: str) -> SourceVideoResponse:
+    assert _db is not None
+    src = SourceVideoRepository(_db).get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    return _source_response(src)
+
+
+@_sources.post("/{source_id}/analyze", response_model=JobResponse,
+               status_code=status.HTTP_202_ACCEPTED)
+def analyze_source(source_id: str) -> JobResponse:
+    """Start (or join) the analysis pipeline for an imported source."""
+    assert _db is not None and _queue is not None
+    src = SourceVideoRepository(_db).get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    job = enqueue_analysis(_queue, source_id, src.project_id)
+    return JobResponse(
+        id=job.id, project_id=job.project_id, type=job.type,
+        status=job.status.value, progress=job.progress,
+        attempt=job.attempt, max_attempts=job.max_attempts,
+        worker_id=job.worker_id, cancel_requested=job.cancel_requested,
+        error=job.error, input=job.input, output=job.output,
+        created_at=job.created_at, updated_at=job.updated_at,
+        started_at=job.started_at, finished_at=job.finished_at,
+    )
+
+
+@_sources.get("/{source_id}/analysis", response_model=AnalysisStatusResponse)
+def analysis_status(source_id: str) -> AnalysisStatusResponse:
+    """Per-stage pipeline status plus artifact metadata for a source."""
+    assert _db is not None and _queue is not None
+    repo = SourceVideoRepository(_db)
+    src = repo.get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    jobs = _queue.latest_jobs_for_source(source_id, list(STAGE_ORDER))
+    stages = []
+    for stage in STAGE_ORDER:
+        job = jobs.get(stage)
+        if job is None:
+            stages.append(StageStatusResponse(stage=stage, status="not_started"))
+        else:
+            stages.append(StageStatusResponse(
+                stage=stage, job_id=job.id, status=job.status.value,
+                progress=job.progress, attempt=job.attempt,
+                error=job.error, output=job.output,
+            ))
+    artifacts = [
+        ArtifactResponse(
+            id=a.id, kind=a.kind, storage_path=a.storage_path,
+            checksum_sha256=a.checksum_sha256, size_bytes=a.size_bytes,
+            meta=a.meta, created_at=a.created_at,
         )
-        for s in repo.list_for_project(project_id)
+        for a in ArtifactRepository(_db).list_for_source(source_id)
     ]
+    return AnalysisStatusResponse(
+        source_id=source_id, source_status=src.status,
+        stages=stages, artifacts=artifacts,
+    )
 
 
 # ---------------------------------------------------------------------------

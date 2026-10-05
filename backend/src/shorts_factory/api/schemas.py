@@ -13,6 +13,7 @@ class HealthResponse(BaseModel):
     version: str
     schema_version: int
     storage_writable: bool
+    ffmpeg_available: bool | None = None
 
 
 class ProjectCreate(BaseModel):
@@ -75,7 +76,40 @@ class SourceVideoResponse(BaseModel):
     storage_path: str
     sha256: str | None
     duration_s: float | None
+    size_bytes: int | None = None
     media_info: dict[str, Any]
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class SourceImportRequest(BaseModel):
+    project_id: str = Field(min_length=1)
+    source_path: str = Field(min_length=1)
+
+
+class StageStatusResponse(BaseModel):
+    stage: str
+    job_id: str | None = None
+    status: str | None = None  # job status, or "not_started"
+    progress: float = 0.0
+    attempt: int = 0
+    error: str | None = None
+    output: dict[str, Any] = Field(default_factory=dict)
+
+
+class ArtifactResponse(BaseModel):
+    id: str
+    kind: str
+    storage_path: str
+    checksum_sha256: str | None
+    size_bytes: int | None
+    meta: dict[str, Any]
+    created_at: datetime
+
+
+class AnalysisStatusResponse(BaseModel):
+    source_id: str
+    source_status: str
+    stages: list[StageStatusResponse]
+    artifacts: list[ArtifactResponse]
