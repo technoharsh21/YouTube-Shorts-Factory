@@ -96,7 +96,16 @@ kill recovered. Phase 4 real e2e (2026-10-07): REAL piper
 stages in 7.36 s wall (tts 1.67 s, render 5.43 s), output ffprobe-verified
 1080x1920 h264 + aac, CRF18/slow, faststart; cross-process crash recovery
 (worker killed mid-compose, recovered + resumed without re-synthesizing)
-and zero-new-file artifact reuse verified with real media. Test/provider labels always honest (REAL/MOCK).
+and zero-new-file artifact reuse verified with real media. Phase 4A
+(see `PHASE_4A_REAL_LLM_REPORT.md`): REAL LLM narrator (openai-compatible
+gateway via `SSF_AI_*` env; provider now streams SSE with delta
+aggregation + explicit User-Agent — the gateway's non-stream path 500s and
+its CDN blocks the default urllib UA) produced attempt-1 narration on a real
+candidate (5 segments/109 words, tone/instruction/exclusions honored, claims
+evidence-grounded); full chain ffprobe-validated; invalid model → bounded 3
+attempts + sanitized failure, no artifacts; re-request all `reused: true`.
+Suite 260 (6 streaming-provider tests). Test/provider labels always honest
+(REAL/MOCK).
 
 ## Critical architecture
 

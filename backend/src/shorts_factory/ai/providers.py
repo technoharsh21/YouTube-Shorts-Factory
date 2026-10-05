@@ -30,6 +30,8 @@ log = get_logger("ai.providers")
 
 HTTP_TIMEOUT_S = 120.0
 
+USER_AGENT = "ssf-backend/1.0"
+
 
 class ProviderError(RuntimeError):
     """Provider failed. Message must never contain credentials."""
@@ -49,9 +51,13 @@ class _HttpProviderBase:
     def _post_json(self, url: str, payload: dict[str, object],
                    headers: dict[str, str]) -> dict[str, object]:
         body = json.dumps(payload).encode("utf-8")
+        # Explicit User-Agent: some gateways sit behind CDNs that reject the
+        # default Python-urllib UA (Cloudflare error 1010). Callers may
+        # override via their own headers.
         req = urllib.request.Request(
             url, data=body,
-            headers={"Content-Type": "application/json", **headers})
+            headers={"Content-Type": "application/json",
+                     "User-Agent": USER_AGENT, **headers})
         try:
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
@@ -132,11 +138,15 @@ class OpenAICompatibleProvider(_HttpProviderBase):
         headers: dict[str, str] = {}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        data = self._post_json(
+        return self._stream_completion(
             f"{self._base}/chat/completions",
             {
                 "model": self._model,
                 "response_format": {"type": "json_object"},
+                # Streamed SSE: some gateways implement the non-streaming
+                # chat/completions path unreliably upstream while streaming
+                # works; accumulating deltas is wire-compatible either way.
+                "stream": True,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
@@ -144,14 +154,63 @@ class OpenAICompatibleProvider(_HttpProviderBase):
             },
             headers=headers,
         )
-        choices = data.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ProviderError("openai-compatible: no choices in response")
-        first = choices[0]
-        msg = first.get("message") if isinstance(first, dict) else None
-        if not isinstance(msg, dict) or "content" not in msg:
-            raise ProviderError("openai-compatible: missing message.content")
-        return str(msg["content"])
+
+    def _stream_completion(self, url: str, payload: dict[str, object],
+                           headers: dict[str, str]) -> str:
+        """POST a streaming chat request and concatenate delta content."""
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body,
+            headers={"Content-Type": "application/json",
+                     "Accept": "text/event-stream",
+                     "User-Agent": USER_AGENT, **headers})
+        chunks: list[str] = []
+        try:
+            with urllib.request.urlopen(
+                    req, timeout=HTTP_TIMEOUT_S) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8",
+                                           errors="replace").strip()
+                    if not line or line.startswith(":") \
+                            or not line.startswith("data:"):
+                        continue  # keep-alive pings / non-SSE noise
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data)
+                    except json.JSONDecodeError:
+                        raise ProviderError(
+                            "openai-compatible: malformed SSE event") from None
+                    event_choices = event.get("choices")
+                    if not isinstance(event_choices, list):
+                        continue
+                    for choice in event_choices:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta")
+                        if isinstance(delta, dict) \
+                                and isinstance(delta.get("content"), str):
+                            chunks.append(delta["content"])
+        except urllib.error.HTTPError as exc:
+            # Same redaction rules as _post_json: never echo headers, strip
+            # key-bearing URLs.
+            detail = ""
+            with contextlib.suppress(Exception):
+                detail = exc.read().decode("utf-8",
+                                           errors="replace")[:400]
+            raise ProviderError(
+                f"{self.name}: HTTP {exc.code} from {_redact_url(url)}: "
+                f"{detail}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ProviderError(
+                f"{self.name}: request to {_redact_url(url)} failed: "
+                f"{exc}") from None
+        text = "".join(chunks)
+        if not text.strip():
+            raise ProviderError(
+                "openai-compatible: streamed content is empty")
+        return text
 
 
 class GeminiProvider(_HttpProviderBase):

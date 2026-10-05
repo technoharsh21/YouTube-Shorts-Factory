@@ -1,5 +1,33 @@
 # Changelog
 
+## Phase 4A — Real LLM Narration Validation (2026-10-05)
+
+Changed:
+- `OpenAICompatibleProvider` now requests streamed SSE
+  (`"stream": true`, delta concatenation) — the validated gateway's
+  non-streaming chat-completions path returns HTTP 500 upstream while
+  streaming is reliable; wire-compatible with any OpenAI-style server
+- Explicit `User-Agent` header on provider HTTP requests (CDNs reject the
+  default Python-urllib UA: Cloudflare error 1010)
+
+Verified (manual, real LLM — details `PHASE_4A_REAL_LLM_REPORT.md`):
+- Provider smoke test through the existing abstraction (openai-compatible,
+  model `coder`, gateway base URL from env — no hard-coded endpoints, no
+  new providers, no mock fallback)
+- Full production path on a 40 s piper-speech clip: real whisper analysis →
+  mock-evaluator candidate (honest shortage) → REAL LLM narration (attempt
+  1; 5 segments, 109 words ≤ 127 budget, witty tone, custom instruction and
+  exclusions honored, no timestamps, claims grounded in transcript
+  evidence) → deterministic timing (190 wpm ceiling path, reproducible) →
+  REAL piper → mix → 1080x1920@30 h264/aac faststart render → ffprobe
+  validated; per stage narrate 19.5 s / tts 4.6 s / render 49.9 s
+- Re-request of the completed short: all six stages `reused: true`, zero
+  new files; invalid-model test: bounded 3 attempts, sanitized 404 error,
+  no artifacts, no secrets in logs/DB (byte-scanned)
+- 6 new streaming-provider unit tests (aggregation, headers, malformed
+  event, empty content, redacted HTTP errors) — suite 260 passed (1
+  skipped); ruff + mypy strict + tsc clean
+
 ## Phase 4 — Narration, TTS and Rendering (2026-10-07)
 
 Added:

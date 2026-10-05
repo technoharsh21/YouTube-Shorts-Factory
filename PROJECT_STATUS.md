@@ -1,11 +1,28 @@
 # Project Status
 
 ## Current Phase
-Phase 4 — Narration, TTS and Rendering (COMPLETE)
+Phase 4A — Real LLM Narration Validation (COMPLETE)
 
 ## Current Task
-None. Phase 4 finished and verified 2026-10-07. Phase 5 NOT started —
-awaiting explicit instruction (per Phase 4 boundary: STOP after Phase 4).
+None. Phase 4A finished and verified; Phase 5 NOT started — awaiting
+explicit instruction (per Phase 4A boundary: STOP before Phase 5).
+
+## Phase 4A Summary (real LLM narration validation)
+
+Production-path validation with a REAL LLM narrator (openai-compatible
+gateway, streamed SSE — model `coder`), real whisper candidates (mock
+evaluator, honestly labelled) and REAL Piper through the full six-stage
+short chain. Narration: attempt 1, 5 segments / 109 words, witty tone +
+custom instruction + exclusions all honored, no timestamps, claims verified
+against transcript evidence. Output ffprobe-verified 1080x1920@30
+h264/yuv420p/aac faststart, 40 s, ~19 MB; per stage narrate 19.5 s,
+tts 4.6 s, render 49.9 s. Re-request of the completed short: all six stages
+`reused: true`, zero new files. Invalid-model test: bounded 3 attempts,
+4.2 s, sanitized error, no artifacts, no secrets. Two generic HTTP
+integration fixes (CDN-blocking User-Agent header; streaming SSE in
+`OpenAICompatibleProvider` — the gateway's non-stream path 500s) with 6 new
+unit tests; suite now 260 passed (1 skipped). Details:
+`PHASE_4A_REAL_LLM_REPORT.md`.
 
 ## Status
 PHASE 4 COMPLETE. Original narration generation (versioned prompt,
@@ -22,6 +39,7 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 2 — Source Ingestion + Media Intelligence
 - Phase 3 — Candidate Engine + Moment Selection
 - Phase 4 — Narration, TTS and Rendering
+- Phase 4A — Real LLM Narration Validation
 
 ## Phase 4 Summary
 
@@ -79,8 +97,9 @@ ingest → REAL whisper analysis → mock-AI candidate ranking → short chain
 reused short 0.9 s / zero new files.
 
 ### Known limitations (intentional)
-- Narration provider in all automated tests and in the e2e run is the
-  deterministic MOCK provider — real LLM narration quality untested.
+- Automated tests keep the deterministic MOCK provider; real LLM narration
+  validated in the Phase 4A manual run (see `PHASE_4A_REAL_LLM_REPORT.md`),
+  not in CI.
 - No subtitles/burned captions, no thumbnails, no review gate or YouTube
   upload yet (Phase 5+).
 - No claim on copyright safety: narration is original commentary over a
