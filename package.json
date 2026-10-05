@@ -1,0 +1,14 @@
+{
+  "name": "youtube-shorts-factory",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-first YouTube Shorts pipeline: Next.js UI + Python FastAPI backend",
+  "scripts": {
+    "web": "pnpm --filter @ssf/web dev",
+    "web:build": "pnpm --filter @ssf/web build",
+    "web:typecheck": "pnpm --filter @ssf/web typecheck"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

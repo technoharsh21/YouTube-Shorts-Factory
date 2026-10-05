@@ -1,0 +1,84 @@
+# Architecture Decisions
+
+## ADR-001 — Local-first
+Status: Accepted
+
+The application should work locally and not depend on hosted video processing.
+
+## ADR-002 — AI provider abstraction
+Status: Accepted
+
+AI functionality uses a provider interface for Qwen/Webelight, Gemini, Ollama, and OpenAI-compatible APIs.
+
+## ADR-003 — Offline AI computer
+Status: Accepted
+
+Compact AI job packages may move through USB/HDD/SSD. The original long video stays on the GPU computer.
+
+## ADR-004 — OpenShorts optional
+Status: Accepted
+
+OpenShorts is an optional provider/self-hosted workflow, not the application core.
+
+No watermark removal or hosted-plan bypass.
+
+## ADR-005 — Filesystem media storage
+Status: Accepted
+
+Large video/audio assets live on the filesystem. PostgreSQL may store application metadata/state.
+
+## ADR-006 — Persistent job queue
+Status: Accepted
+
+Expensive operations use persistent jobs with retries, cancellation, idempotency, and crash recovery.
+
+## ADR-007 — Full provenance
+Status: Accepted
+
+Every generated Short must be traceable back to its source, candidate, AI job, prompt, script, TTS, and renderer.
+
+## ADR-008 — Versioned prompts
+Status: Accepted
+
+AI prompts are files with explicit versions. Results store the prompt version.
+
+## ADR-009 — Human publishing approval
+Status: Accepted
+
+YouTube publishing requires explicit user approval.
+
+## ADR-010 — Backend: Next.js UI + Python FastAPI, no NestJS
+Status: Accepted (Phase 1)
+
+See `docs/adr/ADR-010-backend-runtime.md`.
+
+The backend runtime is Python (FastAPI for the HTTP API, a separate Python
+worker process for job execution). Next.js remains the UI only. NestJS was
+evaluated and rejected: it would duplicate the API/worker tier, every
+reference implementation uses Python for media/AI work, and the pipeline is
+CPU/IO-bound async work that asyncio handles well. One backend language means
+one place for FFmpeg, transcription, TTS, and provider code.
+
+## ADR-011 — SQLite-first persistent state for Phase 1
+Status: Accepted (Phase 1)
+
+See `docs/adr/ADR-011-sqlite-first.md`.
+
+Job/metadata state lives in SQLite (WAL mode, stdlib `sqlite3`) in Phase 1.
+PostgreSQL remains the planned production store (ADR-005 mentions it), but the
+local-first product does not require a DB server for personal use, the local
+PostgreSQL instance is not currently reachable by TCP auth, and SQLite gives
+crash-safe durability with zero setup. The repository layer isolates SQL so a
+later Postgres migration is contained.
+
+## ADR-012 — Own job-queue implementation
+Status: Accepted (Phase 1)
+
+See `docs/adr/ADR-012-job-queue.md`.
+
+The persistent job queue is implemented in-house on top of the job table
+(validated state machine, claim/complete/fail/cancel, attempt rows, stale-job
+recovery at worker startup, idempotency keys, cooperative cancellation).
+AutoClip's queue (MIT) was studied as an architectural reference only; no code
+is copied. External queue systems (Celery/Redis/DBOS) are rejected for the
+local-first footprint.
