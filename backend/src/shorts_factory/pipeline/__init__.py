@@ -19,6 +19,7 @@ from .candidates import (
     enqueue_candidate_run,
 )
 from .shorts import (
+    SHORT_JOB_TYPES,
     SHORT_STAGE_ORDER,
     ShortDeps,
     ShortRunner,
@@ -35,6 +36,7 @@ __all__ = [
     "STAGE_ORDER",
     "CANDIDATE_STAGE_ORDER",
     "CANDIDATE_JOB_TYPES",
+    "SHORT_JOB_TYPES",
     "SHORT_STAGE_ORDER",
     "StageDeps",
     "StageRunner",

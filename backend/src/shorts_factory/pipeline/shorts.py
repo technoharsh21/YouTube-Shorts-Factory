@@ -54,6 +54,10 @@ from ..render.vertical import (
     validate_render,
 )
 from ..storage.layout import StorageLayout
+from ..subtitles.model import CaptionError
+from ..subtitles.service import captions_meta, ensure_captions
+from ..thumbnails.extract import ThumbnailError
+from ..thumbnails.service import ensure_thumbnail, thumbnail_meta
 from ..tts.engine import TTSConfig, make_tts
 from ..vision.model import ReframingPlan
 
@@ -71,6 +75,13 @@ SHORT_STAGE_ORDER = (
     "render",
     "validate",
 )
+
+#: Everything the ShortRunner dispatches: the six fixed stages PLUS the two
+#: optional Phase 6 sidecars (``caption``, ``thumbnail``). Sidecars are NOT
+#: part of the status machine or ``SHORT_STAGE_ORDER`` — they attach
+#: artifacts to a short without inventing a Shorts status (the shorts.status
+#: CHECK constraint is untouched), exactly like ``visualize`` in Phase 5.
+SHORT_JOB_TYPES = (*SHORT_STAGE_ORDER, "caption", "thumbnail")
 
 SHORT_STAGE_STATUS = {
     "narrate": "narrating",
@@ -184,8 +195,24 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
     return p
 
 
-def _chain(queue: JobQueue, short: dict[str, Any], stage: str) -> None:
-    next_type = _next_stage(stage)
+def _after_time(deps: ShortDeps) -> str | None:
+    """Sidecar that sits INSIDE the chain after ``time`` when enabled:
+    captions need the timed narration (and the transcript), and must exist
+    before ``render`` burns them. TTS inputs are untouched either way."""
+    return "caption" if deps.settings.captions_enabled else None
+
+
+def _chain(
+    queue: JobQueue, short: dict[str, Any], stage: str,
+    next_stage: str | None = None,
+) -> None:
+    """Enqueue the next job in the chain.
+
+    ``next_stage`` overrides the fixed order — used by the Phase 6 sidecars
+    (``time`` → ``caption`` → ``tts`` when captions are enabled) so an
+    optional job can sit inside the chain without becoming a status.
+    """
+    next_type = next_stage if next_stage is not None else _next_stage(stage)
     if next_type is None:
         return
     key = f"short:{short['id']}:{next_type}"
@@ -289,7 +316,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["timing"]:
         log.info("timing stage already done", extra={"context": {"short": short["id"]}})
         queue.complete(job.id, {"short_id": short["id"], "reused": True})
-        _chain(queue, short, "time")
+        _chain(queue, short, "time", _after_time(deps))
         return
 
     if short["status"] in ("failed", "cancelled"):
@@ -309,7 +336,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         # Nothing to time; jump straight to compose. Status already narrating.
         deps.shorts.set_status(short["id"], "timing")
         queue.complete(job.id, {"short_id": short["id"], "skipped": True})
-        _chain(queue, short, "time")
+        _chain(queue, short, "time", _after_time(deps))
         return
 
     try:
@@ -341,7 +368,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     queue.complete(job.id, {"short_id": short["id"], "timed": True,
                              "wpm": timed.words_per_minute,
                              "est_s": timed.estimated_duration_s})
-    _chain(queue, short, "time")
+    _chain(queue, short, "time", _after_time(deps))
 
 
 def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -538,6 +565,187 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     _chain(queue, short, "compose")
 
 
+def _candidate_analysis(
+    short: dict[str, Any], candidate_id: str, deps: ShortDeps
+) -> Any | None:
+    """This candidate's persisted vision analysis, or None (never raise)."""
+    from ..vision.model import VisionAnalysis
+
+    for art in deps.artifacts.list_for_source(short["source_id"]):
+        if art.kind != "vision-analysis":
+            continue
+        if art.meta.get("candidate_id") != candidate_id:
+            continue
+        if not art.storage_path or not Path(art.storage_path).is_file():
+            continue
+        try:
+            return VisionAnalysis.model_validate(
+                json.loads(Path(art.storage_path).read_text()))
+        except Exception:  # noqa: BLE001 — corrupt artifact → treat as absent
+            continue
+    return None
+
+
+def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
+    """Phase 6 sidecar: derive + validate + persist caption sidecars.
+
+    Runs between ``time`` and ``tts`` when captions are enabled (both
+    inputs — the timed narration script and the source transcript — are
+    ready there, and generating captions never touches TTS). It changes NO
+    short status: captions are artifacts + metadata, not a pipeline state.
+    A FAILURE fails the short honestly — enabling captions and then
+    rendering without them would silently ship something the operator did
+    not ask for.
+    """
+    short = _short(job.input["short_id"], deps)
+    s = deps.settings
+    if not s.captions_enabled:
+        queue.complete(job.id, {"short_id": short["id"],
+                               "skipped": "captions disabled"})
+        _chain(queue, short, "caption", next_stage="tts")
+        return
+
+    def fail(reason: str) -> None:
+        deps.shorts.set_status(short["id"], "failed", f"caption: {reason}")
+        queue.complete(job.id, {"status": "failed", "error": reason})
+
+    candidate = _candidate(short["candidate_id"], deps)
+    script_dict = short.get("narration")
+    script = (
+        NarrationScript.model_validate(script_dict) if script_dict else None)
+
+    timing_fp: str
+    transcript = None
+    if s.caption_source == "narration":
+        if script is None or script.narration_disabled or not script.segments:
+            fail(
+                "caption source is 'narration' but this short has no "
+                "narration (preference original_audio?) — set "
+                "SSF_CAPTION_SOURCE=source for source-dialogue captions")
+            return
+        if not short.get("narration_fingerprint"):
+            fail("no narration fingerprint; run the narrate stage first")
+            return
+        timing_fp = str(short["narration_fingerprint"])
+    else:
+        from ..media.transcript import TranscriptDocument
+
+        art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
+        if art is None or not art.storage_path or not Path(
+                art.storage_path).is_file():
+            fail("caption source is 'source' but the source has no "
+                 "transcript artifact — run source analysis first")
+            return
+        try:
+            transcript = TranscriptDocument.model_validate_json(
+                Path(art.storage_path).read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 — corrupt transcript artifact
+            fail(f"transcript artifact unreadable: {exc}")
+            return
+        timing_fp = str(art.meta.get("fingerprint")
+                        or sha256_file(Path(art.storage_path)))
+
+    paths = deps.storage.project_paths(short["project_id"])
+    try:
+        arts = ensure_captions(
+            artifact_repo=deps.artifacts,
+            renders_dir=paths.renders,
+            source_id=short["source_id"],
+            project_id=short["project_id"],
+            short_id=short["id"],
+            candidate_id=candidate.candidate_id,
+            caption_source=s.caption_source,
+            language=s.caption_language_tag,
+            duration_s=candidate.duration_s,
+            timing_fingerprint=timing_fp,
+            grouping=s.caption_grouping(),
+            style=s.caption_style(),
+            canvas_width=s.render_width,
+            canvas_height=s.render_height,
+            script=script,
+            transcript=transcript,
+            candidate_start_s=candidate.start_s,
+            job_id=job.id,
+        )
+    except CaptionError as exc:
+        fail(str(exc))
+        return
+
+    meta = captions_meta(arts)
+    deps.shorts.set_stage_output(short["id"], meta={"captions": meta})
+    log.info("caption sidecars ready", extra={"context": {
+        "short": short["id"], "source": s.caption_source,
+        "captions": meta["caption_count"], "reused": meta["reused"]}})
+    queue.complete(job.id, {"short_id": short["id"],
+                            "fingerprint": arts.fingerprint,
+                            "captions": len(arts.document.captions)})
+    _chain(queue, short, "caption", next_stage="tts")
+
+
+def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
+    """Phase 6 sidecar: pick + extract + validate the thumbnail frame.
+
+    Runs after ``validate`` because it needs the finished MP4. A failure
+    fails the JOB only — the short stays ``completed`` (the video itself is
+    fine; ``completed`` is also a terminal status this code may not undo).
+    """
+    short = _short(job.input["short_id"], deps)
+    s = deps.settings
+    if not s.thumbnails_enabled:
+        queue.complete(job.id, {"short_id": short["id"],
+                               "skipped": "thumbnails disabled"})
+        return
+    if short["status"] != "completed":
+        queue.fail(job.id, f"thumbnail requires a completed short, got "
+                           f"{short['status']!r}")
+        return
+    if not short.get("output_path") or not Path(short["output_path"]).is_file():
+        queue.fail(job.id, "thumbnail: rendered output missing")
+        return
+
+    candidate = _candidate(short["candidate_id"], deps)
+    meta = short.get("meta") or {}
+    validation = meta.get("validation") or {}
+    duration_s = float(validation.get("duration_s") or candidate.duration_s)
+    script_dict = short.get("narration")
+    script = (
+        NarrationScript.model_validate(script_dict) if script_dict else None)
+    analysis = _candidate_analysis(short, candidate.candidate_id, deps)
+    paths = deps.storage.project_paths(short["project_id"])
+
+    try:
+        arts = ensure_thumbnail(
+            ffmpeg=deps.media,
+            artifact_repo=deps.artifacts,
+            renders_dir=paths.renders,
+            source_id=short["source_id"],
+            project_id=short["project_id"],
+            short_id=short["id"],
+            candidate_id=candidate.candidate_id,
+            render_path=Path(short["output_path"]),
+            duration_s=duration_s,
+            target_width=s.thumbnail_width,
+            target_height=s.thumbnail_height,
+            jpeg_quality=s.thumbnail_jpeg_quality,
+            max_bytes=s.thumbnail_max_bytes,
+            hook_window_s=s.thumbnail_hook_window_s,
+            analysis=analysis,
+            script=script,
+            job_id=job.id,
+        )
+    except ThumbnailError as exc:
+        queue.fail(job.id, f"thumbnail: {exc}")
+        return
+
+    deps.shorts.set_stage_output(short["id"], meta={"thumbnail": thumbnail_meta(arts)})
+    log.info("thumbnail ready", extra={"context": {
+        "short": short["id"], "strategy": arts.selection.strategy,
+        "reused": arts.reused}})
+    queue.complete(job.id, {
+        "short_id": short["id"], "fingerprint": arts.fingerprint,
+        "strategy": arts.selection.strategy, "path": str(arts.path)})
+
+
 def _smart_plan(
     job: Job,
     short: dict[str, Any],
@@ -564,20 +772,8 @@ def _smart_plan(
         ema_alpha=s.reframing_ema_alpha,
         min_track_frames=s.reframing_min_track_frames,
     )
-    analysis: VisionAnalysis | None = None
-    for art in deps.artifacts.list_for_source(short["source_id"]):
-        if art.kind != "vision-analysis":
-            continue
-        if art.meta.get("candidate_id") != candidate.candidate_id:
-            continue
-        if not art.storage_path or not Path(art.storage_path).is_file():
-            continue
-        try:
-            analysis = VisionAnalysis.model_validate(
-                json.loads(Path(art.storage_path).read_text()))
-            break
-        except Exception:  # noqa: BLE001 — corrupt artifact → fallback
-            continue
+    analysis: VisionAnalysis | None = _candidate_analysis(
+        short, candidate.candidate_id, deps)
     if analysis is None:
         return None, {"framing": "centered-fallback",
                       "framing_reason": "no vision analysis for candidate"}
@@ -666,6 +862,31 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if deps.settings.render_framing == "smart":
         plan, framing_meta = _smart_plan(job, short, candidate, source, deps)
 
+    # Phase 6: burned captions (opt-in). When enabled the ASS sidecar MUST
+    # exist — rendering uncaptioned under captions_enabled=true would
+    # silently ship something the operator did not ask for, so it fails.
+    caption_ass: Path | None = None
+    caption_fp: str | None = None
+    caption_meta_info: dict[str, Any] = {}
+    if deps.settings.captions_enabled:
+        cap_meta = (short.get("meta") or {}).get("captions") or {}
+        ass = cap_meta.get("ass_path")
+        if not ass or not Path(ass).is_file():
+            deps.shorts.set_status(
+                short["id"], "failed",
+                "render: captions are enabled but no validated caption "
+                "artifacts exist — re-run the caption stage")
+            queue.complete(job.id, {"status": "failed"})
+            return
+        caption_ass = Path(ass)
+        caption_fp = str(cap_meta.get("fingerprint") or "")
+        caption_meta_info = {
+            "captions": "burned",
+            "captions_fingerprint": caption_fp,
+            "caption_count": cap_meta.get("caption_count"),
+            "caption_font": cap_meta.get("resolved_font"),
+        }
+
     # Full fingerprint covers render config + audio mix + source + range.
     # The plan fingerprint is added ONLY when a valid plan is used, so
     # centered renders (Phase 4, or smart-without-plan fallback — identical
@@ -678,6 +899,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     }
     if plan is not None:
         fp_payload["reframing"] = plan.fingerprint
+    # Captions join the render fingerprint ONLY when enabled AND applied,
+    # so a captions-off render keeps its exact Phase 5 fingerprint (and its
+    # cached artifact) — the same promise Phase 5 makes for vision-off.
+    if caption_fp:
+        fp_payload["captions"] = caption_fp
     fp = stable_fingerprint(fp_payload)
 
     # Reuse: check artifact meta fingerprint matches.
@@ -688,7 +914,8 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         deps.shorts.set_stage_output(
             short["id"], render_fingerprint=fp,
             output_path=str(existing_art),
-            meta={"reused_path": str(existing_art), **framing_meta})
+            meta={"reused_path": str(existing_art), **framing_meta,
+                  **caption_meta_info})
         deps.shorts.set_status(short["id"], "rendering")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
@@ -707,6 +934,8 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             out_path=out_path,
             cfg=render_cfg,
             plan=plan,
+            subtitle_ass_path=caption_ass,
+            subtitle_font_dir=deps.settings.caption_font_dir or None,
         )
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
@@ -722,11 +951,13 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         checksum_sha256=checksum,
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
-        meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta},
+        meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta,
+              **caption_meta_info},
     )
     deps.shorts.set_stage_output(
         short["id"], render_fingerprint=fp, output_path=str(out_path),
-        meta={"checksum": checksum[:12], **framing_meta})
+        meta={"checksum": checksum[:12], **framing_meta,
+              **caption_meta_info})
     deps.shorts.set_status(short["id"], "rendering")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(out_path)})
@@ -809,6 +1040,9 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         },
     )
     deps.shorts.set_status(short["id"], "completed")
+    if deps.settings.thumbnails_enabled:
+        # Sidecar after the render is validated (it needs the finished MP4).
+        _chain(queue, short, "validate", next_stage="thumbnail")
     queue.complete(job.id, {
         "short_id": short["id"],
         "validated": True,
@@ -828,6 +1062,9 @@ _HANDLERS: dict[str, Callable[[Job, JobQueue, ShortDeps], None]] = {
     "compose": _h_compose,
     "render": _h_render,
     "validate": _h_validate,
+    # Phase 6 sidecars (optional; never part of the status machine).
+    "caption": _h_caption,
+    "thumbnail": _h_thumbnail,
 }
 
 

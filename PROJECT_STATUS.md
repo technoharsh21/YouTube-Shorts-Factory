@@ -1,11 +1,40 @@
 # Project Status
 
 ## Current Phase
-Phase 5 — Visual Intelligence + Smart Reframing (COMPLETE)
+Phase 6 — Subtitles, Thumbnails & Captioned Rendering (COMPLETE)
 
 ## Current Task
-None. Phase 5 finished and verified; Phase 6 NOT started — awaiting
-explicit instruction (per Phase 5 boundary: STOP before Phase 6).
+None. Phase 6 finished and verified; Phase 7 NOT started — awaiting
+explicit instruction (per Phase 6 boundary: STOP before Phase 7).
+
+## Phase 6 Summary (subtitles, thumbnails, captioned rendering)
+
+Typed caption pipeline: `source`/`narration`/`none` sources (narration
+primary, never confused), never-LLM-invented timestamps (narration uses
+Phase 4 deterministic word-count timing; source prefers `words[]`, falls
+back to proportional segment window), deterministic grouping (max words /
+chars / duration / sentence-break preference — configurable, no
+randomness). Professional ASS style (large font, high-contrast outline +
+shadow, safe margins, ≤2 lines, WrapStyle 2, configurable font) built from
+validated pydantic `CaptionDocument`/`CaptionStyle` models — no raw ASS
+text, no LLM-chosen styles. SRT written alongside ASS. `SSF_CAPTIONS_ENABLED=false`
+(default) → Phase 5 output is **byte-identical** (proven by
+`TestCaptionsOffPhase5Compat` SHA check + E2E A/B). `render_fingerprint`
+includes caption config only when captions are on. Caption job runs between
+`time` and `tts`; thumbnail job runs after `validate`. Thumbnails are
+extracted frames only (single-frame JPEG, Python centre-crop, validated SOI
+magic + dimensions); evidence-ranked selection: visual-peak (largest
+tracked subject in Phase 5 analysis) → narration-hook (midpoint of first
+segment) → midpoint — never AI-chosen. Thumbnail failure fails the JOB,
+never the short. Two sidecar job types (`caption`, `thumbnail`); no DB
+migration, no new `ShortStatus`. 81 new tests (70 units + 11 pipeline),
+real 10-scenario synthetic E2E with real vision+plan+ffmpeg render: all
+captions ASS/SRT valid, SHA differs for all 10, thumbnails correct
+(9 visual-peak, 1 narration-hook for no-subject). Avg render overhead
+~40 ms/scenario. Suite: **402 passed, 1 skipped**; ruff + mypy strict
+(74 files) + tsc clean. API: `GET/POST /shorts/{id}/captions`,
+`GET /shorts/{id}/thumbnail`; UI: Captions and Thumbnail columns.
+Details: `PHASE_6_REPORT.md`, ADR-018.
 
 ## Phase 5 Summary (visual intelligence + smart reframing)
 
@@ -41,6 +70,15 @@ unit tests; suite now 260 passed (1 skipped). Details:
 `PHASE_4A_REAL_LLM_REPORT.md`.
 
 ## Status
+PHASE 6 COMPLETE. Typed caption pipeline (source/narration/none, never
+LLM-invented timestamps, deterministic grouping, professional ASS+SRT from
+validated models), evidence-ranked thumbnails (visual-peak/narration-hook/
+midpoint, extracted frames only, no AI compositing), caption-aware renderer
+(libass filter appended only when ASS path is non-None), and two sidecar
+job types with no DB migration are in place and verified. Defaults
+reproduce Phase 5 byte-identically (SHA-proven). Details:
+`PHASE_6_REPORT.md`, ADR-018.
+
 PHASE 5 COMPLETE. Optional visual intelligence (motion + bundled Haar
 presence detectors, scene-aware IoU tracking, evidence-backed
 `visual_interest`) and subject-aware smart reframing (typed geometry-only
@@ -64,6 +102,7 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 4 — Narration, TTS and Rendering
 - Phase 4A — Real LLM Narration Validation
 - Phase 5 — Visual Intelligence + Smart Reframing
+- Phase 6 — Subtitles, Thumbnails & Captioned Rendering
 
 ## Phase 4 Summary
 

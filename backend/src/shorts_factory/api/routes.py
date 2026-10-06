@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
@@ -554,6 +555,14 @@ _SHORT_ARTIFACT_KINDS = {
     "short-mp4": "render",
 }
 
+#: Phase 6 sidecar artifacts: keyed by meta.short_id, not by a stage
+#: fingerprint on the shorts row.
+_SIDECAR_ARTIFACT_KINDS = {
+    "caption-ass": "captions",
+    "caption-srt": "captions",
+    "thumbnail-jpeg": "thumbnail",
+}
+
 
 def _short_response(short: dict[str, Any]) -> ShortResponse:
     return ShortResponse(
@@ -656,13 +665,22 @@ def short_artifacts(short_id: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for art in ArtifactRepository(_db).list_for_source(short["source_id"]):
         stage = _SHORT_ARTIFACT_KINDS.get(art.kind)
-        if stage is None:
+        sidecar = art.kind in _SIDECAR_ARTIFACT_KINDS
+        if stage is None and not sidecar:
             continue
-        want = fps.get(stage)
-        if want is None or art.meta.get("fingerprint") != want:
-            continue
+        if sidecar:
+            # Phase 6 sidecars belong to a SHORT, not to a stage
+            # fingerprint: match on the short id recorded in meta.
+            if art.meta.get("short_id") != short["id"]:
+                continue
+        else:
+            assert stage is not None
+            want = fps.get(stage)
+            if want is None or art.meta.get("fingerprint") != want:
+                continue
         out.append({
-            "stage": stage, "kind": art.kind,
+            "stage": stage or _SIDECAR_ARTIFACT_KINDS[art.kind],
+            "kind": art.kind,
             "storage_path": art.storage_path,
             "checksum_sha256": art.checksum_sha256,
             "size_bytes": art.size_bytes,
@@ -670,6 +688,103 @@ def short_artifacts(short_id: str) -> list[dict[str, Any]]:
             "created_at": art.created_at,
         })
     return out
+
+
+@_shorts.get("/{short_id}/captions")
+def short_captions(short_id: str) -> dict[str, Any]:
+    """Caption status + artifact paths for one short (Phase 6).
+
+    Reads the validated document recorded by the caption stage; nothing is
+    regenerated here. ``enabled`` reflects the current server configuration,
+    so a short rendered before captions were switched on reports honestly
+    (``enabled=true, generated=false``) instead of pretending.
+    """
+    assert _db is not None and _settings is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    cap = dict((short.get("meta") or {}).get("captions") or {})
+    if cap.get("ass_path"):
+        from ..subtitles.model import CaptionDocument
+        from ..subtitles.service import doc_path
+
+        try:
+            document = CaptionDocument.model_validate_json(
+                doc_path(Path(cap["ass_path"])).read_text(encoding="utf-8"))
+            cap["language"] = document.language
+            cap["timing_origins"] = sorted(
+                {c.timing_origin for c in document.captions})
+            cap["first_caption_s"] = (
+                document.captions[0].start_s if document.captions else None)
+            cap["last_caption_end_s"] = (
+                document.captions[-1].end_s if document.captions else None)
+        except (OSError, ValueError):
+            cap["document_readable"] = False
+    return {
+        "short_id": short_id,
+        "enabled": _settings.captions_enabled,
+        "source": (_settings.caption_source
+                   if _settings.captions_enabled else "none"),
+        "generated": bool(cap),
+        **cap,
+    }
+
+
+@_shorts.post("/{short_id}/captions", response_model=JobResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def enqueue_short_captions(short_id: str) -> JobResponse:
+    """Enqueue the caption sidecar job (retry after a caption failure, or to
+    pick up a caption config change). Captions must be enabled in
+    configuration — the render stage only ever burns what the caption stage
+    validated, so a forced one-off here would not be burned anyway."""
+    assert _db is not None and _queue is not None and _settings is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    if not _settings.captions_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="captions are disabled (SSF_CAPTIONS_ENABLED=false)")
+    if short["status"] in ("pending", "narrating"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"short status {short['status']!r} has no timed narration "
+                   "yet; the pipeline runs captions automatically after "
+                   "timing")
+    try:
+        job = _queue.enqueue(
+            job_type="caption",
+            input_data={"short_id": short_id},
+            project_id=short["project_id"],
+            # Same key the pipeline uses, so this can never double-queue a
+            # caption job for a short that already has one pending.
+            idempotency_key=f"short:{short_id}:caption",
+            source_id=short["source_id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"caption job already exists: {exc}") from exc
+    return _job_response(job)
+
+
+@_shorts.get("/{short_id}/thumbnail")
+def short_thumbnail(short_id: str) -> dict[str, Any]:
+    """Thumbnail status + path for one short (Phase 6). Extracted frame
+    only — the response says which strategy picked it."""
+    assert _db is not None and _settings is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    thumb = (short.get("meta") or {}).get("thumbnail")
+    return {
+        "short_id": short_id,
+        "enabled": _settings.thumbnails_enabled,
+        "generated": bool(thumb),
+        **(thumb or {}),
+    }
 
 
 @_shorts.get("/{short_id}/provenance")
@@ -721,6 +836,11 @@ def short_provenance(short_id: str) -> dict[str, Any]:
         },
         "output_path": short["output_path"],
         "validation": meta.get("validation"),
+        # Phase 6 provenance: what was burned, from which validated
+        # document, and which frame was chosen for the thumbnail.
+        "captions": meta.get("captions"),
+        "thumbnail": meta.get("thumbnail"),
+        "framing": meta.get("framing"),
     }
 
 

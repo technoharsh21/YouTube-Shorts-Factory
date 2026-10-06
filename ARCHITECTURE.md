@@ -154,9 +154,9 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (through Phase 5, 2026-10-06)
+## Implementation status (through Phase 6, 2026-10-09)
 
-Implemented per ADR-010/011/012/013/014/015/016/017:
+Implemented per ADR-010/011/012/013/014/015/016/017/018:
 
 - `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
   and `/projects/[id]` (source import, media info, Start Analysis, live
@@ -266,15 +266,42 @@ Implemented per ADR-010/011/012/013/014/015/016/017:
     `short:{short_id}:{stage}`; strict sequential status machine;
     fingerprint-keyed artifact reuse (incl. cross-short TTS sharing);
     post-render ffprobe validation gate before `completed`.
+    Phase 6 sidecar jobs (ADR-018): `caption` runs between `time` and
+    `tts` when `captions_enabled=true` (never regenerates TTS);
+    `thumbnail` runs after `validate` (never regenerates the video). A
+    thumbnail failure fails the job, never the short. `SHORT_JOB_TYPES`
+    extended; no `ShortStatus` change, no DB migration.
+  - `subtitles/` (Phase 6, ADR-018) — `model` (frozen `CaptionWord`,
+    `Caption`, `CaptionDocument`, `CaptionStyle`, `CaptionGroupingConfig`;
+    typed timing-origin `Literal["narration","source-word","source-segment"]`),
+    `timing` (derives caption words from narration or source transcript,
+    never LLM-invented), `grouping` (deterministic: max-words/max-chars/
+    min+max-duration/sentence-break preference — configurable), `srt`/`ass`
+    (writers built entirely from validated models, no raw ASS/SRT text from
+    callers; ASS timestamps in centiseconds; escape policy strips
+    `{}`/backslash/control chars), `validate` (defense-in-depth: sorted,
+    no overlap, start≥0, end≤duration, end>start, non-empty, safe-area,
+    word timings inside window), `service` (`ensure_caption_document` —
+    fingerprint-keyed, idempotent, never overwrites previous versions).
+  - `thumbnails/` (Phase 6, ADR-018) — `selection` (evidence-ranked:
+    `visual-peak` largest tracked-subject area from Phase 5 analysis →
+    `narration-hook` midpoint of first segment → `midpoint`; never
+    AI-chosen, every choice records evidence), `extract` (`extract_thumbnail`
+    — single-frame JPEG via FFmpeg argv, Python-computed centre crop;
+    `validate_thumbnail_file` — ffprobe dims + JPEG SOI magic + size cap),
+    `service` (`ensure_thumbnail` — fingerprint-keyed, idempotent).
 - Storage: media files on filesystem under `SSF_MEDIA_ROOT/projects/<id>/`
   (source/, analysis/{audio/, media-info.json, <id>.transcript.json,
   <id>.scenes.json}, ai_jobs, ai_results,
-  scripts, narration, renders, metadata, logs, tmp). SQLite stores only
-  metadata + artifact references.
+  scripts, narration, renders, metadata, logs, tmp). Caption ASS/SRT and
+  thumbnail JPEG are written to `renders/` alongside the MP4. SQLite stores
+  only metadata + artifact references.
 
-Not yet built (Phase 6+): subtitles, thumbnails, YouTube OAuth,
-YouTube upload, scheduling, OpenShorts integration, analytics, final Short
-approval workflow. (Built in Phase 4: narration, TTS, audio mix, 9:16
-renderer, post-render validation. Built in Phase 5: optional visual
-intelligence — motion/Haar-presence detection, scene-aware tracking,
-evidence-backed `visual_interest` — and subject-aware smart reframing.)
+Not yet built (Phase 7+): YouTube OAuth, YouTube upload, scheduling,
+OpenShorts integration, analytics, final Short approval workflow. (Built
+in Phase 4: narration, TTS, audio mix, 9:16 renderer, post-render
+validation. Built in Phase 5: optional visual intelligence and subject-aware
+smart reframing. Built in Phase 6: typed caption pipeline (ASS+SRT,
+deterministic grouping, never-LLM timestamps, byte-identical when disabled),
+professional ASS style, evidence-ranked thumbnail selection, caption-aware
+renderer, two sidecar job types, API endpoints + UI columns.)

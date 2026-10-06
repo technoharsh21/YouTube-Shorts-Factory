@@ -27,6 +27,41 @@
   gray→white cut so the DEFAULT threshold path is exercised.
 - status: open-by-design, documented 2026-10-06.
 
+## candidate_runs CHECK constraint rejects `status="visualizing"` (Phase 5 latent)
+
+- description: the `visualize` candidate handler calls
+  `CandidateRunRepository.set_status(run_id, "visualizing")`, but the
+  `candidate_runs` CHECK constraint (migration v4) lists only
+  `('pending','running','completed','failed','cancelled')`. The write
+  silently raises an IntegrityError which the handler swallows — the
+  candidate run row stays at `running` for the duration of vision work.
+- impact: no functional loss (the handler itself succeeds and chains the
+  next stage correctly); the run-level status just doesn't reflect the
+  intermediate `visualizing` phase. The phase-6 E2E script discovered this
+  by hitting the same constraint when inserting a candidate row directly.
+- workaround: none applied; the correct fix is to widen the CHECK in
+  migration v5 (or accept `visualizing` as a valid intermediate), which
+  requires a schema change and is deferred to the next migration window.
+- discovered date: 2026-10-09 (Phase 6 E2E authoring).
+- status: open, latent, non-blocking.
+
+## E2E scenario harness: OFF/ON DB split means visual-peak requires a mirrored artifact
+
+- description: `phase6_scenarios.py` runs OFF renders in `test_off.db` and
+  ON renders in `test_on.db` (separate DBs for a clean SHA baseline). The
+  vision analysis is recorded in `test_off.db` by `run_vision_analysis`;
+  without an explicit `deps_on.artifacts.record(...)` mirror, the ON-side
+  `_h_thumbnail` handler cannot see the analysis and always falls to
+  `narration-hook`.
+- impact: test harness only — the real pipeline uses a single DB, so the
+  real handler always sees the analysis naturally. The E2E script explicitly
+  mirrors the artifact into the ON-side DB (added Phase 6) so the
+  visual-peak path is exercised.
+- workaround: `deps_on.artifacts.record(kind="vision-analysis", ...)` in the
+  scenario loop before calling `_h_thumbnail`.
+- discovered date: 2026-10-09.
+- status: documented, resolved in the E2E script.
+
 For every discovered issue record:
 - description
 - impact

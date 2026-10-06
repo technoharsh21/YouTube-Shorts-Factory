@@ -9,12 +9,18 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AppEnv = Literal["development", "test", "production"]
+
+if TYPE_CHECKING:
+    from shorts_factory.subtitles.model import (
+        CaptionGroupingConfig,
+        CaptionStyle,
+    )
 
 
 class Settings(BaseSettings):
@@ -156,6 +162,60 @@ class Settings(BaseSettings):
     #: Minimum track length (samples) before a track can be the crop target.
     reframing_min_track_frames: int = Field(default=2, ge=1)
 
+    # Captions / subtitles (Phase 6) — OFF by default: with
+    # captions_enabled=false the render path is byte-identical to Phase 5.
+    captions_enabled: bool = False
+    #: What the burned text is: "narration" (generated AI voice-over — the
+    #: primary mode for this commentary format) or "source" (the original
+    #: speakers' transcript). The two are never mixed in one document.
+    caption_source: Literal["narration", "source"] = "narration"
+    #: BCP-47 tag written into the caption document ("" → "en").
+    caption_language: str = ""
+    # Grouping limits (see subtitles/grouping.py for the break rules).
+    caption_max_words: int = Field(default=6, ge=1, le=20)
+    caption_max_chars: int = Field(default=42, ge=4, le=160)
+    caption_max_duration_s: float = Field(default=2.5, gt=0, le=10)
+    caption_min_duration_s: float = Field(default=0.8, ge=0, le=5)
+    caption_max_lines: int = Field(default=2, ge=1, le=2)
+    caption_silence_gap_s: float = Field(default=0.6, gt=0, le=5)
+    caption_line_chars: int = Field(default=20, ge=2, le=80)
+    # Style (see subtitles/model.CaptionStyle — typed, never raw ASS).
+    caption_font: str = "DejaVu Sans"
+    #: Optional directory of .ttf/.otf fonts (libass fontsdir). A configured
+    #: directory that does not exist is a hard error, never silently dropped.
+    caption_font_dir: str = ""
+    caption_font_size: int = Field(default=64, ge=12, le=200)
+    caption_primary_color: str = "#FFFFFF"
+    caption_outline_color: str = "#000000"
+    caption_outline_width: int = Field(default=4, ge=0, le=20)
+    caption_shadow: bool = True
+    caption_background: bool = False
+    caption_position: Literal["lower-middle", "lower-third"] = "lower-middle"
+    # Safe-area margins in render pixels (1080x1920 reference).
+    caption_margin_left: int = Field(default=96, ge=0, le=540)
+    caption_margin_right: int = Field(default=96, ge=0, le=540)
+    caption_margin_top: int = Field(default=144, ge=0, le=960)
+    caption_margin_bottom: int = Field(default=480, ge=0, le=960)
+    #: Max estimated text width as a fraction of canvas width.
+    caption_max_width_ratio: float = Field(default=0.9, gt=0, le=1)
+    #: Bold-glyph width heuristic for safe-area validation (documented).
+    caption_char_width_factor: float = Field(default=0.62, gt=0, le=1)
+    caption_line_height_factor: float = Field(default=1.35, gt=0, le=3)
+
+    # Thumbnails (Phase 6) — OFF by default; extracted frames only, never
+    # AI-generated imagery or AI-drawn text.
+    thumbnails_enabled: bool = False
+    #: YouTube's recommended thumbnail size (verified against 16:9 source
+    #: frames by centre-crop; validated after extraction).
+    thumbnail_width: int = Field(default=1280, ge=16, le=3840)
+    thumbnail_height: int = Field(default=720, ge=16, le=2160)
+    #: FFmpeg -q:v for the JPEG (lower = better).
+    thumbnail_jpeg_quality: int = Field(default=2, ge=2, le=31)
+    #: Hard size ceiling (YouTube allows far more; this is our gate).
+    thumbnail_max_bytes: int = Field(default=5_000_000, ge=10_000)
+    #: Narration "hook" window for the narration-hook strategy.
+    thumbnail_hook_window_s: float = Field(default=8.0, gt=0, le=60)
+
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).
     allowed_source_extensions: tuple[str, ...] = (
@@ -180,6 +240,49 @@ class Settings(BaseSettings):
         if upper not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"invalid log_level: {v!r}")
         return upper
+
+    def caption_grouping(self) -> CaptionGroupingConfig:
+        """Grouping limits as typed, validated config (lazy import: the
+        subtitles package depends on this module)."""
+        from shorts_factory.subtitles.model import CaptionGroupingConfig
+
+        return CaptionGroupingConfig(
+            max_words=self.caption_max_words,
+            max_chars=self.caption_max_chars,
+            max_duration_s=self.caption_max_duration_s,
+            min_duration_s=self.caption_min_duration_s,
+            max_lines=self.caption_max_lines,
+            silence_gap_s=self.caption_silence_gap_s,
+            line_chars=self.caption_line_chars,
+        )
+
+    def caption_style(self) -> CaptionStyle:
+        """Caption style as typed, validated config."""
+        from shorts_factory.subtitles.model import CaptionStyle
+
+        return CaptionStyle(
+            font=self.caption_font,
+            font_dir=self.caption_font_dir or None,
+            font_size=self.caption_font_size,
+            primary_color=self.caption_primary_color,
+            outline_color=self.caption_outline_color,
+            outline_width=self.caption_outline_width,
+            shadow=self.caption_shadow,
+            background=self.caption_background,
+            position=self.caption_position,
+            margin_left=self.caption_margin_left,
+            margin_right=self.caption_margin_right,
+            margin_top=self.caption_margin_top,
+            margin_bottom=self.caption_margin_bottom,
+            max_width_ratio=self.caption_max_width_ratio,
+            char_width_factor=self.caption_char_width_factor,
+            line_height_factor=self.caption_line_height_factor,
+        )
+
+    @property
+    def caption_language_tag(self) -> str:
+        """Documented default: unset → English."""
+        return self.caption_language or "en"
 
     def resolved_db_path(self) -> Path:
         return self.db_path if self.db_path.is_absolute() else Path.cwd() / self.db_path

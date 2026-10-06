@@ -151,6 +151,42 @@ shorts.meta_json / render artifact meta: framing = smart |
 - No biometric identity information anywhere: detections are boxes +
   class + confidence only; no embeddings, no recognition, no linkage.
 
+## Implemented chain (Phase 6, 2026-10-09) — captions + thumbnails
+
+```text
+timed narration script (Phase 4) OR source transcript (Phase 1)
+  ↓ (narration: deterministic word timings; source: words[] preferred,
+     proportional segment fallback — never LLM-invented timestamps)
+CaptionDocument (typed: words with per-word timing_origin,
+                 captions with line groups, style fingerprint)
+  ↓ validate_caption_document (sorted, no overlap, bounds, safe-area)
+ASS + SRT written to renders/ (fingerprint-keyed, idempotent)
+  ↓
+shorts.meta_json.captions: {enabled, source, caption_count,
+  ass_path, srt_path, word_timing_derived, resolved_font,
+  captions_fingerprint}
+
+rendered MP4 (Phase 4/5) + optional Phase 5 VisionAnalysis
+  ↓ select_thumbnail_timestamp (visual-peak → narration-hook → midpoint;
+     evidence recorded, never AI-chosen)
+thumbnail JPEG written to renders/ (FFmpeg argv, validated JPEG)
+  ↓
+shorts.meta_json.thumbnail: {generated, path, strategy, width, height,
+  selection_evidence}
+```
+
+- `word_timing_derived` records whether word timings came from
+  `source-word` (transcript words array) or `source-segment` (proportional
+  segment window) — provenance distinguishes them explicitly.
+- `captions_fingerprint` enters `render_fingerprint` only when
+  `captions_enabled=true`, so a captions-disabled render's fingerprint is
+  unchanged from Phase 5.
+- Thumbnail strategy is recorded with its evidence (frame id + area ratio
+  for visual-peak; segment id + window for narration-hook) so "why this
+  frame" is answerable from metadata alone without re-running selection.
+- No AI picks caption timestamps or thumbnail frames. No AI-generated text
+  or imagery is ever composited into a thumbnail.
+
 Review Decision and YouTube Publication arrive with the publishing phase.
 
 Notes:

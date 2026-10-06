@@ -84,3 +84,41 @@ opinion (`visual_interest_source` recorded in `score_breakdown_json`).
 With vision off or no eligible detections the signal stays null — the
 Phase 3 renormalisation path is unchanged, so rankings with vision
 disabled are identical to Phase 4.
+
+## Caption quality (Phase 6, 2026-10-09)
+
+Caption correctness is enforced by the type system plus an explicit
+validation pass before FFmpeg ever sees a file — quality is never left to
+an LLM's judgement of "good enough":
+
+- **Timestamp integrity** — `validate_caption_document` checks every
+  caption: `start ≥ 0`, `end ≤ duration`, `end > start`, captions sorted,
+  no overlap, non-empty lines, every word timing inside its caption
+  window, safe-area limits. Any violation raises, never silently clips.
+- **Timing provenance** — `Caption.timing_origin` records whether the
+  window came from narration word timings (`"narration"`), transcript word
+  entries (`"source-word"`), or a proportional segment window
+  (`"source-segment"`). The source is never silently mixed.
+- **Style is typed, not improvised** — font size, margins, outline, shadow,
+  position, and colour are fields of `CaptionStyle`; the ASS writer builds
+  the style line from those fields only. Callers cannot inject raw ASS.
+- **Deterministic grouping** — same input words + same `CaptionGroupingConfig`
+  always produce the same `CaptionDocument`; the grouping algorithm never
+  consults a model.
+
+## Thumbnail quality (Phase 6, 2026-10-09)
+
+The thumbnail is always a real frame from the rendered video — never a
+synthetic or AI-generated image. Selection is evidence-ranked:
+
+1. **visual-peak** — largest tracked-subject area from Phase 5 analysis
+   (early-half weighted 1.0× / late-half 0.5×); evidence: frame id,
+   max-area ratio, analysis fingerprint.
+2. **narration-hook** — midpoint of the first timed narration segment;
+   evidence: segment id + window.
+3. **midpoint** — `duration / 2` when neither source of evidence exists;
+   evidence: `duration_s` only.
+
+After extraction the JPEG is validated: correct dimensions, JPEG SOI magic
+present, size within `thumbnail_max_bytes`. A thumbnail that fails any
+check fails its job, never the short.

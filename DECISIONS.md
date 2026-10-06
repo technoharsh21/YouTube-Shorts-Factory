@@ -172,3 +172,32 @@ trackers reset at scene cuts so temporal association never crosses a cut;
 `vision-analysis`/`reframing-plan` artifacts are fingerprint-keyed, and the
 plan fingerprint enters `render_fingerprint` only when a plan is actually
 used — smart-mode fallback renders stay byte-identical to Phase 4.
+
+## ADR-018 — Caption + thumbnail sidecar jobs, no new short state
+Status: Accepted (Phase 6)
+
+See `docs/adr/ADR-018-caption-thumbnail-sidecars.md`.
+
+Captions and thumbnails are artifacts + metadata, never a new short
+lifecycle state. Two sidecar job types (`caption`, `thumbnail`) join
+`SHORT_JOB_TYPES` (no schema migration, no new `ShortStatus`):
+`caption` runs between `time` and `tts` when captions are enabled,
+`thumbnail` runs after `validate`. The thumbnail job failing fails the
+JOB, not the short (`completed` is terminal — the video itself is fine).
+
+Caption timestamps are never LLM-invented. Narration captions use the
+deterministic word-count timings from Phase 4; source-transcript captions
+prefer word-level `segments[].words[]` and fall back to segment
+`start_s/end_s` proportionally when absent. Both sources use the same
+deterministic grouping rules (max words, max chars, min/max duration,
+sentence-break preference) — the AI does not pick timestamps here either.
+
+`SSF_CAPTIONS_ENABLED=false` (default) reproduces Phase 5 output byte-
+identically: the caption job skips+chains without touching the render, and
+the render fingerprint includes caption config only when captions are on.
+Thumbnails are extracted frames only (FFmpeg single-frame JPEG); selection
+is evidence-ranked (visual-peak → narration-hook → midpoint) — no AI
+chooses frames, no AI text or imagery is ever composited. ASS/SRT files are
+built entirely from validated pydantic `CaptionDocument`/`CaptionStyle`
+models — callers never pass raw ASS text; the `ass` FFmpeg filter is
+appended only when `subtitle_ass_path` is non-None.

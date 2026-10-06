@@ -1,0 +1,137 @@
+"""Deterministic caption grouping (Phase 6).
+
+Greedy word packing with hard limits and forced breaks. Pure function of
+its inputs: same timed words + same config → same captions, always.
+
+Break before a word when ANY of:
+
+* it belongs to a different narration/transcript segment (segments are
+  never merged across — narration beats stay separate beats);
+* the silence gap before it exceeds ``silence_gap_s``;
+* the previous word ended a sentence (``.``, ``!``, ``?``, ``…``);
+* adding it would exceed ``max_words``, ``max_chars`` or ``max_duration_s``.
+
+Post-passes:
+
+* brief captions are *extended* (never shortened) toward
+  ``min_duration_s``, clamped by the next caption start / window end;
+* caption words are wrapped into ≤ ``max_lines`` display lines with a
+  per-line char budget — a single over-long word stays on its line rather
+  than being split (words are never broken).
+"""
+
+from __future__ import annotations
+
+from .model import Caption, CaptionGroupingConfig, CaptionSource, CaptionWord
+from .timing import SENTENCE_END, TimedWord
+
+_SENT_PUNCT = set(SENTENCE_END)
+_TRAILING = "".join(_SENT_PUNCT | {",", ";", ":", '"', "'", ")", "]"})
+
+
+def _ends_sentence(text: str) -> bool:
+    """True when the word's trailing punctuation contains a sentence
+    ender (``.\"`` and ``.\"!`` count, a bare comma does not)."""
+    stripped = text.rstrip(_TRAILING)
+    return any(c in _SENT_PUNCT for c in text[len(stripped):])
+
+
+def group_timed_words(
+    words: list[TimedWord],
+    cfg: CaptionGroupingConfig,
+    *,
+    source: CaptionSource,
+    duration_s: float,
+) -> list[Caption]:
+    """Pack timed words into captions. Timed words must be non-overlapping
+    and ordered by start; segments keep their own words contiguous."""
+    ordered = sorted(words, key=lambda w: (w.start_s, w.end_s))
+    groups: list[list[TimedWord]] = []
+    current: list[TimedWord] = []
+    for w in ordered:
+        if current and _must_break(current, w, cfg):
+            groups.append(current)
+            current = []
+        current.append(w)
+    if current:
+        groups.append(current)
+
+    raw: list[tuple[list[TimedWord], float, float]] = []
+    for g in groups:
+        start_s = g[0].start_s
+        end_s = g[-1].end_s
+        raw.append((g, start_s, end_s))
+
+    # Min-duration extension pass (needs the NEXT caption's start).
+    adjusted: list[tuple[list[TimedWord], float, float]] = []
+    for i, (g, start_s, end_s) in enumerate(raw):
+        limit = raw[i + 1][1] if i + 1 < len(raw) else duration_s
+        if end_s - start_s < cfg.min_duration_s:
+            end_s = min(start_s + cfg.min_duration_s, max(limit, start_s + 0.001))
+            end_s = min(end_s, duration_s)
+        if end_s <= start_s:  # pathological tail — keep it positive
+            end_s = min(start_s + 0.1, duration_s)
+            if end_s <= start_s:
+                end_s = start_s + 0.001
+        adjusted.append((g, start_s, round(end_s, 3)))
+
+    captions: list[Caption] = []
+    for i, (g, start_s, end_s) in enumerate(adjusted):
+        lines = wrap_lines([w.text for w in g], cfg)
+        captions.append(Caption(
+            caption_id=f"cap-{i + 1:03d}",
+            start_s=round(start_s, 3),
+            end_s=round(end_s, 3),
+            lines=lines,
+            source=source,
+            timing_origin=g[0].origin,
+            segment_id=g[0].segment_id,
+            words=[
+                CaptionWord(text=w.text, start_s=w.start_s, end_s=w.end_s)
+                for w in g
+            ],
+        ))
+    return captions
+
+
+def _must_break(current: list[TimedWord], w: TimedWord,
+                cfg: CaptionGroupingConfig) -> bool:
+    last = current[-1]
+    if w.segment_id != last.segment_id:
+        return True
+    if w.start_s - last.end_s > cfg.silence_gap_s + 1e-9:
+        return True
+    if _ends_sentence(last.text):
+        return True
+    if len(current) >= cfg.max_words:
+        return True
+    chars = sum(len(t.text) for t in current) + len(current)  # spaces
+    if chars + 1 + len(w.text) > cfg.max_chars:
+        return True
+    return w.end_s - current[0].start_s > cfg.max_duration_s + 1e-9
+
+
+def wrap_lines(texts: list[str], cfg: CaptionGroupingConfig) -> list[str]:
+    """Wrap caption words into ≤ max_lines lines. Budget per line widens to
+    ``ceil(total / max_lines)`` when needed so the line cap is guaranteed
+    (barring one word longer than any line)."""
+    total = sum(len(t) for t in texts) + len(texts) - 1
+    budget = max(cfg.line_chars, -(-total // cfg.max_lines))
+    lines: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for t in texts:
+        add = len(t) + (1 if cur else 0)
+        if cur and cur_len + add > budget:
+            lines.append(" ".join(cur))
+            cur, cur_len = [t], len(t)
+        else:
+            cur.append(t)
+            cur_len += add
+    if cur:
+        lines.append(" ".join(cur))
+    if len(lines) > cfg.max_lines:  # defensive: should not happen
+        head = lines[: cfg.max_lines - 1]
+        tail = " ".join(lines[cfg.max_lines - 1:])
+        lines = head + [tail]
+    return lines

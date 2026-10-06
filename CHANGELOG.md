@@ -1,5 +1,58 @@
 # Changelog
 
+## Phase 6 — Subtitles, Thumbnails & Captioned Rendering (2026-10-09)
+
+Added:
+- `subtitles/` module (ADR-018): frozen pydantic `CaptionWord`/`Caption`/
+  `CaptionDocument`/`CaptionStyle`/`CaptionGroupingConfig` models; typed
+  timing-origin (`narration` / `source-word` / `source-segment`) — never
+  LLM-invented; deterministic `group_timed_words` (max-words, max-chars,
+  min+max-duration, sentence-break preference); `render_srt`/`write_srt`
+  (LF, UTF-8, deterministic); `render_ass`/`write_ass` (centisecond
+  timestamps, WrapStyle 2, ScaledBorderAndShadow, MarginV for
+  lower-middle/lower-third, escape policy strips `{}`/`\`/control chars —
+  callers never pass raw ASS text); `validate_caption_document`
+  (defense-in-depth: sorted, no overlap, start≥0, end≤duration, end>start,
+  non-empty, word timings inside window, safe-area limits);
+  `ensure_caption_document` (fingerprint-keyed, idempotent, never
+  overwrites previous versions)
+- `thumbnails/` module (ADR-018): `select_thumbnail_timestamp` —
+  evidence-ranked, no AI: `visual-peak` (largest tracked-subject area from
+  Phase 5 `VisionAnalysis.tracks`, early-short weighted) → `narration-hook`
+  (midpoint of first timed segment) → `midpoint` (honest last resort);
+  every choice records its evidence. `extract_thumbnail` (FFmpeg argv,
+  single-frame JPEG, Python-computed integer centre crop, no `shell=True`);
+  `validate_thumbnail_file` (ffprobe dims + JPEG SOI magic + size cap);
+  `ensure_thumbnail` (fingerprint-keyed, idempotent)
+- Two sidecar job types (`caption`, `thumbnail`) in `SHORT_JOB_TYPES`; no
+  new `ShortStatus`, no DB migration. `caption` runs between `time` and
+  `tts` when `captions_enabled=true` (never regenerates TTS); `thumbnail`
+  runs after `validate` (never regenerates video). Thumbnail failure fails
+  the JOB, never the short (`completed` is terminal)
+- Caption-aware renderer: `render_vertical()` gains optional
+  `subtitle_ass_path` + `subtitle_font_dir`; when non-`None` the `ass`
+  libass filter is appended after overlay before `format=yuv420p` (path
+  escaped with `escape_filter_path`); when `None` the filter graph is the
+  exact Phase 5 graph
+- `render_fingerprint` includes caption config only when
+  `captions_enabled=true`; with the default (`false`) Phase 5 output is
+  byte-identical (`TestCaptionsOffPhase5Compat` + E2E A/B SHA check)
+- API: `GET /shorts/{id}/captions`, `POST /shorts/{id}/captions` (optional
+  re-trigger), `GET /shorts/{id}/thumbnail`; Shorts page UI: Captions column
+  (ON/OFF, source, count, ASS filename) and Thumbnail column
+  (dimensions, strategy, filename)
+- Provenance extended: `captions_fingerprint`, `thumbnail strategy`,
+  framing provenance recorded in short metadata without secrets
+- 15 config knobs (`SSF_CAPTIONS_*`, `SSF_THUMBNAILS_*`) in `.env.example`,
+  all defaulting to Phase 5 behaviour (`captions_enabled=false`)
+- 81 tests (70 units + 11 pipeline incl. A/B, caption reuse, crash
+  scenarios, thumbnail real-ffmpeg) — suite 402 passed (1 skipped); ruff +
+  mypy strict (74 files) + tsc clean
+- Real synthetic 10-scenario E2E (real vision+plan+ffmpeg): 9/10 visual-peak
+  thumbnails, 1/10 narration-hook (no-subject fallback correct); SHA
+  differs captions-off vs captions-on for all 10; avg render overhead
+  ~40 ms/scenario; all ASS/SRT valid; all thumbnails valid JPEG
+
 ## Phase 5 — Visual Intelligence + Smart Reframing (2026-10-06)
 
 Added:

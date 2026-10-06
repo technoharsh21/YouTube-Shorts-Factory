@@ -48,16 +48,17 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 5, 2026-10-06)
+## Current implementation (Phase 6, 2026-10-09)
 
 Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
-shorts rendering trigger/detail; other routes placeholder) + `backend`
-(Python). Entry points: `ssf-api` (FastAPI :8750), `ssf-worker`
-(CompositeRunner: test handlers + five analysis stages + five candidate
-stages + six short stages).
+shorts rendering trigger/detail; Shorts page shows Captions and Thumbnail
+columns; other routes placeholder) + `backend` (Python). Entry points:
+`ssf-api` (FastAPI :8750), `ssf-worker` (CompositeRunner: test handlers +
+five analysis stages + five candidate stages + six short stages + two
+Phase 6 sidecar jobs).
 State: SQLite (WAL, schema v4: `shorts` table, ADR-016) with migrations;
 persistent job queue with 6-state machine, retries, cancellation,
-idempotency, stale-recovery (ADR-012).
+idempotency, stale-recovery (ADR-012). No Phase 6 migration required.
 Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
 with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
 16 kHz mono WAV extraction → faster-whisper CPU int8 transcription →
@@ -89,10 +90,11 @@ idempotent stages, crash resume, cross-short TTS WAV sharing.
 Config: `SSF_`-prefixed env vars (incl. `SSF_WHISPER_*`, ffmpeg paths,
 scene threshold, `SSF_AI_*`, candidate duration/IoU, `SSF_NARRATION_*`,
 `SSF_TTS_*`/`SSF_PIPER_*`, `SSF_SOURCE_AUDIO_VOLUME`/
-`SSF_NARRATION_AUDIO_VOLUME`, `SSF_RENDER_*`), `.env.example` documents
-all.
-Tests: 321 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
-(62 files) + tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
+`SSF_NARRATION_AUDIO_VOLUME`, `SSF_RENDER_*`, `SSF_VISION_*`,
+`SSF_REFRAMING_*`, `SSF_RENDER_FRAMING`, `SSF_CAPTIONS_*`,
+`SSF_THUMBNAILS_*`), `.env.example` documents all.
+Tests: 402 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
+(74 files) + tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
 kill recovered. Phase 4 real e2e (2026-10-07): REAL piper
 (en_US-lessac-medium) + MOCK AI provider, 6 s clip through all six short
 stages in 7.36 s wall (tts 1.67 s, render 5.43 s), output ffprobe-verified
@@ -124,6 +126,27 @@ keyed `vision-analysis`/`reframing-plan` artifacts; optional
 evaluate→visualize→score candidate stage. Synthetic 6-scenario REAL e2e:
 5/6 plans, 5/6 smart≠centered (sha), no-subject byte-identical fallback,
 reuse zero-new-files. Suite 321 (1 skipped), mypy strict 62 files.
+Subtitles + thumbnails (Phase 6, see `PHASE_6_REPORT.md`, ADR-018): two
+sidecar job types (`caption`, `thumbnail`) — no new `ShortStatus`, no DB
+migration. `caption` runs between `time` and `tts` (never regenerates TTS);
+`thumbnail` runs after `validate` (never regenerates video). A thumbnail
+failure fails the job, never the short. Caption sources: `narration` (Phase 4
+deterministic WPM word timings), `source` (word-level `words[]` preferred;
+proportional segment fallback), `none` — never LLM-invented timestamps.
+`CaptionDocument`/`CaptionStyle` are frozen pydantic models; ASS/SRT are
+written from those models only — callers never pass raw format text.
+`validate_caption_document` is defense-in-depth (sorted, no overlap, bounds,
+word timings inside window, safe-area). `SSF_CAPTIONS_ENABLED=false`
+(default): caption job skips+chains, render graph is exact Phase 5, render
+fingerprint excludes caption config → byte-identical (proven by
+`TestCaptionsOffPhase5Compat`). Thumbnails: extracted single-frame JPEG only
+(FFmpeg argv, Python centre crop); evidence-ranked selection visual-peak
+(Phase 5 tracked-subject area) → narration-hook → midpoint; no AI frame
+choice, no AI text/imagery. API: `GET/POST /shorts/{id}/captions`,
+`GET /shorts/{id}/thumbnail`; Shorts page shows Captions + Thumbnail columns.
+Real 10-scenario synthetic E2E (real vision+plan+ffmpeg): 9/10 visual-peak,
+1/10 narration-hook (no-subject); SHA differs for all 10; avg caption render
+overhead ~40 ms. Suite 402 (1 skipped), mypy strict 74 files.
 Test/provider labels always honest (REAL/MOCK/SKIPPED).
 
 ## Critical architecture

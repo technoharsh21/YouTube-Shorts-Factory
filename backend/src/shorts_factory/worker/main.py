@@ -28,7 +28,7 @@ from ..media.ffmpeg import FFmpegService
 from ..models import Job
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,
-    SHORT_STAGE_ORDER,
+    SHORT_JOB_TYPES,
     STAGE_ORDER,
     CandidateDeps,
     CandidateRunner,
@@ -67,7 +67,7 @@ class CompositeRunner(PipelineRunner):
             await self._stages.run(job, queue)
         elif job.type in CANDIDATE_JOB_TYPES and self._candidates is not None:
             await self._candidates.run(job, queue)
-        elif job.type in SHORT_STAGE_ORDER and self._shorts is not None:
+        elif job.type in SHORT_JOB_TYPES and self._shorts is not None:
             await self._shorts.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)

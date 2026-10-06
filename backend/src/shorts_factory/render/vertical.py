@@ -69,10 +69,37 @@ class RenderConfig:
         raise RenderError(f"unknown render encoder: {self.encoder!r}")
 
 
+def escape_filter_path(path: str) -> str:
+    """Escape a filesystem path for use inside a filtergraph quoted value.
+
+    FFmpeg's filtergraph parser applies two escaping layers; inside single
+    quotes a literal ``'`` must become ``\\'`` and a literal ``\\`` ``\\\\``.
+    Callers pass plain filesystem paths (never AI text, never raw filter
+    strings); this just makes the emitted argument correct for any path.
+    """
+    return path.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def ass_subtitle_filter(ass_path: Path,
+                        font_dir: str | None = None) -> str:
+    """The ``ass`` libass filter argument, built by the renderer.
+
+    Only the validated subtitle path (and an optional font directory) go
+    in; styling lives inside the ASS file, not in the filter string.
+    """
+    arg = f"ass=filename='{escape_filter_path(str(ass_path))}'"
+    if font_dir:
+        arg += f":fontsdir='{escape_filter_path(font_dir)}'"
+    return arg
+
+
 def _filter_graph(
-    cfg: RenderConfig, crop_filters: list[str] | None = None
+    cfg: RenderConfig,
+    crop_filters: list[str] | None = None,
+    subtitle_filter: str | None = None,
 ) -> str:
-    """Filter graph. ``crop_filters=None`` → EXACT Phase 4 centered graph.
+    """Filter graph. ``crop_filters=None`` and ``subtitle_filter=None`` →
+    the EXACT Phase 4/5 centered graph, byte for byte.
 
     ``crop_filters`` (smart framing): ordered list of one-argument-safe
     filter strings applied to the sharp foreground BEFORE scaling —
@@ -81,15 +108,21 @@ def _filter_graph(
     already matches the output aspect exactly, so the following
     ``scale=w:h`` neither stretches nor distorts. The blurred background
     path is unchanged in both modes.
+
+    ``subtitle_filter`` (Phase 6): a renderer-built ``ass=filename=…``
+    argument burned on the COMPOSITED frame (after overlay), so captions
+    sit over the finished 9:16 image at their safe-area margins.
     """
     w, h = cfg.width, cfg.height
+    post = f",{subtitle_filter}" if subtitle_filter else ""
+    tail = f"{post},format=yuv420p[v]"
     if crop_filters is None:
         return (
             f"[0:v]split=2[bg][fg];"
             f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
             f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
             f"[fg]scale={w}:-2[fgs];"
-            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{tail}"
         )
     pre = ",".join(crop_filters)
     return (
@@ -97,7 +130,7 @@ def _filter_graph(
         f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
         f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
         f"[fg]{pre},scale={w}:{h}[fgs];"
-        f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+        f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{tail}"
     )
 
 
@@ -129,6 +162,8 @@ def render_vertical(
     out_path: Path,
     cfg: RenderConfig | None = None,
     plan: ReframingPlan | None = None,
+    subtitle_ass_path: Path | None = None,
+    subtitle_font_dir: str | None = None,
 ) -> Path:
     """Render the selected candidate window as a 9:16 H.264/AAC MP4.
 
@@ -141,6 +176,11 @@ def render_vertical(
     plan is geometry only — this function re-validates it and rejects
     invalid plans or output-size mismatch instead of rendering garbage.
     ``plan=None`` keeps the exact Phase 4 centered layout.
+
+    ``subtitle_ass_path`` (Phase 6): a validated ASS sidecar burned via
+    libass onto the composited frame. The file must exist — captions are
+    never silently dropped. ``None`` leaves the filter graph byte-identical
+    to Phase 5.
     """
     from ..vision.model import ReframingPlanError, validate_plan
 
@@ -163,6 +203,16 @@ def render_vertical(
                 f"!= render {cfg.width}x{cfg.height}")
         crop_filters = _smart_crop_filters(plan, start_s)
 
+    subtitle_filter: str | None = None
+    if subtitle_ass_path is not None:
+        if not Path(subtitle_ass_path).is_file():
+            raise RenderError(
+                f"subtitle file missing: {subtitle_ass_path} — captions "
+                "were requested but never generated (run the caption "
+                "stage); refusing to render an uncaptioned short")
+        subtitle_filter = ass_subtitle_filter(
+            Path(subtitle_ass_path), subtitle_font_dir)
+
     args: list[str] = [
         "-hide_banner", "-loglevel", "error",
         "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
@@ -172,7 +222,7 @@ def render_vertical(
         args += ["-i", str(audio_wav)]
 
     args += [
-        "-filter_complex", _filter_graph(cfg, crop_filters),
+        "-filter_complex", _filter_graph(cfg, crop_filters, subtitle_filter),
         "-map", "[v]",
         "-r", str(cfg.fps),
         *cfg.video_args(),

@@ -14,9 +14,29 @@ type Short = {
   error: string | null;
   output_path: string | null;
   narration: Record<string, unknown> | null;
-  meta: Record<string, unknown> | null;
+  meta: {
+    validation?: Record<string, unknown>;
+    captions?: {
+      enabled?: boolean;
+      source?: string;
+      caption_count?: number;
+      ass_path?: string;
+      srt_path?: string;
+      word_timing_derived?: boolean;
+      resolved_font?: string;
+    };
+    thumbnail?: {
+      generated?: boolean;
+      path?: string;
+      strategy?: string;
+      width?: number;
+      height?: number;
+    };
+  } | null;
   created_at: string;
 };
+
+const baseName = (p?: string) => (p ? p.split("/").pop() ?? p : "—");
 
 const TERMINAL = ["completed", "failed", "cancelled"];
 
@@ -103,6 +123,8 @@ export default function ShortsPage() {
               <th align="left">Status</th>
               <th align="left">Narration</th>
               <th align="left">Output</th>
+              <th align="left">Captions</th>
+              <th align="left">Thumbnail</th>
               <th align="left">Error</th>
             </tr>
           </thead>
@@ -110,9 +132,9 @@ export default function ShortsPage() {
             {shorts.map((s) => {
               const origin = (s.narration as { origin?: string } | null)
                 ?.origin;
-              const validation = (s.meta as {
-                validation?: Record<string, unknown>;
-              } | null)?.validation;
+              const validation = s.meta?.validation;
+              const captions = s.meta?.captions;
+              const thumbnail = s.meta?.thumbnail;
               return (
                 <tr key={s.id}>
                   <td>{s.id.slice(0, 8)}…</td>
@@ -125,6 +147,27 @@ export default function ShortsPage() {
                     {validation
                       ? ` (${JSON.stringify(validation)})`
                       : ""}
+                  </td>
+                  <td>
+                    {captions ? (
+                      <span title={captions.srt_path ?? ""}>
+                        ON · {captions.source ?? "?"} ·{" "}
+                        {captions.caption_count ?? 0} ·{" "}
+                        {baseName(captions.ass_path)}
+                      </span>
+                    ) : (
+                      "OFF"
+                    )}
+                  </td>
+                  <td>
+                    {thumbnail ? (
+                      <span title={thumbnail.path ?? ""}>
+                        {thumbnail.width}×{thumbnail.height} ·{" "}
+                        {thumbnail.strategy} · {baseName(thumbnail.path)}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td style={{ maxWidth: 280, color: "crimson" }}>
                     {s.error ?? ""}
