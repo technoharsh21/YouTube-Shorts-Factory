@@ -23,7 +23,11 @@ from .shorts import (
     SHORT_STAGE_ORDER,
     ShortDeps,
     ShortRunner,
+    build_edited_script,
+    edit_script,
     enqueue_short,
+    enqueue_short_from,
+    regenerate_short,
 )
 from .stages import (
     STAGE_ORDER,
@@ -47,4 +51,8 @@ __all__ = [
     "ShortDeps",
     "ShortRunner",
     "enqueue_short",
+    "enqueue_short_from",
+    "regenerate_short",
+    "edit_script",
+    "build_edited_script",
 ]

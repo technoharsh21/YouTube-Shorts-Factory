@@ -122,3 +122,37 @@ synthetic or AI-generated image. Selection is evidence-ranked:
 After extraction the JPEG is validated: correct dimensions, JPEG SOI magic
 present, size within `thumbnail_max_bytes`. A thumbnail that fails any
 check fails its job, never the short.
+
+## Review quality gate (Phase 7, 2026-10-29)
+
+Machine checks (Phases 2–6) prove the Short is *technically* valid —
+correct dimensions, codecs, durations, no overlap, safe areas. They cannot
+judge whether it is *worth publishing*. Phase 7 puts a human decision in
+between, and makes that decision explicit, typed, and unskippable:
+
+- **The human is authoritative.** A machine check can mark a Short
+  `completed`; only a reviewer can mark it `approved`. `completed` alone
+  never means publishable, and no automated path writes `approved`.
+- **Approval is not a feeling.** `approve` requires every critical
+  checklist item true server-side (narration_clear,
+  narration_matches_moment, hook_strong, framing_ok, audio_balanced,
+  no_render_errors, duration_ok, requirements_met). The other three
+  (captions_readable, captions_safe_area, thumbnail_ok) are recorded but do
+  not gate, since captions/thumbnails are optional features. A client
+  cannot self-declare approval — the transition is validated server-side.
+- **Negative outcomes require evidence.** `reject` requires a reason,
+  `request_changes` requires the specific edits. An empty dismissal is a
+  422, so history always records why a Short was not published.
+- **Illegal transitions raise.** `REVIEW_TRANSITIONS` is an explicit table
+  (`ready_for_review → reviewing → approved | rejected | needs_changes`,
+  `approved`/`rejected` terminal per version); `ReviewError` on anything
+  else. Notes can still be saved in any state.
+- **One computed gate.** `is_publishable(short, versions)` is the only
+  answer to "may this go out": completed AND newest version for its
+  candidate AND approved AND the MP4 exists. It reports *why not* as
+  reasons, so the UI badge and future publishing code cannot drift apart.
+- **Fixing is a new version, not an edit.** Regeneration and script edits
+  create a new row (feedback folded into `requirements.custom_instruction`,
+  or a pre-seeded human script starting at `time`), so an approval always
+  refers to the exact bytes the reviewer watched — a superseded version
+  stops being publishable the moment a newer one exists.

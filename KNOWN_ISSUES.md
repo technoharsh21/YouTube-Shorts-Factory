@@ -39,11 +39,16 @@
   next stage correctly); the run-level status just doesn't reflect the
   intermediate `visualizing` phase. The phase-6 E2E script discovered this
   by hitting the same constraint when inserting a candidate row directly.
-- workaround: none applied; the correct fix is to widen the CHECK in
-  migration v5 (or accept `visualizing` as a valid intermediate), which
-  requires a schema change and is deferred to the next migration window.
+- workaround (Phase 6): none applied — deferred to the next migration window.
+- **resolved (Phase 7, 2026-10-29): migration v5** rebuilds `candidate_runs`
+  with the widened status CHECK (`visualizing` added between `evaluating` and
+  `scoring`), so `CandidateRunRepository.set_status(run_id, "visualizing")` now
+  persists. Fresh DBs land on v5; existing v4 DBs migrate with their
+  `candidate_runs` rows and child `candidates` preserved (verified —
+  `tests/test_phase5_db_v5.py`: fresh→v5 accepts `visualizing`, a bogus status
+  still raises `IntegrityError`, v4→v5 preserves rows + indexes).
 - discovered date: 2026-10-09 (Phase 6 E2E authoring).
-- status: open, latent, non-blocking.
+- status: RESOLVED in schema v5 (Phase 7).
 
 ## E2E scenario harness: OFF/ON DB split means visual-peak requires a mirrored artifact
 

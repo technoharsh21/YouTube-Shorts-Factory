@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
+from .. import review as review_svc
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..config import Settings
@@ -37,10 +39,14 @@ from ..pipeline import (
     CANDIDATE_STAGE_ORDER,
     SHORT_STAGE_ORDER,
     STAGE_ORDER,
+    build_edited_script,
+    edit_script,
     enqueue_analysis,
     enqueue_candidate_run,
     enqueue_short,
+    regenerate_short,
 )
+from ..review.model import ReviewError, ShortReview, initial_review
 from ..storage.layout import StorageLayout
 from .schemas import (
     AnalysisStatusResponse,
@@ -49,12 +55,21 @@ from .schemas import (
     CandidateRunCreate,
     CandidateRunResponse,
     CandidateRunStartResponse,
+    EditScriptRequest,
     HealthResponse,
     JobCreate,
     JobResponse,
     ProjectCreate,
     ProjectResponse,
+    PublishableResponse,
     QueueStatusResponse,
+    RegenerateRequest,
+    ReviewApproveRequest,
+    ReviewNotesRequest,
+    ReviewRejectRequest,
+    ReviewRequestChangesRequest,
+    ReviewResponse,
+    ReviewStartRequest,
     ShortCreate,
     ShortResponse,
     ShortStartResponse,
@@ -62,6 +77,7 @@ from .schemas import (
     SourceVideoRegister,
     SourceVideoResponse,
     StageStatusResponse,
+    VersionInfo,
 )
 
 log = get_logger("api")
@@ -564,7 +580,21 @@ _SIDECAR_ARTIFACT_KINDS = {
 }
 
 
+def _review_response(review: ShortReview) -> ReviewResponse:
+    return ReviewResponse(
+        status=review.status, reviewer=review.reviewer,
+        created_at=review.created_at, updated_at=review.updated_at,
+        reviewed_at=review.reviewed_at, reason=review.reason,
+        requested_changes=review.requested_changes, notes=review.notes,
+        note_items=review.note_items, checklist=review.checklist,
+        approved_at=review.approved_at, rating=review.rating,
+    )
+
+
 def _short_response(short: dict[str, Any]) -> ShortResponse:
+    meta = short.get("meta") or {}
+    ver = meta.get("version")
+    review = review_svc.get_review(short)
     return ShortResponse(
         id=short["id"], project_id=short["project_id"],
         source_id=short["source_id"], candidate_id=short["candidate_id"],
@@ -576,7 +606,63 @@ def _short_response(short: dict[str, Any]) -> ShortResponse:
         render_fingerprint=short["render_fingerprint"],
         output_path=short["output_path"], meta=short.get("meta"),
         created_at=short["created_at"], updated_at=short["updated_at"],
+        version=(VersionInfo(
+            version_number=ver["version_number"],
+            parent_short_id=ver.get("parent_short_id"),
+            lineage=list(ver.get("lineage", []))) if ver else None),
+        review=_review_response(review) if review else None,
     )
+
+
+def _load_short(short_id: str) -> dict[str, Any]:
+    assert _db is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    return short
+
+
+def _prepare_for_action(short: dict[str, Any]) -> dict[str, Any]:
+    """Validate + normalize a short for a review action.
+
+    Review actions require a completed short (an in-flight pipeline has no
+    finished video to approve). A completed short that predates Phase 7 has no
+    ``meta.review`` stamp — stamp ``ready_for_review`` on demand so the service
+    sees a consistent starting state (idempotent; new rows are stamped by the
+    pipeline itself).
+    """
+    if short["status"] != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"short status is {short['status']!r}; review begins only "
+                   "once the pipeline has completed")
+    if review_svc.get_review(short) is None:
+        rec = initial_review(short["updated_at"])
+        _set_meta(short["id"], meta={"review": rec.to_mapping()})
+        short = {**short, "meta": {
+            **(short.get("meta") or {}), "review": rec.to_mapping()}}
+    return short
+
+
+def _set_meta(short_id: str, *, meta: dict[str, Any]) -> None:
+    """MetaWriter adapter the review service persists through."""
+    assert _db is not None
+    ShortRepository(_db).set_stage_output(short_id, meta=meta)
+
+
+def _run_review(
+    short: dict[str, Any],
+    mutate: Callable[[dict[str, Any]], ShortReview],
+) -> ReviewResponse:
+    """Apply a review mutation and return the updated record."""
+    short = {**short, "meta": short.get("meta") or {}}
+    try:
+        review = mutate(short)
+    except ReviewError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
+    return _review_response(review)
 
 
 @_shorts.post("/", response_model=ShortStartResponse,
@@ -787,6 +873,43 @@ def short_thumbnail(short_id: str) -> dict[str, Any]:
     }
 
 
+@_shorts.post("/{short_id}/thumbnail", response_model=JobResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def enqueue_short_thumbnail(short_id: str) -> JobResponse:
+    """Enqueue the thumbnail sidecar job (retry after a thumbnail failure, or
+    to pick up a thumbnail config change). Requires the finished MP4, so the
+    short must already have rendered; the pipeline runs this automatically
+    after ``validate`` when thumbnails are enabled."""
+    assert _db is not None and _queue is not None and _settings is not None
+    short = ShortRepository(_db).get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    if not _settings.thumbnails_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="thumbnails are disabled (SSF_THUMBNAILS_ENABLED=false)")
+    if not short["output_path"]:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="short has no rendered video yet; the pipeline runs "
+                   "thumbnails automatically after rendering")
+    try:
+        job = _queue.enqueue(
+            job_type="thumbnail",
+            input_data={"short_id": short_id},
+            project_id=short["project_id"],
+            # Same key the pipeline uses, so this can never double-queue a
+            # thumbnail job for a short that already has one pending.
+            idempotency_key=f"short:{short_id}:thumbnail",
+            source_id=short["source_id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"thumbnail job already exists: {exc}") from exc
+    return _job_response(job)
+
+
 @_shorts.get("/{short_id}/provenance")
 def short_provenance(short_id: str) -> dict[str, Any]:
     """Full provenance chain: source sha -> candidate (immutable window)
@@ -842,6 +965,173 @@ def short_provenance(short_id: str) -> dict[str, Any]:
         "thumbnail": meta.get("thumbnail"),
         "framing": meta.get("framing"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: review, approval, versioning, publishability, media preview
+# ---------------------------------------------------------------------------
+
+
+@_shorts.get("/{short_id}/review", response_model=ReviewResponse)
+def get_short_review(short_id: str) -> ReviewResponse:
+    """Current review record for a short. 404 if it has not reached review."""
+    short = _load_short(short_id)
+    review = review_svc.get_review(short)
+    if review is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="short has no review record yet (pipeline not completed?)")
+    return _review_response(review)
+
+
+@_shorts.post("/{short_id}/review/start", response_model=ReviewResponse)
+def start_short_review(short_id: str, body: ReviewStartRequest) -> ReviewResponse:
+    """ready_for_review → reviewing (opens the review session)."""
+    short = _prepare_for_action(_load_short(short_id))
+    return _run_review(short, lambda s: review_svc.start_review(
+        s, reviewer=body.reviewer, set_meta=_set_meta))
+
+
+@_shorts.post("/{short_id}/review/approve", response_model=ReviewResponse)
+def approve_short(short_id: str, body: ReviewApproveRequest) -> ReviewResponse:
+    """reviewing → approved. All critical checks enforced server-side; the
+    approval is persisted here, never trusted from a client. After a
+    request-changes the reviewer re-opens with ``start`` first."""
+    short = _prepare_for_action(_load_short(short_id))
+    return _run_review(short, lambda s: review_svc.approve(
+        s, checklist=body.checklist, reviewer=body.reviewer, notes=body.notes,
+        note_items=body.note_items, rating=body.rating, set_meta=_set_meta))
+
+
+@_shorts.post("/{short_id}/review/reject", response_model=ReviewResponse)
+def reject_short(short_id: str, body: ReviewRejectRequest) -> ReviewResponse:
+    """reviewing → rejected. A reason is required (schema 422, transition 409)."""
+    short = _prepare_for_action(_load_short(short_id))
+    return _run_review(short, lambda s: review_svc.reject(
+        s, reason=body.reason, reviewer=body.reviewer, notes=body.notes,
+        note_items=body.note_items, rating=body.rating, set_meta=_set_meta))
+
+
+@_shorts.post("/{short_id}/review/request-changes",
+              response_model=ReviewResponse)
+def request_changes_short(
+    short_id: str, body: ReviewRequestChangesRequest
+) -> ReviewResponse:
+    """reviewing → needs_changes. requested_changes is required."""
+    short = _prepare_for_action(_load_short(short_id))
+    return _run_review(short, lambda s: review_svc.request_changes(
+        s, requested_changes=body.requested_changes, reviewer=body.reviewer,
+        notes=body.notes, note_items=body.note_items, set_meta=_set_meta))
+
+
+@_shorts.post("/{short_id}/review/notes", response_model=ReviewResponse)
+def update_short_notes(
+    short_id: str, body: ReviewNotesRequest
+) -> ReviewResponse:
+    """Update free-form + structured notes without changing status."""
+    short = _prepare_for_action(_load_short(short_id))
+    return _run_review(short, lambda s: review_svc.update_notes(
+        s, notes=body.notes, note_items=body.note_items, set_meta=_set_meta))
+
+
+@_shorts.get("/{short_id}/versions", response_model=list[ShortResponse])
+def list_short_versions(short_id: str) -> list[ShortResponse]:
+    """Every version built from this short's candidate, oldest→newest."""
+    short = _load_short(short_id)
+    assert _db is not None
+    versions = ShortRepository(_db).list_for_candidate(short["candidate_id"])
+    return [_short_response(v) for v in versions]
+
+
+@_shorts.post("/{short_id}/regenerate", response_model=ShortStartResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def regenerate_short_endpoint(
+    short_id: str, body: RegenerateRequest
+) -> ShortStartResponse:
+    """Create a new version and re-run narration with reviewer feedback."""
+    assert _db is not None and _queue is not None
+    short = _load_short(short_id)
+    new_row, job = regenerate_short(
+        _queue, ShortRepository(_db), short,
+        requested_changes=body.requested_changes)
+    log.info("short regenerate requested", extra={"context": {
+        "parent": short_id, "new_short": new_row["id"]}})
+    return ShortStartResponse(short=_short_response(new_row),
+                              job=_job_response(job))
+
+
+@_shorts.post("/{short_id}/edit-script", response_model=ShortStartResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def edit_script_endpoint(
+    short_id: str, body: EditScriptRequest
+) -> ShortStartResponse:
+    """Create a new version with an edited script (downstream-only recompute)."""
+    assert _db is not None and _queue is not None
+    short = _load_short(short_id)
+    if short.get("narration") is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="short has no narration to edit")
+    try:
+        edited = build_edited_script(short, body.segments)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=str(exc)) from exc
+    new_row, job = edit_script(_queue, ShortRepository(_db), short,
+                               narration=edited)
+    log.info("short script edited", extra={"context": {
+        "parent": short_id, "new_short": new_row["id"]}})
+    return ShortStartResponse(short=_short_response(new_row),
+                              job=_job_response(job))
+
+
+@_shorts.get("/{short_id}/publishable", response_model=PublishableResponse)
+def short_publishable(short_id: str) -> PublishableResponse:
+    """The single authoritative publishability gate (reasons included)."""
+    assert _db is not None
+    short = _load_short(short_id)
+    versions = ShortRepository(_db).list_for_candidate(short["candidate_id"])
+    ok, reasons = review_svc.is_publishable(short, versions)
+    return PublishableResponse(short_id=short_id, publishable=ok,
+                               reasons=reasons)
+
+
+def _media_file(short: dict[str, Any], raw_path: str | None,
+                media_type: str) -> FileResponse:
+    """Serve a media file ONLY if it is a real file under the media root.
+
+    ``raw_path`` comes from our own DB, but is still confined to the media
+    root (defense-in-depth against a tampered row / traversal) — a path that
+    escapes the root or is missing is an honest 404, never served.
+    """
+    assert _storage is not None
+    if not raw_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="no media file recorded")
+    media_root = _storage.media_root.resolve()
+    resolved = Path(raw_path).resolve()
+    if not resolved.is_relative_to(media_root):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="media path outside storage root")
+    if not resolved.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="media file not found")
+    return FileResponse(resolved, media_type=media_type)
+
+
+@_shorts.get("/{short_id}/media/video")
+def short_media_video(short_id: str) -> FileResponse:
+    """The rendered MP4 for the <video> preview."""
+    short = _load_short(short_id)
+    return _media_file(short, short["output_path"], "video/mp4")
+
+
+@_shorts.get("/{short_id}/media/thumbnail")
+def short_media_thumbnail(short_id: str) -> FileResponse:
+    """The thumbnail JPEG for the review UI."""
+    short = _load_short(short_id)
+    thumb = (short.get("meta") or {}).get("thumbnail") or {}
+    return _media_file(short, thumb.get("path"), "image/jpeg")
 
 
 # Wire sub-routers into main

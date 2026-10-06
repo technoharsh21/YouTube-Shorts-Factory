@@ -154,13 +154,20 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (through Phase 6, 2026-10-09)
+## Implementation status (through Phase 7, 2026-10-29)
 
-Implemented per ADR-010/011/012/013/014/015/016/017/018:
+Implemented per ADR-010/011/012/013/014/015/016/017/018/019:
 
 - `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
   and `/projects/[id]` (source import, media info, Start Analysis, live
-  stage-status table) are wired to the API; Dashboard/Jobs/Shorts/Settings
+  stage-status table, candidate table + Render short) are wired to the API, as
+  are `/shorts` (status polling, Captions + Thumbnail + Review + Version
+  columns) and `/shorts/[id]` — the Phase 7 review dashboard: native
+  `<video controls>` preview served from `/shorts/{id}/media/video`,
+  APPROVED / READY FOR PUBLISH / NOT APPROVED badge from `/publishable`,
+  script/captions/thumbnail/provenance view, 11-item checklist (8 critical
+  gate approval), structured notes + rating, reviewer and pipeline actions,
+  version history with per-version publishability. Dashboard/Jobs/Settings
   remain placeholders.
 - `backend/` — Python 3.12 package `shorts_factory` with two processes:
   - `ssf-api`: FastAPI on 127.0.0.1:8750 — health (incl. `ffmpeg_available`),
@@ -168,17 +175,26 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018:
     `/sources/{id}/analyze`, `/sources/{id}/analysis`,
     `/sources/{id}/candidate-runs`), candidate runs
     (`POST /candidate-runs/` with idempotent join + completed-analysis gate,
-    `GET /candidate-runs/{id}`, `/{id}/candidates`, `/{id}/provenance`), job
-    enqueue/list/get/cancel, queue status. The API process never executes jobs.
+    `GET /candidate-runs/{id}`, `/{id}/candidates`, `/{id}/provenance`), shorts
+    (`POST /shorts/`, list/detail/artifacts/provenance, `/{id}/captions`
+    GET+POST, `/{id}/thumbnail` GET+POST), review + versioning
+    (`/{id}/review` GET, `/review/start|approve|reject|request-changes|notes`,
+    `/versions`, `/regenerate`, `/edit-script`, `/publishable`,
+    `/media/video|thumbnail` — root-confined `FileResponse`, 404 on traversal),
+    job enqueue/list/get/cancel, queue status. The API process never executes
+    jobs; approval state is persisted server-side (client never self-declares
+    approval).
   - `ssf-worker`: persistent-queue executor running a `CompositeRunner`:
     `test.*` handlers (Phase 1 semantics proofs), the five real analysis
     stages via `StageRunner`, and the five candidate stages via
     `CandidateRunner` (blocking work in `asyncio.to_thread` for both).
     Startup recovery requeues jobs left RUNNING by a crash.
 - `backend/src/shorts_factory/` modules: `config`, `logging_setup`,
-  `storage/layout`, `db/database` (migrations to schema v3: source size,
-  sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json`;
-  v3 adds `candidate_runs`, `candidates`, `ai_jobs`),
+  `storage/layout`, `db/database` (migrations to schema **v5**: v3 source size,
+  sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json` and the
+  `candidate_runs`/`candidates`/`ai_jobs` tables; v4 the `shorts` table; v5
+  rebuilds `candidate_runs` to widen its status CHECK with `visualizing` —
+  review and versioning need no table, they live in `shorts.meta_json`),
   `db/repos`, `models`, `jobs/queue`, `jobs/runner`, `api/`, `worker/`,
   plus Phase 2's `media/` and `pipeline/`, and Phase 3's
   `candidates/` and `ai/`:
@@ -271,6 +287,17 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018:
     `thumbnail` runs after `validate` (never regenerates the video). A
     thumbnail failure fails the job, never the short. `SHORT_JOB_TYPES`
     extended; no `ShortStatus` change, no DB migration.
+    Phase 7 (ADR-019): `_h_validate` stamps `initial_review()` on reaching
+    `completed` (only when no record exists yet → retry-safe);
+    `enqueue_short_from(queue, short, stage)` starts a chain at a given stage;
+    `regenerate_short(...)` creates a new version row and folds reviewer
+    feedback into `requirements.custom_instruction` (existing AI path — no new
+    provider, prompt, or stage); `build_edited_script` + `edit_script`
+    pre-seed the edited narration and start at `time`, so invalidation is
+    downstream-only. Versioning = one new `shorts` row per version
+    (`ShortRepository.create_version`, `meta.version` lineage) — required
+    because the stage idempotency key `short:{short_id}:{stage}` is already
+    COMPLETED for a finished short.
   - `subtitles/` (Phase 6, ADR-018) — `model` (frozen `CaptionWord`,
     `Caption`, `CaptionDocument`, `CaptionStyle`, `CaptionGroupingConfig`;
     typed timing-origin `Literal["narration","source-word","source-segment"]`),
@@ -283,6 +310,18 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018:
     no overlap, start≥0, end≤duration, end>start, non-empty, safe-area,
     word timings inside window), `service` (`ensure_caption_document` —
     fingerprint-keyed, idempotent, never overwrites previous versions).
+  - `review/` (Phase 7, ADR-019) — `model` (frozen `ShortReview` /
+    `ReviewChecklist` / `ReviewNote`, `ReviewStatus`
+    `ready_for_review | reviewing | needs_changes | approved | rejected`,
+    explicit `REVIEW_TRANSITIONS` table + `apply_transition` raising
+    `ReviewError` on illegal moves, `is_terminal`) and `service`
+    (stateless `start_review` / `approve` (all critical checks required) /
+    `reject` (reason required) / `request_changes` / `update_notes`, plus
+    `is_publishable(short, all_candidate_shorts)` — the single authoritative
+    gate: pipeline `completed` AND newest version for its `candidate_id` AND
+    review `approved` AND output MP4 exists). Review lives in
+    `shorts.meta_json.review` — no new `ShortStatus`, `completed` stays
+    terminal; `ready_for_publish` is computed, never stored.
   - `thumbnails/` (Phase 6, ADR-018) — `selection` (evidence-ranked:
     `visual-peak` largest tracked-subject area from Phase 5 analysis →
     `narration-hook` midpoint of first segment → `midpoint`; never
@@ -297,11 +336,14 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018:
   thumbnail JPEG are written to `renders/` alongside the MP4. SQLite stores
   only metadata + artifact references.
 
-Not yet built (Phase 7+): YouTube OAuth, YouTube upload, scheduling,
-OpenShorts integration, analytics, final Short approval workflow. (Built
-in Phase 4: narration, TTS, audio mix, 9:16 renderer, post-render
-validation. Built in Phase 5: optional visual intelligence and subject-aware
-smart reframing. Built in Phase 6: typed caption pipeline (ASS+SRT,
-deterministic grouping, never-LLM timestamps, byte-identical when disabled),
-professional ASS style, evidence-ranked thumbnail selection, caption-aware
-renderer, two sidecar job types, API endpoints + UI columns.)
+Not yet built (Phase 8+): YouTube OAuth, YouTube upload, scheduling,
+OpenShorts integration, analytics. (Built in Phase 4: narration, TTS, audio
+mix, 9:16 renderer, post-render validation. Built in Phase 5: optional visual
+intelligence and subject-aware smart reframing. Built in Phase 6: typed caption
+pipeline (ASS+SRT, deterministic grouping, never-LLM timestamps, byte-identical
+when disabled), professional ASS style, evidence-ranked thumbnail selection,
+caption-aware renderer, two sidecar job types, API endpoints + UI columns.
+Built in Phase 7: server-authoritative review state machine + typed checklist,
+single computed `is_publishable()` gate, row-per-version lineage,
+regenerate/edit-script editing loops, review dashboard with native `<video>`
+preview, schema v5.)

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8750";
@@ -33,7 +34,33 @@ type Short = {
       height?: number;
     };
   } | null;
+  review?: {
+    status: string;
+    reviewer: string;
+    approved_at?: string | null;
+  } | null;
+  version?: {
+    version_number: number;
+    parent_short_id: string | null;
+    lineage: string[];
+  } | null;
   created_at: string;
+};
+
+const REVIEW_LABEL: Record<string, string> = {
+  ready_for_review: "Ready",
+  reviewing: "In Review",
+  needs_changes: "Needs Changes",
+  approved: "Approved",
+  rejected: "Rejected",
+};
+
+const REVIEW_COLOR: Record<string, string> = {
+  ready_for_review: "#888",
+  reviewing: "#f90",
+  needs_changes: "#c60",
+  approved: "green",
+  rejected: "crimson",
 };
 
 const baseName = (p?: string) => (p ? p.split("/").pop() ?? p : "—");
@@ -121,6 +148,8 @@ export default function ShortsPage() {
             <tr>
               <th align="left">Short</th>
               <th align="left">Status</th>
+              <th align="left">Review</th>
+              <th align="left">Version</th>
               <th align="left">Narration</th>
               <th align="left">Output</th>
               <th align="left">Captions</th>
@@ -137,10 +166,27 @@ export default function ShortsPage() {
               const thumbnail = s.meta?.thumbnail;
               return (
                 <tr key={s.id}>
-                  <td>{s.id.slice(0, 8)}…</td>
+                  <td>
+                    <Link href={`/shorts/${s.id}`}>{s.id.slice(0, 8)}…</Link>
+                  </td>
                   <td>
                     <b>{s.status}</b>
                   </td>
+                  <td>
+                    {s.review ? (
+                      <span
+                        style={{
+                          color: REVIEW_COLOR[s.review.status] ?? "#888",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        {REVIEW_LABEL[s.review.status] ?? s.review.status}
+                      </span>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>{s.version ? `v${s.version.version_number}` : "v1"}</td>
                   <td>{origin ?? "—"}</td>
                   <td style={{ maxWidth: 360 }}>
                     {s.output_path ?? ""}

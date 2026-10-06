@@ -187,7 +187,40 @@ shorts.meta_json.thumbnail: {generated, path, strategy, width, height,
 - No AI picks caption timestamps or thumbnail frames. No AI-generated text
   or imagery is ever composited into a thumbnail.
 
-Review Decision and YouTube Publication arrive with the publishing phase.
+## Implemented chain (Phase 7, 2026-10-29) — review decision + versions
+
+```text
+short reaches `completed` (_h_validate)
+  ↓ meta_json.review = {status: ready_for_review, reviewer, created_at,
+    updated_at, checklist, notes, reason, requested_changes,
+    approved_at, rating}
+  ↓ start_review → approve | reject | request_changes  (server-side gates:
+    approve requires every critical checklist item, reject requires a
+    reason, request-changes requires the requested edits)
+  ↓ meta_json.version = {version_number, parent_short_id, lineage: [...]}
+    (one `shorts` row per version, same candidate_id, never mutated history)
+  ↓ is_publishable(short, versions)  ← computed, never stored:
+    completed AND newest version for candidate_id AND approved AND MP4 exists
+
+YouTube Publication arrives with Phase 8 (records video id, published url,
+channel, published_at — and must call is_publishable(), never re-derive it).
+```
+
+- Every review state change stamps `updated_at` and keeps the previous
+  record's history through the version rows: an approved v1 that v2
+  supersedes is still readable, and v2's `lineage` lists every ancestor
+  short id, so "what did the reviewer see" is answerable per version.
+- `reviewer` is an optional free-text label (default `local-reviewer`) —
+  no auth, no user table, and no claim of identity. Rating is optional.
+- Regenerated versions record the reviewer's `requested_changes` in the new
+  row's `requirements.custom_instruction`, so the narration provenance
+  (provider/model/prompt version) shows exactly which feedback produced it.
+- Edited-script versions pre-seed `meta.narration` with the human's text:
+  `origin` stays from the original generation and `meta.version` records the
+  parent, so a human-edited script is distinguishable from an AI one and is
+  never attributed to the provider as if unmodified.
+- No secret values in review metadata or logs; reasons/notes/checklist are
+  the only new fields and they are reviewer-authored text.
 
 Notes:
 - `ai_jobs` rows are written for failures too — a failed evaluation is

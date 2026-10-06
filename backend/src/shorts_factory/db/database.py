@@ -232,6 +232,53 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_shorts_source  ON shorts(source_id);
     CREATE INDEX ix_shorts_candidate ON shorts(candidate_id);
     """,
+    5: """
+    -- Phase 7: the optional ``visualize`` candidate stage (Phase 5) calls
+    -- ``CandidateRunRepository.set_status(run_id, "visualizing")``, but the
+    -- v3 CHECK never allowed that value, so the write silently failed (latent
+    -- bug; see KNOWN_ISSUES). SQLite cannot ALTER a CHECK, so rebuild the
+    -- table with the widened status set. Foreign keys are switched off for the
+    -- rebuild so dropping the old parent table does NOT cascade-delete the
+    -- ``candidates`` rows that reference it; the new table keeps the same name
+    -- and ids, so every existing FK still resolves after the swap.
+    PRAGMA foreign_keys=OFF;
+
+    CREATE TABLE candidate_runs_v5 (
+        id                     TEXT PRIMARY KEY,
+        project_id             TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id              TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        source_sha256          TEXT NOT NULL,
+        requirements_json      TEXT NOT NULL,
+        requirements_fingerprint TEXT NOT NULL,
+        status                 TEXT NOT NULL DEFAULT 'pending'
+                               CHECK (status IN ('pending','generating',
+                                                 'deduplicating','evaluating',
+                                                 'visualizing','scoring','ranking',
+                                                 'completed','failed','cancelled')),
+        counts_json            TEXT NOT NULL DEFAULT '{}',
+        error                  TEXT,
+        created_at             TEXT NOT NULL,
+        updated_at             TEXT NOT NULL
+    );
+
+    INSERT INTO candidate_runs_v5 (
+        id, project_id, source_id, source_sha256, requirements_json,
+        requirements_fingerprint, status, counts_json, error,
+        created_at, updated_at)
+    SELECT
+        id, project_id, source_id, source_sha256, requirements_json,
+        requirements_fingerprint, status, counts_json, error,
+        created_at, updated_at
+    FROM candidate_runs;
+
+    DROP TABLE candidate_runs;
+    ALTER TABLE candidate_runs_v5 RENAME TO candidate_runs;
+
+    CREATE INDEX ix_candidate_runs_source ON candidate_runs(source_id);
+    CREATE INDEX ix_candidate_runs_project ON candidate_runs(project_id);
+
+    PRAGMA foreign_keys=ON;
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

@@ -1,11 +1,33 @@
 # Project Status
 
 ## Current Phase
-Phase 6 — Subtitles, Thumbnails & Captioned Rendering (COMPLETE)
+Phase 7 — Review, Approval & Short Editing Workflow (COMPLETE)
 
 ## Current Task
-None. Phase 6 finished and verified; Phase 7 NOT started — awaiting
-explicit instruction (per Phase 6 boundary: STOP before Phase 7).
+None. Phase 7 finished and verified; Phase 8 NOT started — awaiting
+explicit instruction (per Phase 7 boundary: STOP before Phase 8).
+
+## Phase 7 Summary (review, approval, versioning)
+
+Server-authoritative review state machine in `shorts.meta_json.review`
+(`ready_for_review → reviewing → approved | rejected | needs_changes`;
+illegal moves raise `ReviewError`; **no new `ShortStatus`**, `completed` stays
+terminal). One `is_publishable(short, versions)` gate (completed AND newest
+version AND approved AND MP4 exists) — `ready_for_publish` is computed, never
+stored. Versioning = **one new `shorts` row per version** (`meta.version`
+lineage, grouped by `candidate_id`); history is never mutated. Regeneration
+folds reviewer feedback into `requirements.custom_instruction` (existing AI
+path, no new provider/prompt); script edits pre-seed narration and start at
+`time` (narrate skipped, downstream-only recompute). 11-item checklist
+(8 critical gate approval), typed notes, rating. Review dashboard
+`/shorts/[id]`: native `<video>` preview, APPROVED / READY FOR PUBLISH /
+NOT APPROVED badge, all reviewer + pipeline actions, version history. 13
+endpoints + typed schemas; media routes root-confined (404 on traversal).
+Schema **v5** fixes the Phase 5 `visualizing` CHECK bug (KNOWN_ISSUES
+RESOLVED). 115 new tests → **517 passed, 1 skipped**; ruff + mypy strict
+(77 files) + tsc clean. Real E2E (`phase7_scenarios.py`, real FFmpeg +
+migrations, MOCK AI/TTS labelled): approve 18/18, reject 7/7, edit-script
+9/9 steps. Details: `PHASE_7_REPORT.md`, ADR-019.
 
 ## Phase 6 Summary (subtitles, thumbnails, captioned rendering)
 
@@ -70,6 +92,15 @@ unit tests; suite now 260 passed (1 skipped). Details:
 `PHASE_4A_REAL_LLM_REPORT.md`.
 
 ## Status
+PHASE 7 COMPLETE. A human review/approval gate sits between a rendered Short
+and any future publishing: typed server-side state machine in
+`short.meta_json.review`, one authoritative `is_publishable()` function,
+row-per-version lineage (nothing approved is ever mutated), regenerate /
+edit-script editing loops that reuse the existing AI path and recompute only
+downstream stages, and a review dashboard with real video preview. Schema v5
+closes the Phase 5 `visualizing` CHECK bug. Details: `PHASE_7_REPORT.md`,
+ADR-019.
+
 PHASE 6 COMPLETE. Typed caption pipeline (source/narration/none, never
 LLM-invented timestamps, deterministic grouping, professional ASS+SRT from
 validated models), evidence-ranked thumbnails (visual-peak/narration-hook/
@@ -103,6 +134,7 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 4A — Real LLM Narration Validation
 - Phase 5 — Visual Intelligence + Smart Reframing
 - Phase 6 — Subtitles, Thumbnails & Captioned Rendering
+- Phase 7 — Review, Approval & Short Editing Workflow
 
 ## Phase 4 Summary
 
@@ -175,6 +207,7 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 6 (subtitles/captions, thumbnails, review approval gate, YouTube
-OAuth + upload per DEVELOPMENT_PLAN).
+Phase 8 (YouTube OAuth + upload, publishing gated by
+`review.service.is_publishable()`; then scheduling/analytics per
+DEVELOPMENT_PLAN).
 Do not start without explicit instruction.

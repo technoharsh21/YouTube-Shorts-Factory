@@ -48,7 +48,7 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 6, 2026-10-09)
+## Current implementation (Phase 7, 2026-10-29)
 
 Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
 shorts rendering trigger/detail; Shorts page shows Captions and Thumbnail
@@ -56,9 +56,11 @@ columns; other routes placeholder) + `backend` (Python). Entry points:
 `ssf-api` (FastAPI :8750), `ssf-worker` (CompositeRunner: test handlers +
 five analysis stages + five candidate stages + six short stages + two
 Phase 6 sidecar jobs).
-State: SQLite (WAL, schema v4: `shorts` table, ADR-016) with migrations;
-persistent job queue with 6-state machine, retries, cancellation,
-idempotency, stale-recovery (ADR-012). No Phase 6 migration required.
+State: SQLite (WAL, schema v5: `shorts` table ADR-016 + `candidate_runs`
+status CHECK widened in v5) with migrations; persistent job queue with 6-state
+machine, retries, cancellation, idempotency, stale-recovery (ADR-012). No
+Phase 6 migration required; Phase 7's only schema change is v5 (the Phase 5
+`visualizing` CHECK fix) — review + versioning live in `shorts.meta_json`.
 Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
 with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
 16 kHz mono WAV extraction → faster-whisper CPU int8 transcription →
@@ -93,8 +95,8 @@ scene threshold, `SSF_AI_*`, candidate duration/IoU, `SSF_NARRATION_*`,
 `SSF_NARRATION_AUDIO_VOLUME`, `SSF_RENDER_*`, `SSF_VISION_*`,
 `SSF_REFRAMING_*`, `SSF_RENDER_FRAMING`, `SSF_CAPTIONS_*`,
 `SSF_THUMBNAILS_*`), `.env.example` documents all.
-Tests: 402 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
-(74 files) + tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
+Tests: 517 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
+(77 files) + tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
 kill recovered. Phase 4 real e2e (2026-10-07): REAL piper
 (en_US-lessac-medium) + MOCK AI provider, 6 s clip through all six short
 stages in 7.36 s wall (tts 1.67 s, render 5.43 s), output ffprobe-verified
@@ -147,6 +149,37 @@ choice, no AI text/imagery. API: `GET/POST /shorts/{id}/captions`,
 Real 10-scenario synthetic E2E (real vision+plan+ffmpeg): 9/10 visual-peak,
 1/10 narration-hook (no-subject); SHA differs for all 10; avg caption render
 overhead ~40 ms. Suite 402 (1 skipped), mypy strict 74 files.
+Review + approval + versioning (Phase 7, see `PHASE_7_REPORT.md`, ADR-019):
+new `review/` module — frozen `ShortReview`/`ReviewChecklist`/`ReviewNote`
+models, explicit `REVIEW_TRANSITIONS` table (`ready_for_review → reviewing →
+approved | rejected | needs_changes`; `approved`/`rejected` terminal per
+version; `ReviewError` on illegal moves), server-side gates (approve needs all
+8 critical checks, reject needs a reason, request-changes needs the requested
+edits). Review lives in `shorts.meta_json.review` — NO new `ShortStatus`,
+`completed` stays terminal; `_h_validate` stamps `ready_for_review` only when no
+record exists yet (retry-safe). `ready_for_publish` is never stored:
+`review.service.is_publishable(short, versions)` (completed AND newest version
+for the `candidate_id` AND approved AND MP4 exists) is the single authoritative
+gate that the API, the UI badge and future YouTube code all read. Versioning =
+one new `shorts` row per version (`ShortRepository.create_version`,
+`meta.version` = version_number/parent_short_id/lineage;
+`list_for_candidate` = history) — history is never mutated, and a new row is
+the only way to re-run because the queue key `short:{id}:{stage}` is already
+completed for a finished short. `regenerate_short` folds reviewer feedback into
+`requirements.custom_instruction` (existing AI path — no new provider/prompt);
+`build_edited_script` + `edit_script` pre-seed the edited narration and enqueue
+at `time`, so narrate is skipped and invalidation is downstream-only
+(`enqueue_short_from`). API: review GET/start/approve/reject/request-changes/
+notes, versions, regenerate, edit-script, publishable, media video+thumbnail
+(root-confined, 404 on traversal), thumbnail re-trigger; `ShortResponse` carries
+typed `review` + `version`. UI `/shorts/[id]`: native `<video>` preview,
+APPROVED / READY FOR PUBLISH / NOT APPROVED badge, checklist + notes + rating,
+Approve/Reject/Request Changes/Edit Script/Regenerate/Re-render/Regenerate
+Captions/Regenerate Thumbnail, version history. Schema v5 widens the
+`candidate_runs` status CHECK (Phase 5 `visualizing` bug → RESOLVED). Suite 517
+(1 skipped), mypy strict 77 files; real E2E `tests/phase7_scenarios.py` (REAL
+ffmpeg + real migrations, MOCK AI/TTS): approve 18/18, reject 7/7, edit-script
+9/9 steps.
 Test/provider labels always honest (REAL/MOCK/SKIPPED).
 
 ## Critical architecture

@@ -2,6 +2,19 @@
 
 Work strictly in phases. Stop after each phase and wait for the next instruction.
 
+> **Executed numbering differs from this original plan.** Work shipped under
+> its own phase numbers (0, 1, 2, 3, 4, 4A, 5, 6, 7) that group several plan
+> phases together. Mapping: plan Phase 2 + 3 (media intelligence) → executed
+> **Phase 2**; plan Phases 4–6 (candidate dashboard, provider layer, AI
+> selection/validation) → executed **Phase 3**; plan Phases 7–9 (narration,
+> Piper, renderer) → executed **Phase 4** (+ **4A** real-LLM validation); plan
+> Phase 10 (smart reframing) → executed **Phase 5**; captions/thumbnails
+> (inserted, no plan phase number) → executed **Phase 6**; plan Phase 11
+> (review + versioning) → executed **Phase 7**. Executed **Phase 8** = plan
+> Phase 14 (YouTube) — the next phase; the numbers between are re-sequenced by
+> the project owner. Details in `CHANGELOG.md` and the `PHASE_*_REPORT.md`
+> files.
+
 ## Phase 0 — Repository Inspection
 Inspect current project/environment and reference repositories.
 Create PROJECT_ASSESSMENT.md.
@@ -36,72 +49,64 @@ Do not rewrite working code.
 - PySceneDetect ✅ (ContentDetector, schema v1)
 - transcript ✅ (normalized TranscriptDocument v1)
 - scenes ✅ (SceneListDocument v1)
-- representative frames ⏳ (next)
-- candidate engine ⏳ (next — NOT started, per STOP-after-Phase-2 boundary)
-- extensible visual/audio intelligence ⏳
+- representative frames ⏳ (frame extraction exists for thumbnails/vision
+  sampling; no general representative-frame browser UI)
+- candidate engine ✅ (executed as Phase 3, see PHASE_3_REPORT.md)
+- extensible visual/audio intelligence ✅ (Phase 5 vision module; audio
+  intelligence beyond transcript/duration not built)
 
-## Phase 4 — Candidate Dashboard
-- candidate list
-- transcript
-- timestamps
-- frames
-- filtering
-- candidate quality signals
+## Phase 4 — Candidate Dashboard ✅ mostly (executed as Phase 3/4 UI)
+- candidate list ✅ (project page table, ranking + reasons)
+- transcript ✅ (shown per candidate window)
+- timestamps ✅
+- frames ⏳ (no per-candidate frame strip; thumbnails are per-Short)
+- filtering ⏳ (top-N from requirements only, no interactive filters)
+- candidate quality signals ✅ (score breakdown, signal evidence,
+  `visual_interest` when vision on)
 
-## Phase 5 — AI Provider Layer
-- provider interface
-- Qwen/Webelight
-- Gemini
-- Ollama
-- OpenAI-compatible
-- provider configuration
+## Phase 5 — AI Provider Layer ✅ DONE (executed as Phase 3)
+- provider interface ✅ (`LLMProvider` protocol + factory)
+- Qwen/Webelight ✅ (openai-compatible)
+- Gemini ✅ · Ollama ✅ · OpenAI-compatible ✅
+- provider configuration ✅ (`SSF_AI_*`, keys `SecretStr`, never logged)
 
-## Phase 6 — AI Selection + Validation
-- user requirements
-- candidate analysis
-- ranking
-- deterministic deduplication
-- schema validation
-- retry/failure handling
-- quality model
+## Phase 6 — AI Selection + Validation ✅ DONE (executed as Phase 3)
+- user requirements ✅ (typed `CandidateRequirements`)
+- candidate analysis ✅ (evaluator-only AI: judges candidate IDs)
+- ranking ✅ · deterministic deduplication ✅ (temporal IoU)
+- schema validation ✅ · retry/failure handling ✅ (bounded, errors carried)
+- quality model ✅ (QUALITY_MODEL.md)
 
-## Phase 7 — Narration
-- hook
-- commentary
-- ending
-- timing
-- script editor
-- prompt versioning
-- provenance
+## Phase 7 — Narration ✅ DONE (executed as Phase 4/4A; script editor in Phase 7)
+- hook / commentary / ending ✅ (roles hook/context/commentary/payoff/ending)
+- timing ✅ (deterministic word-count WPM timing)
+- script editor ✅ (executed as Phase 7 `edit-script`)
+- prompt versioning ✅ (`moment-narration/generate` v1)
+- provenance ✅ (provider/model/prompt recorded)
 
-## Phase 8 — Piper
-- Ryan high
-- configurable voices
-- speed
-- narration WAV
-- TTS provenance
+## Phase 8 — Piper ✅ DONE (executed as Phase 4; voice configurable)
+- Ryan high ⏳ (default voice `en_US-lessac-medium`; any piper voice file)
+- configurable voices ✅ · speed ✅ (`length_scale`)
+- narration WAV ✅ · TTS provenance ✅ (engine/voice/params fingerprint)
 
-## Phase 9 — Renderer
-- 1080x1920
-- blurred background
-- centered 16:9
-- audio mixing
-- H.264/AAC
-- renderer version/provenance
+## Phase 9 — Renderer ✅ DONE (executed as Phase 4)
+- 1080x1920 ✅ · blurred background ✅ · centered 16:9 ✅
+- audio mixing ✅ · H.264/AAC ✅ (+faststart) · renderer provenance ✅
 
-## Phase 10 — Smart Reframing
-- face tracking
-- subject tracking
-- dynamic crop
-- shot-aware crop
+## Phase 10 — Smart Reframing ✅ DONE (executed as Phase 5, optional/off by default)
+- face tracking ✅ (bundled Haar presence — presence only, no recognition)
+- subject tracking ✅ (person detector + IoU tracks)
+- dynamic crop ✅ · shot-aware crop ✅ (scene-keyed keyframes)
 
-## Phase 11 — Review + Versioning
-- preview
-- score breakdown
-- why this Short
-- approve/reject
-- edit/regenerate
-- versions
+## Phase 11 — Review + Versioning ✅ DONE (executed as Phase 7, 2026-10-29, see PHASE_7_REPORT.md / ADR-019)
+- preview ✅ (native `<video>` from root-confined `/media/video`)
+- score breakdown ✅ (candidate provenance + signals on the review page)
+- why this Short ✅ (source moment, score breakdown, provenance)
+- approve/reject ✅ (typed state machine, checklist gates, server-authoritative)
+- edit/regenerate ✅ (edit-script starts at `time`; regenerate folds feedback
+  into `requirements.custom_instruction`)
+- versions ✅ (one `shorts` row per version, `meta.version` lineage,
+  `is_publishable()` computed)
 
 ## Phase 12 — Offline AI
 - export AI job
@@ -115,13 +120,14 @@ Do not rewrite working code.
 - self-hosted/legitimate clean output
 - no watermark-removal functionality
 
-## Phase 14 — YouTube
+## Phase 14 — YouTube ⏳ NEXT (executed as Phase 8)
 - OAuth
 - metadata
 - upload
 - schedule
 - retry
-- approval gate
+- approval gate ✅ ALREADY BUILT (Phase 7) — upload code must call
+  `review.service.is_publishable()` and must not re-derive or bypass it.
 
 ## Phase 15 — Batch + Queue Hardening
 - full multi-Short pipeline

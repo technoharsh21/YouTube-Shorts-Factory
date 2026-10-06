@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..review.model import ReviewChecklist, ReviewNote
+
 
 class HealthResponse(BaseModel):
     ok: bool
@@ -165,6 +167,32 @@ class CandidateRunStartResponse(BaseModel):
     job: JobResponse
 
 
+class VersionInfo(BaseModel):
+    """Where a short sits in its version lineage (meta.version)."""
+
+    version_number: int
+    parent_short_id: str | None = None
+    lineage: list[str] = Field(default_factory=list)
+
+
+class ReviewResponse(BaseModel):
+    """Typed view of the review record (computed publishability is separate —
+    see ``GET /shorts/{id}/publishable``)."""
+
+    status: str
+    reviewer: str
+    created_at: str
+    updated_at: str
+    reviewed_at: str | None = None
+    reason: str = ""
+    requested_changes: str = ""
+    notes: str = ""
+    note_items: list[ReviewNote] = Field(default_factory=list)
+    checklist: ReviewChecklist = Field(default_factory=ReviewChecklist)
+    approved_at: str | None = None
+    rating: int | None = None
+
+
 class ShortCreate(BaseModel):
     """Request a short for a selected candidate. Requirements come from the
     originating candidate run (not caller-supplied) so the short stays
@@ -191,8 +219,73 @@ class ShortResponse(BaseModel):
     meta: dict[str, Any] | None
     created_at: str
     updated_at: str
+    # Phase 7: populated from meta.version / meta.review when present
+    version: VersionInfo | None = None
+    review: ReviewResponse | None = None
 
 
 class ShortStartResponse(BaseModel):
     short: ShortResponse
     job: JobResponse
+
+
+# ---------------------------------------------------------------------------
+# Phase 7: review, approval, versioning
+# ---------------------------------------------------------------------------
+
+
+class ReviewStartRequest(BaseModel):
+    reviewer: str = Field(default="local-reviewer", min_length=1, max_length=100)
+
+
+class ReviewApproveRequest(BaseModel):
+    """Approval carries the full checklist; the server refuses unless every
+    critical item is checked (the UI cannot fake an approval)."""
+
+    checklist: ReviewChecklist
+    reviewer: str = Field(default="local-reviewer", min_length=1, max_length=100)
+    notes: str = Field(default="", max_length=4000)
+    note_items: list[ReviewNote] = Field(default_factory=list)
+    rating: int | None = Field(default=None, ge=0, le=5)
+
+
+class ReviewRejectRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+    reviewer: str = Field(default="local-reviewer", min_length=1, max_length=100)
+    notes: str = Field(default="", max_length=4000)
+    note_items: list[ReviewNote] = Field(default_factory=list)
+    rating: int | None = Field(default=None, ge=0, le=5)
+
+
+class ReviewRequestChangesRequest(BaseModel):
+    requested_changes: str = Field(min_length=1, max_length=4000)
+    reviewer: str = Field(default="local-reviewer", min_length=1, max_length=100)
+    notes: str = Field(default="", max_length=4000)
+    note_items: list[ReviewNote] = Field(default_factory=list)
+
+
+class ReviewNotesRequest(BaseModel):
+    notes: str = Field(min_length=1, max_length=4000)
+    note_items: list[ReviewNote] | None = None
+
+
+class RegenerateRequest(BaseModel):
+    """Feedback is injected into the existing AI narration path
+    (custom_instruction); an empty string regenerates with no new guidance."""
+
+    requested_changes: str = Field(default="", max_length=4000)
+
+
+class EditScriptRequest(BaseModel):
+    """Positional replacement of each segment's text; must match the current
+    segment count (beat structure is preserved, only the words change)."""
+
+    segments: list[str] = Field(min_length=1)
+
+
+class PublishableResponse(BaseModel):
+    """Result of the single authoritative publishability gate."""
+
+    short_id: str
+    publishable: bool
+    reasons: list[str] = Field(default_factory=list)

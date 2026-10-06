@@ -1,5 +1,65 @@
 # Changelog
 
+## Phase 7 — Review, Approval & Short Editing Workflow (2026-10-29)
+
+Added:
+- `review/` module (ADR-019): frozen `extra="forbid"` `ShortReview` /
+  `ReviewChecklist` / `ReviewNote` models; explicit
+  `REVIEW_TRANSITIONS` table + `apply_transition()` (illegal moves raise
+  `ReviewError`, never silent no-op); `initial_review()`; server-side gates
+  (`approve` requires all 8 `CRITICAL_CHECKS`, `reject` a `reason`,
+  `request_changes` the requested edits); typed note categories
+  (hook/narration/timing/captions/framing/thumbnail/overall) + optional 0–5
+  rating; 11-item deterministic quality checklist (human is the authority,
+  the checklist only makes the judgement auditable)
+- `review/service.is_publishable(short, versions)` — the single authoritative
+  publishability gate (`completed` AND newest version for its `candidate_id`
+  AND `review.status == "approved"` AND the MP4 exists on disk), returning
+  every unmet gate as a reason. `ready_for_publish` is computed, never stored
+- Review lives in `shorts.meta_json.review` — **no new `ShortStatus`**,
+  `completed` stays terminal. `_h_validate` stamps `ready_for_review` only
+  when no review record exists yet (a validate retry never clobbers an
+  in-flight review)
+- Versioning = one new `shorts` row per version:
+  `ShortRepository.create_version()` (`meta.version` =
+  `version_number`/`parent_short_id`/`lineage`) + `list_for_candidate()`
+  (oldest→newest history); history is never mutated or overwritten
+- Pipeline helpers: `enqueue_short_from()` (start at a specific stage),
+  `regenerate_short()` (feedback folded into `requirements.custom_instruction`
+  → existing AI path, no new provider/prompt), `build_edited_script()` +
+  `edit_script()` (beats/roles preserved, word counts recomputed, timings
+  reset → pre-seeded row starts at `time`, narrate skipped)
+- API (typed request/response models, no `Any` in public signatures):
+  `GET /shorts/{id}/review`, `POST …/review/start|approve|reject|request-changes|notes`,
+  `GET …/versions`, `POST …/regenerate`, `POST …/edit-script`,
+  `GET …/publishable`, `GET …/media/video`, `GET …/media/thumbnail`;
+  `ShortResponse` now carries typed `review` + `version`; illegal state → 409,
+  missing required field → 422, unknown short → 404. Media routes resolve the
+  DB path and require it to stay inside `media_root` (honest 404 on traversal)
+- Review dashboard UI `apps/web/src/app/shorts/[id]/` (native
+  `<video controls>` preview — no player dependency): APPROVED / READY FOR
+  PUBLISH / NOT APPROVED badge from `/publishable`, source moment, script,
+  captions + thumbnail, provenance, editable checklist, structured notes,
+  Approve / Request Changes / Reject / Edit Script / Regenerate / Re-render /
+  Regenerate Captions / Regenerate Thumbnail actions, version history with
+  lineage; Shorts list gains Review + Version columns
+- Schema **migration v5**: rebuilds `candidate_runs` with a widened status
+  CHECK so the Phase 5 `status="visualizing"` write persists (latent bug,
+  now RESOLVED in `KNOWN_ISSUES.md`); fresh DBs land on v5, v4 DBs migrate
+  with rows, child candidates and indexes preserved
+- `POST /shorts/{id}/thumbnail` — thumbnail sidecar re-trigger, symmetric with
+  the Phase 6 captions endpoint (409 while thumbnails are disabled or nothing
+  has rendered; same idempotency key as the pipeline, so it can never
+  double-queue)
+- 115 tests (`test_phase5_db_v5.py` 5, `test_phase7_review_units.py` 66,
+  `test_phase7_api.py` 33, `test_phase7_pipeline.py` 11) — suite
+  **517 passed, 1 skipped** (baseline 402 + 1, no regressions); ruff clean,
+  mypy --strict clean (77 files), `tsc --noEmit` clean
+- Real E2E `tests/phase7_scenarios.py` (REAL ffmpeg + real SQLite migrations,
+  MOCK AI/TTS labelled honestly): approve flow 18/18 steps, reject flow 7/7,
+  edit-script flow 9/9 — v2 publishable / superseded v1 not, lineage
+  traceable, v1's narration and rendered MP4 untouched after v2
+
 ## Phase 6 — Subtitles, Thumbnails & Captioned Rendering (2026-10-09)
 
 Added:

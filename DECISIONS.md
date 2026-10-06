@@ -201,3 +201,28 @@ chooses frames, no AI text or imagery is ever composited. ASS/SRT files are
 built entirely from validated pydantic `CaptionDocument`/`CaptionStyle`
 models — callers never pass raw ASS text; the `ass` FFmpeg filter is
 appended only when `subtitle_ass_path` is non-None.
+
+## ADR-019 — Review state in `meta_json`, one row per version, single publishability gate
+Status: Accepted (Phase 7)
+
+See `docs/adr/ADR-019-review-approval-versioning.md`.
+
+Human approval lives in `shorts.meta_json.review` as a typed, server-
+authoritative state machine (`ready_for_review → reviewing →
+approved | rejected | needs_changes`), NOT a new `ShortStatus`: `completed`
+stays terminal (the Phase 6 thumbnail sidecar and the stage reuse ranking
+depend on it) and illegal transitions raise instead of no-op'ing.
+`ready_for_publish` is never stored — one `is_publishable(short, versions)`
+function is the only answer to "may this be published" (completed AND newest
+version for its `candidate_id` AND approved AND the MP4 exists), and future
+YouTube code reads that same function.
+
+Versioning is one new `shorts` row per version (`meta.version` carries
+`version_number`/`parent_short_id`/`lineage`, versions group by
+`candidate_id`) — the queue's `short:{id}:{stage}` idempotency key is already
+`completed` for a finished short, so a new row is the only clean way to re-run,
+and it also satisfies full provenance: nothing approved is ever mutated.
+Regeneration reuses the existing AI path by folding reviewer feedback into
+`requirements.custom_instruction`; script edits pre-seed the narration and
+start the job at `time`, so invalidation is downstream-only. Bundled schema v5
+widens the `candidate_runs` status CHECK (Phase 5 `visualizing` latent bug).

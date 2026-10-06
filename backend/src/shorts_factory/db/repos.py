@@ -646,14 +646,23 @@ class ShortRepository:
     ) -> dict[str, Any]:
         short_id = _new_id()
         now = _utcnow_iso()
+        # Every short is version 1 of its own lineage until a versioned
+        # edit/regenerate creates a successor row (see create_version).
+        seed_meta: dict[str, Any] = {
+            "version": {
+                "version_number": 1,
+                "parent_short_id": None,
+                "lineage": [],
+            }
+        }
         with self._db.connect() as conn:
             conn.execute(
                 "INSERT INTO shorts (id, project_id, source_id, candidate_id,"
                 " run_id, status, requirements_json, meta_json,"
                 " created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
                 (short_id, project_id, source_id, candidate_id, run_id,
-                 json.dumps(requirements), now, now),
+                 json.dumps(requirements), json.dumps(seed_meta), now, now),
             )
         short = self.get(short_id)
         assert short is not None
@@ -696,6 +705,70 @@ class ShortRepository:
                 (project_id,),
             ).fetchall()
         return [s for r in rows if (s := self.get(r["id"])) is not None]
+
+    def list_for_candidate(self, candidate_id: str) -> list[dict[str, Any]]:
+        """Every short built from one candidate, oldest→newest (the version
+        history). Versions share a ``candidate_id``; the newest is active."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM shorts WHERE candidate_id = ?"
+                " ORDER BY created_at, id",
+                (candidate_id,),
+            ).fetchall()
+        return [s for r in rows if (s := self.get(r["id"])) is not None]
+
+    def create_version(
+        self,
+        parent: dict[str, Any],
+        *,
+        requirements: dict[str, Any] | None = None,
+        narration: dict[str, Any] | None = None,
+        narration_fingerprint: str | None = None,
+    ) -> dict[str, Any]:
+        """Create the next version of a short as a NEW row.
+
+        A ``completed`` short's stage idempotency keys are already COMPLETED,
+        so the only clean way to re-run any stage is a fresh short id (whose
+        ``short:{id}:{stage}`` keys are all unused). Versioning therefore
+        mirrors the pipeline exactly: same project/source/candidate/run, a new
+        id, and lineage recorded in ``meta.version``.
+
+        ``requirements`` overrides the parent's (regenerate injects reviewer
+        feedback into ``custom_instruction``). ``narration`` pre-seeds a script
+        and starts the row at ``narrating`` so the edit-script path skips the
+        narrate stage and begins at ``time`` (downstream-only invalidation).
+        """
+        parent_version = (parent.get("meta") or {}).get("version") or {}
+        lineage = list(parent_version.get("lineage", []))
+        lineage.append(parent["id"])
+        version_meta = {
+            "version": {
+                "version_number": int(parent_version.get("version_number", 1)) + 1,
+                "parent_short_id": parent["id"],
+                "lineage": lineage,
+            }
+        }
+        short_id = _new_id()
+        now = _utcnow_iso()
+        reqs = requirements if requirements is not None else parent["requirements"]
+        status = "narrating" if narration is not None else "pending"
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO shorts (id, project_id, source_id, candidate_id,"
+                " run_id, status, requirements_json, narration_json,"
+                " narration_fingerprint, meta_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (short_id, parent["project_id"], parent["source_id"],
+                 parent["candidate_id"], parent["run_id"], status,
+                 json.dumps(reqs),
+                 json.dumps(narration) if narration is not None else None,
+                 narration_fingerprint, json.dumps(version_meta), now, now),
+            )
+        # created_at must be strictly newer than the parent so the newest-row
+        # publishability gate orders versions deterministically.
+        short = self.get(short_id)
+        assert short is not None
+        return short
 
     def set_status(
         self, short_id: str, status: str, error: str | None = None

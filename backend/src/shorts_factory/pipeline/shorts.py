@@ -18,6 +18,7 @@ import dataclasses
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,7 @@ from ..narration.generate import (
     disabled_narration,
     generate_narration,
 )
-from ..narration.model import NarrationScript
+from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
     RenderConfig,
@@ -53,6 +54,7 @@ from ..render.vertical import (
     render_vertical,
     validate_render,
 )
+from ..review.model import initial_review
 from ..storage.layout import StorageLayout
 from ..subtitles.model import CaptionError
 from ..subtitles.service import captions_meta, ensure_captions
@@ -1027,18 +1029,21 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     v = info.video
     if v is None:  # unreachable: validate_render raises on missing video
         raise RenderError("no video stream in validated output")
-    deps.shorts.set_stage_output(
-        short["id"],
-        meta={
-            "validation": {
-                "codec": v.codec,
-                "dimensions": f"{v.width}x{v.height}",
-                "fps": v.frame_rate,
-                "duration_s": info.duration_s,
-                "audio_codec": info.audio.codec if info.audio else None,
-            }
-        },
-    )
+    new_meta: dict[str, Any] = {
+        "validation": {
+            "codec": v.codec,
+            "dimensions": f"{v.width}x{v.height}",
+            "fps": v.frame_rate,
+            "duration_s": info.duration_s,
+            "audio_codec": info.audio.codec if info.audio else None,
+        }
+    }
+    # A completed short enters review at ``ready_for_review``. Stamped ONLY
+    # when absent, so a validate retry never clobbers an in-flight review.
+    if "review" not in meta:
+        new_meta["review"] = initial_review(
+            datetime.now(UTC).isoformat()).to_mapping()
+    deps.shorts.set_stage_output(short["id"], meta=new_meta)
     deps.shorts.set_status(short["id"], "completed")
     if deps.settings.thumbnails_enabled:
         # Sidecar after the render is validated (it needs the finished MP4).
@@ -1103,12 +1108,127 @@ def enqueue_short(
     short: dict[str, Any],
 ) -> Job:
     """Enqueue the narrate stage for an already-persisted short row."""
-    key = f"short:{short['id']}:narrate"
+    return enqueue_short_from(queue, short, "narrate")
+
+
+def enqueue_short_from(
+    queue: JobQueue,
+    short: dict[str, Any],
+    stage: str,
+) -> Job:
+    """Enqueue a specific stage for an already-persisted short row.
+
+    ``enqueue_short`` is the common case (start at ``narrate``); the edit-script
+    path uses this to begin at ``time`` after pre-seeding an edited narration,
+    so only downstream stages recompute.
+    """
+    key = f"short:{short['id']}:{stage}"
     return queue.enqueue(
-        job_type="narrate",
+        job_type=stage,
         input_data={"short_id": short["id"]},
         project_id=short["project_id"],
         idempotency_key=key,
         max_attempts=PIPELINE_MAX_ATTEMPTS,
         source_id=short["source_id"],
     )
+
+
+def _narration_fingerprint(script: NarrationScript) -> str:
+    """Same fingerprint the narrate stage computes (``script_id`` excluded),
+    so an edited script pre-seeded by edit-script is fingerprint-identical to
+    one the narrate stage would have produced."""
+    d = script.model_dump(mode="json")
+    d.pop("script_id", None)
+    return stable_fingerprint(d)
+
+
+def regenerate_short(
+    queue: JobQueue,
+    shorts: ShortRepository,
+    short: dict[str, Any],
+    *,
+    requested_changes: str = "",
+) -> tuple[dict[str, Any], Job]:
+    """Create a new version and re-run narration from scratch.
+
+    Reviewer feedback is injected into the *existing* AI path via
+    ``requirements.custom_instruction`` — no new provider/prompt/pipeline. The
+    new row starts at ``pending`` and chains narrate→…→validate exactly like a
+    first render; TTS/render artifacts are reused by content fingerprint, so an
+    unchanged script regenerates nothing extra.
+    """
+    reqs = ShortRequirements.model_validate(short["requirements"])
+    feedback = requested_changes.strip()
+    if feedback:
+        prefix = reqs.custom_instruction.strip()
+        note = f"Reviewer feedback for regeneration: {feedback}"
+        merged = f"{prefix}\n{note}".strip() if prefix else note
+        reqs = reqs.model_copy(update={"custom_instruction": merged})
+    new_row = shorts.create_version(
+        short, requirements=reqs.model_dump(mode="json"))
+    job = enqueue_short(queue, new_row)
+    return new_row, job
+
+
+def build_edited_script(
+    short: dict[str, Any], texts: list[str]
+) -> NarrationScript:
+    """Rebuild a valid :class:`NarrationScript` from edited segment texts.
+
+    Positional text replacement over the parent's segments: the beat structure
+    (segment ids, roles, language, tone, provenance) is preserved and only the
+    words change — this is "edit the script", where a full rewrite is
+    regenerate. Timings and the duration estimate reset to 0 so the ``time``
+    stage recomputes them deterministically; word counts are recomputed so the
+    model validates cleanly.
+    """
+    base = short.get("narration")
+    if not base:
+        raise ValueError("short has no narration to edit")
+    segs = base.get("segments") or []
+    if len(texts) != len(segs):
+        raise ValueError(
+            f"edited script must keep the same number of segments "
+            f"({len(segs)}); got {len(texts)}")
+    new_segs: list[dict[str, Any]] = []
+    for seg, text in zip(segs, texts, strict=True):
+        stripped = text.strip()
+        if not stripped:
+            raise ValueError("edited segment text must not be blank")
+        merged = dict(seg)
+        merged["text"] = stripped
+        merged["relative_start_s"] = 0.0
+        merged["relative_end_s"] = 0.0
+        merged["word_count"] = count_words(stripped)
+        new_segs.append(merged)
+    payload = dict(base)
+    payload["segments"] = new_segs
+    payload["full_text"] = " ".join(s["text"] for s in new_segs)
+    payload["word_count"] = sum(s["word_count"] for s in new_segs)
+    payload["estimated_duration_s"] = 0.0
+    return NarrationScript.model_validate(payload)
+
+
+def edit_script(
+    queue: JobQueue,
+    shorts: ShortRepository,
+    short: dict[str, Any],
+    *,
+    narration: NarrationScript,
+) -> tuple[dict[str, Any], Job]:
+    """Create a new version with an edited script, skipping the narrate stage.
+
+    The edited narration is pre-seeded and the row begins at ``time``, so only
+    timing→(caption)→tts→compose→render→validate(+thumbnail) recompute. The
+    source, candidate, and any vision analysis are untouched (they are not in
+    this pipeline). The original AI narration stays recoverable on the parent
+    row — nothing is mutated.
+    """
+    fp = _narration_fingerprint(narration)
+    new_row = shorts.create_version(
+        short,
+        narration=narration.model_dump(mode="json"),
+        narration_fingerprint=fp,
+    )
+    job = enqueue_short_from(queue, new_row, "time")
+    return new_row, job
