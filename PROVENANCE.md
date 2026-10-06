@@ -126,6 +126,31 @@ GET /shorts/{id}/provenance → {source, candidate, run, narration,
 - No secret values (API keys, tokens) are stored in any provenance field,
   log line, or artifact meta.
 
+## Implemented chain (Phase 5, 2026-10-06) — visual evidence + framing
+
+```text
+vision-analysis artifact (source sha + window range + detector/sampling
+  config fingerprint; detections, tracks, evidence-backed signals)
+  ↓
+reframing-plan artifact (analysis fingerprint + smoothing config +
+  geometry; keyframes carry scene_ids; plan fingerprint)
+  ↓
+candidate.signals.visual_interest  ← computed from evidence, or null
+  (score_breakdown_json records visual_interest_source)
+  ↓
+shorts.render_fingerprint ⊕ plan.fingerprint   ← ONLY when a plan is used
+shorts.meta_json / render artifact meta: framing = smart |
+  centered-fallback (+ framing_reason)
+```
+
+- A smart render is reproducible from its recorded plan fingerprint; a
+  fallback render's fingerprint is unchanged from Phase 4 (centered), so
+  provenance never claims framing it did not apply.
+- Detection confidence is recorded per detection; Haar values are binary
+  pass values (documented), not calibrated probabilities.
+- No biometric identity information anywhere: detections are boxes +
+  class + confidence only; no embeddings, no recognition, no linkage.
+
 Review Decision and YouTube Publication arrive with the publishing phase.
 
 Notes:

@@ -43,10 +43,12 @@ Transfer is via USB/HDD/SSD.
 - faster-whisper (Phase 2)
 - PySceneDetect (Phase 2)
 - Piper (Phase 4, `piper-tts` pip package, CPU)
+- OpenCV headless (Phase 5, `opencv-python-headless`, CPU, lazy import,
+  bundled Haar cascades — nothing downloaded)
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 4, 2026-10-07)
+## Current implementation (Phase 5, 2026-10-06)
 
 Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
 shorts rendering trigger/detail; other routes placeholder) + `backend`
@@ -89,8 +91,8 @@ scene threshold, `SSF_AI_*`, candidate duration/IoU, `SSF_NARRATION_*`,
 `SSF_TTS_*`/`SSF_PIPER_*`, `SSF_SOURCE_AUDIO_VOLUME`/
 `SSF_NARRATION_AUDIO_VOLUME`, `SSF_RENDER_*`), `.env.example` documents
 all.
-Tests: 254 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
-+ tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
+Tests: 321 pytest (1 skipped: SSF_E2E-gated real run), ruff + mypy strict
+(62 files) + tsc clean. Phase 3 real e2e: 32 s clip, all 10 stages COMPLETED, crash
 kill recovered. Phase 4 real e2e (2026-10-07): REAL piper
 (en_US-lessac-medium) + MOCK AI provider, 6 s clip through all six short
 stages in 7.36 s wall (tts 1.67 s, render 5.43 s), output ffprobe-verified
@@ -104,8 +106,25 @@ its CDN blocks the default urllib UA) produced attempt-1 narration on a real
 candidate (5 segments/109 words, tone/instruction/exclusions honored, claims
 evidence-grounded); full chain ffprobe-validated; invalid model → bounded 3
 attempts + sanitized failure, no artifacts; re-request all `reused: true`.
-Suite 260 (6 streaming-provider tests). Test/provider labels always honest
-(REAL/MOCK).
+Suite 260 (6 streaming-provider tests). Vision + smart reframing (Phase 5,
+see `PHASE_5_REPORT.md`, ADR-017): optional `vision/` module — OFF by default
+(`SSF_VISION_ENABLED=false`, `SSF_VISION_DETECTOR=none`,
+`SSF_RENDER_FRAMING=centered` → pipeline bit-identical to Phase 4, sha-proven).
+Detectors CPU-only, download-free: `basic` = deterministic frame-differencing
+motion; `haar` = OpenCV bundled cascades, face/person PRESENCE only — no
+recognition, no embeddings, no biometric data. Scene-aware IoU tracking
+(reset at cuts — post-cut first sample honestly zero-motion).
+`visual_interest` computed from evidence or null (weight renormalises;
+Phase 3 semantics intact). `ReframingPlan` is typed geometry only (normalized
+centers, integer pixel crop coords, scene ids, fingerprint) — the renderer
+re-validates it and builds crop x/y expressions with its own piecewise-linear
+builder inside its own argv array (never commands/paths from AI, no
+`shell=True`); invalid/missing plan → exact centered fallback. Fingerprint-
+keyed `vision-analysis`/`reframing-plan` artifacts; optional
+evaluate→visualize→score candidate stage. Synthetic 6-scenario REAL e2e:
+5/6 plans, 5/6 smart≠centered (sha), no-subject byte-identical fallback,
+reuse zero-new-files. Suite 321 (1 skipped), mypy strict 62 files.
+Test/provider labels always honest (REAL/MOCK/SKIPPED).
 
 ## Critical architecture
 

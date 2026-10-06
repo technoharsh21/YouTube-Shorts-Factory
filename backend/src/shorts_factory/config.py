@@ -114,6 +114,47 @@ class Settings(BaseSettings):
     render_preset: str = "slow"
     render_audio_bitrate: str = "192k"
     render_gblur_sigma: float = Field(default=20.0, gt=0, le=100)
+    #: Framing mode (Phase 5): "centered" = exact Phase 4 behaviour;
+    #: "smart" = subject-aware crop from a validated reframing plan
+    #: (falls back to centered when no valid plan exists).
+    render_framing: Literal["centered", "smart"] = "centered"
+
+    # Vision (Phase 5) — optional visual intelligence. Disabled by default:
+    # with vision_enabled=false the pipeline is bit-identical to Phase 4.
+    vision_enabled: bool = False
+    #: Detector stack: none | basic (motion) | haar (motion + face/person
+    #: presence via OpenCV's bundled cascades — nothing is downloaded).
+    vision_detector: Literal["none", "basic", "haar"] = "none"
+    #: Frames analyzed per second of candidate window (bounded by
+    #: vision_max_frames; 1 fps keeps a 60 s window at ~60 frames).
+    vision_sample_fps: float = Field(default=1.0, gt=0, le=10)
+    vision_max_frames: int = Field(default=120, ge=1, le=2000)
+    #: Frames are downscaled to this width before detection (memory cost).
+    vision_frame_width: int = Field(default=640, ge=64, le=1920)
+    #: FFmpeg -q:v for sample JPEGs (lower = better; 4 ≈ visually lossless).
+    vision_jpeg_quality: int = Field(default=4, ge=2, le=31)
+    #: Detections below this confidence are dropped before signals.
+    vision_min_confidence: float = Field(default=0.5, ge=0, le=1)
+    #: IoU needed for a detection to extend a track (local ids, Part 7).
+    vision_track_iou_threshold: float = Field(default=0.3, gt=0, le=1)
+    #: A track survives being unmatched for at most this many seconds.
+    vision_track_max_gap_s: float = Field(default=3.0, gt=0, le=60)
+    #: Mean |Δgray|/255 that maps motion_score to 1.0.
+    vision_motion_norm: float = Field(default=0.10, gt=0, le=1)
+    #: visual_interest component weights (renormalised over available).
+    vision_weight_subject_presence: float = Field(default=0.30, ge=0)
+    vision_weight_subject_size: float = Field(default=0.20, ge=0)
+    vision_weight_motion: float = Field(default=0.20, ge=0)
+    vision_weight_face: float = Field(default=0.10, ge=0)
+    vision_weight_framing: float = Field(default=0.20, ge=0)
+
+    # Reframing (Phase 5) — geometry for smart mode (fingerprinted).
+    #: Max crop-center travel per second, as a fraction of the source frame.
+    reframing_max_center_velocity: float = Field(default=0.25, ge=0, le=5)
+    #: EMA weight for new observations (0 = hold, 1 = no smoothing).
+    reframing_ema_alpha: float = Field(default=0.6, gt=0, lt=1)
+    #: Minimum track length (samples) before a track can be the crop target.
+    reframing_min_track_frames: int = Field(default=2, ge=1)
 
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).

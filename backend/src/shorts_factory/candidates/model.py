@@ -49,6 +49,13 @@ class CandidateSignals(BaseModel):
     speech_rate_wpm: float | None = Field(default=None, ge=0)
     #: Max temporal IoU with any other candidate in the same run.
     overlap_ratio: float | None = Field(default=None, ge=0, le=1)
+    # --- Phase 5 visual signals (None = vision off / not measurable) ---
+    #: Weighted evidence mix from vision/signals.py — never LLM-assigned.
+    visual_interest: float | None = Field(default=None, ge=0, le=1)
+    subject_presence: float | None = Field(default=None, ge=0, le=1)
+    face_presence: float | None = Field(default=None, ge=0, le=1)
+    motion_score: float | None = Field(default=None, ge=0, le=1)
+    subject_count_max: int | None = Field(default=None, ge=0)
 
     def unavailable_signals(self) -> list[str]:
         return [

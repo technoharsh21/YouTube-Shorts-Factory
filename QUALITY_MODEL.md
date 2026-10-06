@@ -47,7 +47,7 @@ Do not present internal scores as objective truth or a guarantee of performance.
 | Signal | Default weight | Source |
 |---|---|---|
 | hook_strength | 0.25 | AI evaluation |
-| visual_interest | 0.10 | **null in Phase 3** — no visual AI; weight renormalised away, never fabricated |
+| visual_interest | 0.10 | **Phase 5**: evidence-backed when `vision_enabled` + eligible tracks (see below); **null otherwise** (Phase 3/4 behaviour) — weight renormalised away, never fabricated |
 | audio_clarity | 0.10 | deterministic proxy: 1.0 if audio extracted and candidate has words, else 0.0 |
 | context_completeness | 0.15 | AI evaluation (a deterministic boundary-alignment partial is stored in signals for reference) |
 | novelty | 0.10 | AI evaluation |
@@ -68,3 +68,19 @@ final_score = clamp( weighted_mean(available signals)
   (ranking). None is presented as objective truth.
 - Prefilter is deterministic only (zero duration_fit or zero word count);
   nothing is filtered by AI opinion at signal stage.
+
+## Visual interest (Phase 5, 2026-10-06)
+
+When `vision_enabled=true` the `visualize` candidate stage computes
+`visual_interest` from detector evidence (`vision/signals.py`): weighted
+mean over available components — subject_presence (0.30), subject_size
+(0.20), motion (0.20), face presence (0.10), framing (0.20) — weights
+renormalise over components with evidence; missing components never
+contribute fabricated values (configurable `SSF_VISION_WEIGHT_*`). Face
+component comes from bundled Haar cascades: presence only, binary pass
+confidence, no recognition, no biometric data. Deterministic OpenCV
+evidence takes scoring precedence over the AI's own `visual_interest`
+opinion (`visual_interest_source` recorded in `score_breakdown_json`).
+With vision off or no eligible detections the signal stays null — the
+Phase 3 renormalisation path is unchanged, so rankings with vision
+disabled are identical to Phase 4.

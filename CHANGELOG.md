@@ -1,5 +1,55 @@
 # Changelog
 
+## Phase 5 — Visual Intelligence + Smart Reframing (2026-10-06)
+
+Added:
+- `vision/` module (ADR-017): frame sampling with scene-boundary resets,
+  CPU-only detectors (`basic` = deterministic frame-differencing motion;
+  `haar` = bundled OpenCV face/upper-body cascades, presence only — no
+  recognition, no embeddings, no biometric data; cv2 lazily imported),
+  IoU tracking with gap fill + per-scene reset, evidence-backed visual
+  signals (`visual_interest` computed or honestly null — never fabricated),
+  subject-aware `ReframingPlan` (typed geometry: normalized centers, integer
+  pixel crop coords, timestamps, scene ids, fingerprint — never commands),
+  plan validation, and fingerprint-keyed artifact reuse
+  (`vision-analysis`, `reframing-plan` kinds)
+- Smart reframing in the renderer: `render_framing=smart` validates the
+  plan, re-derives crop x/y expressions with the renderer's own
+  piecewise-linear string builder (validated integers only), and embeds
+  them in its own FFmpeg argv array (no `shell=True`, no command strings or
+  paths from AI); any invalid/missing plan degrades to the exact Phase 4
+  centered graph — proven byte-identical
+- Optional `visualize` candidate stage (chained evaluate→visualize→score,
+  only when `vision_enabled=true`); deterministic-only runs also visualize
+  when enabled; `visual_interest` merged into candidate signals with source
+  attribution in `score_breakdown_json`
+- 14 config knobs (`SSF_VISION_*`, `SSF_REFRAMING_*`,
+  `SSF_RENDER_FRAMING`), all defaulting to Phase 4 behaviour
+  (`vision_enabled=false`, `vision_detector=none`, `render_framing=centered`)
+- 61 tests (49 vision units + 12 pipeline incl. crash recovery and
+  zero-new-file artifact reuse) — suite 321 passed (1 skipped); ruff +
+  mypy strict (62 files) + tsc clean
+
+Verified (REAL FFmpeg, synthetic 6-scenario e2e — details
+`PHASE_5_REPORT.md`):
+- 6 synthetic sources (oscillating/left→right/right→left/two-subjects/
+  scene-cut/no-subject; animated testsrc2 overlays) → real scene detection,
+  real vision analysis, real plans, real 1080x1920 renders: 5/6 plans
+  generated, 5/6 smart renders differ from centered (sha-compare), and the
+  no-subject smart render is byte-IDENTICAL to centered (correct fallback)
+- Scene-aware tracking: 2 scenes detected at threshold 27, plan keyframes
+  carry scene ids, post-cut first sample honestly reports zero motion
+- Visual frame inspection: smart crop follows the subject with EMA +
+  velocity-clamp lag, clamping at source edges without overshoot
+- Artifact reuse across reruns: 83 files stable, zero new files, no
+  duplicate rows
+- Phase 4 compatibility: centered filter graph and fingerprints unchanged;
+  `vision_enabled=false` skips `visualize` entirely
+- FFmpeg findings (documented): `drawbox` x/y `t`-expressions evaluate only
+  at init in this build (moving subjects need `overlay`); overlay
+  `eof_action=pass` required with `-shortest` concat; ContentDetector
+  scores gray→black cuts far under threshold 27 (gray→white works)
+
 ## Phase 4A — Real LLM Narration Validation (2026-10-05)
 
 Changed:

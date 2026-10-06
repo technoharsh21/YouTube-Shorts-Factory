@@ -26,6 +26,7 @@ from pathlib import Path
 from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegError, FFmpegService, MediaInfo
 from ..media.hashing import stable_fingerprint
+from ..vision.model import ReframingPlan
 
 log = get_logger("render.vertical")
 
@@ -68,15 +69,54 @@ class RenderConfig:
         raise RenderError(f"unknown render encoder: {self.encoder!r}")
 
 
-def _filter_graph(cfg: RenderConfig) -> str:
+def _filter_graph(
+    cfg: RenderConfig, crop_filters: list[str] | None = None
+) -> str:
+    """Filter graph. ``crop_filters=None`` → EXACT Phase 4 centered graph.
+
+    ``crop_filters`` (smart framing): ordered list of one-argument-safe
+    filter strings applied to the sharp foreground BEFORE scaling —
+    normally a single ``crop=…`` whose x/y are per-frame expressions
+    (piecewise-linear from the validated reframing plan). The crop window
+    already matches the output aspect exactly, so the following
+    ``scale=w:h`` neither stretches nor distorts. The blurred background
+    path is unchanged in both modes.
+    """
     w, h = cfg.width, cfg.height
+    if crop_filters is None:
+        return (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
+            f"[fg]scale={w}:-2[fgs];"
+            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
+        )
+    pre = ",".join(crop_filters)
     return (
         f"[0:v]split=2[bg][fg];"
         f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
         f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
-        f"[fg]scale={w}:-2[fgs];"
+        f"[fg]{pre},scale={w}:{h}[fgs];"
         f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]"
     )
+
+
+def _smart_crop_filters(plan: ReframingPlan, start_s: float) -> list[str]:
+    """Build the foreground ``crop`` filter from PLAN GEOMETRY ONLY.
+
+    The reframing plan carries numbers, never commands (Part 19): the
+    expressions below are produced by our own string builder from
+    validated integer pixel keyframes and embedded into this renderer's
+    own argument array. Single-quote escaping is safe here because the
+    builder emits no quote characters. Plan is validated by the caller.
+    """
+    from ..vision.reframing import plan_crop_expressions
+
+    x_expr, y_expr = plan_crop_expressions(plan, start_s)
+    return [
+        f"crop={plan.crop_width}:{plan.crop_height}"
+        f":x='{x_expr}':y='{y_expr}'"
+    ]
 
 
 def render_vertical(
@@ -88,19 +128,40 @@ def render_vertical(
     audio_wav: Path | None,
     out_path: Path,
     cfg: RenderConfig | None = None,
+    plan: ReframingPlan | None = None,
 ) -> Path:
     """Render the selected candidate window as a 9:16 H.264/AAC MP4.
 
     ``start_s``/``end_s`` are absolute source timestamps; the caller has
     already re-validated them against the source duration. ``audio_wav`` is
     the composed mix track (None → silent video). Atomic ``.part`` write.
+
+    ``plan`` (Phase 5 smart framing): a validated ``ReframingPlan``; the
+    sharp foreground becomes the dynamically cropped subject window. The
+    plan is geometry only — this function re-validates it and rejects
+    invalid plans or output-size mismatch instead of rendering garbage.
+    ``plan=None`` keeps the exact Phase 4 centered layout.
     """
+    from ..vision.model import ReframingPlanError, validate_plan
+
     cfg = cfg or RenderConfig()
     duration_s = end_s - start_s
     if duration_s <= 0:
         raise RenderError(f"non-positive render window {start_s}..{end_s}")
     if audio_wav is not None and not audio_wav.is_file():
         raise RenderError(f"audio track missing: {audio_wav.name}")
+
+    crop_filters: list[str] | None = None
+    if plan is not None:
+        try:
+            validate_plan(plan)
+        except ReframingPlanError as exc:
+            raise RenderError(f"reframing plan invalid: {exc}") from exc
+        if (plan.output_width, plan.output_height) != (cfg.width, cfg.height):
+            raise RenderError(
+                f"plan output {plan.output_width}x{plan.output_height} "
+                f"!= render {cfg.width}x{cfg.height}")
+        crop_filters = _smart_crop_filters(plan, start_s)
 
     args: list[str] = [
         "-hide_banner", "-loglevel", "error",
@@ -111,7 +172,7 @@ def render_vertical(
         args += ["-i", str(audio_wav)]
 
     args += [
-        "-filter_complex", _filter_graph(cfg),
+        "-filter_complex", _filter_graph(cfg, crop_filters),
         "-map", "[v]",
         "-r", str(cfg.fps),
         *cfg.video_args(),

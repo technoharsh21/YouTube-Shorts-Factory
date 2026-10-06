@@ -154,9 +154,9 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (Phase 3, 2026-10-05)
+## Implementation status (through Phase 5, 2026-10-06)
 
-Implemented per ADR-010/011/012/013/014/015:
+Implemented per ADR-010/011/012/013/014/015/016/017:
 
 - `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
   and `/projects/[id]` (source import, media info, Start Analysis, live
@@ -235,11 +235,32 @@ Implemented per ADR-010/011/012/013/014/015:
   - `audio/` (Phase 4) — `mix` (FFmpeg amix of source bed + narration
     WAV with configurable volumes, `MixConfig` fingerprinted; honest
     silent path when neither input exists).
-  - `render/` (Phase 4) — vertical 9:16 renderer: blurred-enlarged
+  - `render/` (Phase 4, Phase 5) — vertical 9:16 renderer: blurred-enlarged
     background + sharp centered 16:9 foreground, H.264 CRF/preset/fps
     configurable (reference 1080x1920@30 CRF18 slow), AAC, `+faststart`,
     argv-list FFmpeg only; `RenderConfig.fingerprint()` feeds the render
-    fingerprint.
+    fingerprint. Phase 5 smart framing (`render_framing=smart`): validated
+    `ReframingPlan` → subject-tracking crop window; crop x/y expressions are
+    built by the renderer's own piecewise-linear string builder from
+    validated integer keyframes (plan carries geometry, never commands);
+    `plan=None` composes the exact Phase 4 graph.
+  - `vision/` (Phase 5, ADR-017, optional — OFF by default, bit-identical
+    to Phase 4 when off) — `sampling` (JPEG frames at configured fps,
+    scene-boundary aware), `detectors` (`basic` = deterministic
+    frame-differencing motion; `haar` = bundled OpenCV face/upper-body
+    cascades, presence only — no recognition, no embeddings, no biometric
+    data; lazy cv2 import per ADR-014), `tracking` (per-frame IoU + gap
+    fill, reset at scene cuts), `signals` (evidence-backed
+    `visual_interest` components, honest nulls), `reframing`
+    (`ReframingConfig` EMA smoothing + center-velocity clamp,
+    `plan_from_analysis`, `validate_plan`, crop-expression builder),
+    `service` (fingerprint-keyed `run_vision_analysis` +
+    `build_reframing_plan`, artifact kinds `vision-analysis` /
+    `reframing-plan`).
+  - `pipeline/candidates.py` (Phase 5) — optional `visualize` stage
+    (evaluate→visualize→score, only when `vision_enabled`; deterministic-
+    only runs still visualize when enabled); merges evidence-backed
+    `visual_interest` into candidate signals with source attribution.
   - `pipeline/shorts.py` (Phase 4, ADR-016) — six chained jobs
     `narrate → time → tts → compose → render → validate`, key
     `short:{short_id}:{stage}`; strict sequential status machine;
@@ -251,7 +272,9 @@ Implemented per ADR-010/011/012/013/014/015:
   scripts, narration, renders, metadata, logs, tmp). SQLite stores only
   metadata + artifact references.
 
-Not yet built (Phase 5+): subtitles, thumbnails, YouTube OAuth,
+Not yet built (Phase 6+): subtitles, thumbnails, YouTube OAuth,
 YouTube upload, scheduling, OpenShorts integration, analytics, final Short
 approval workflow. (Built in Phase 4: narration, TTS, audio mix, 9:16
-renderer, post-render validation.)
+renderer, post-render validation. Built in Phase 5: optional visual
+intelligence — motion/Haar-presence detection, scene-aware tracking,
+evidence-backed `visual_interest` — and subject-aware smart reframing.)

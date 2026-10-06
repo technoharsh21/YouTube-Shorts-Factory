@@ -27,7 +27,7 @@ from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..models import Job
 from ..pipeline import (
-    CANDIDATE_STAGE_ORDER,
+    CANDIDATE_JOB_TYPES,
     SHORT_STAGE_ORDER,
     STAGE_ORDER,
     CandidateDeps,
@@ -65,7 +65,7 @@ class CompositeRunner(PipelineRunner):
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
             await self._stages.run(job, queue)
-        elif job.type in CANDIDATE_STAGE_ORDER and self._candidates is not None:
+        elif job.type in CANDIDATE_JOB_TYPES and self._candidates is not None:
             await self._candidates.run(job, queue)
         elif job.type in SHORT_STAGE_ORDER and self._shorts is not None:
             await self._shorts.run(job, queue)
@@ -102,6 +102,8 @@ async def amain(settings: Settings) -> None:
         candidates=CandidateRepository(db),
         ai_jobs=AiJobRepository(db),
         settings=settings,
+        storage=storage,
+        media=media,
     )
     short_deps = ShortDeps(
         sources=SourceVideoRepository(db),

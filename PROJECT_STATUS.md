@@ -1,11 +1,27 @@
 # Project Status
 
 ## Current Phase
-Phase 4A — Real LLM Narration Validation (COMPLETE)
+Phase 5 — Visual Intelligence + Smart Reframing (COMPLETE)
 
 ## Current Task
-None. Phase 4A finished and verified; Phase 5 NOT started — awaiting
-explicit instruction (per Phase 4A boundary: STOP before Phase 5).
+None. Phase 5 finished and verified; Phase 6 NOT started — awaiting
+explicit instruction (per Phase 5 boundary: STOP before Phase 6).
+
+## Phase 5 Summary (visual intelligence + smart reframing)
+
+Optional vision module (default OFF — with defaults the pipeline is
+bit-identical to Phase 4, sha-proven): CPU-only detectors (motion
+frame-diff; bundled Haar face/person presence — no recognition, no
+biometric data), IoU tracking reset at scene cuts, evidence-backed
+`visual_interest` (never fabricated; null → weight renormalises), and a
+typed `ReframingPlan` (geometry only — the renderer builds crop
+expressions itself from validated integers; no commands from AI).
+`render_framing=smart` follows subjects with EMA + velocity clamp and
+falls back to the exact centered graph when no valid plan exists (byte-
+identical). Real synthetic 6-scenario e2e: 5/6 plans, 5/6 smart≠centered,
+no-subject smart byte-identical, scene ids in plan keyframes, artifact
+reuse proven on rerun (zero new files). 61 new tests (321 total), ruff +
+mypy strict (62 files) + tsc clean. Details: `PHASE_5_REPORT.md`, ADR-017.
 
 ## Phase 4A Summary (real LLM narration validation)
 
@@ -25,6 +41,13 @@ unit tests; suite now 260 passed (1 skipped). Details:
 `PHASE_4A_REAL_LLM_REPORT.md`.
 
 ## Status
+PHASE 5 COMPLETE. Optional visual intelligence (motion + bundled Haar
+presence detectors, scene-aware IoU tracking, evidence-backed
+`visual_interest`) and subject-aware smart reframing (typed geometry-only
+`ReframingPlan`, renderer-built crop expressions, centered fallback) are in
+place and verified; defaults reproduce Phase 4 bit-identically. Details:
+`PHASE_5_REPORT.md`.
+
 PHASE 4 COMPLETE. Original narration generation (versioned prompt,
 pydantic-validated untrusted output, honest disabled state), deterministic
 word-count timing (configurable WPM), Piper/mock TTS, narration+source
@@ -40,6 +63,7 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 3 — Candidate Engine + Moment Selection
 - Phase 4 — Narration, TTS and Rendering
 - Phase 4A — Real LLM Narration Validation
+- Phase 5 — Visual Intelligence + Smart Reframing
 
 ## Phase 4 Summary
 
@@ -112,5 +136,6 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 5 (subtitles/metadata/approval per DEVELOPMENT_PLAN).
+Phase 6 (subtitles/captions, thumbnails, review approval gate, YouTube
+OAuth + upload per DEVELOPMENT_PLAN).
 Do not start without explicit instruction.

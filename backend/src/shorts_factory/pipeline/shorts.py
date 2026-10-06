@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +55,7 @@ from ..render.vertical import (
 )
 from ..storage.layout import StorageLayout
 from ..tts.engine import TTSConfig, make_tts
+from ..vision.model import ReframingPlan
 
 log = get_logger("pipeline.shorts")
 
@@ -536,6 +538,93 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     _chain(queue, short, "compose")
 
 
+def _smart_plan(
+    job: Job,
+    short: dict[str, Any],
+    candidate: Candidate,
+    source: dict[str, Any],
+    deps: ShortDeps,
+) -> tuple[ReframingPlan | None, dict[str, Any]]:
+    """Phase 5 smart framing: find this candidate's vision analysis and
+    build (or reuse) a subject-aware reframing plan.
+
+    ANY problem — missing analysis, corrupt artifact, unknown source
+    dimensions, unbuildable/invalid plan — degrades to the exact Phase 4
+    centered render (``plan=None``, render fingerprint unchanged). The
+    second tuple element is honest meta recorded on the short.
+    """
+    from ..media.scenes import ScenesDocument
+    from ..vision.model import ReframingPlanError, ReframingUnavailable, VisionAnalysis
+    from ..vision.reframing import ReframingConfig
+    from ..vision.service import build_reframing_plan
+
+    s = deps.settings
+    cfg = ReframingConfig(
+        max_center_velocity=s.reframing_max_center_velocity,
+        ema_alpha=s.reframing_ema_alpha,
+        min_track_frames=s.reframing_min_track_frames,
+    )
+    analysis: VisionAnalysis | None = None
+    for art in deps.artifacts.list_for_source(short["source_id"]):
+        if art.kind != "vision-analysis":
+            continue
+        if art.meta.get("candidate_id") != candidate.candidate_id:
+            continue
+        if not art.storage_path or not Path(art.storage_path).is_file():
+            continue
+        try:
+            analysis = VisionAnalysis.model_validate(
+                json.loads(Path(art.storage_path).read_text()))
+            break
+        except Exception:  # noqa: BLE001 — corrupt artifact → fallback
+            continue
+    if analysis is None:
+        return None, {"framing": "centered-fallback",
+                      "framing_reason": "no vision analysis for candidate"}
+
+    video = (source.get("media_info") or {}).get("video") or {}
+    sw, sh = video.get("width"), video.get("height")
+    if not sw or not sh:
+        return None, {"framing": "centered-fallback",
+                      "framing_reason": "source dimensions unknown"}
+
+    scenes: ScenesDocument | None = None
+    s_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
+    if s_art is not None and s_art.storage_path and Path(
+            s_art.storage_path).is_file():
+        try:
+            scenes = ScenesDocument.model_validate(
+                json.loads(Path(s_art.storage_path).read_text()))
+        except Exception:  # noqa: BLE001 — scenes optional for the plan
+            scenes = None
+
+    paths = deps.storage.project_paths(short["project_id"])
+    try:
+        plan = build_reframing_plan(
+            analysis,
+            source_width=sw,
+            source_height=sh,
+            output_width=s.render_width,
+            output_height=s.render_height,
+            scenes=scenes,
+            cfg=cfg,
+            project_id=short["project_id"],
+            job_id=job.id,
+            source_id=short["source_id"],
+            source_sha256=source["sha256"],
+            artifact_repo=deps.artifacts,
+            plan_dir=paths.analysis / "vision" / candidate.candidate_id,
+        )
+    except (ReframingUnavailable, ReframingPlanError, ValueError,
+            OSError) as exc:
+        return None, {"framing": "centered-fallback",
+                      "framing_reason": f"plan build failed: {exc}"}
+    if plan is None:
+        return None, {"framing": "centered-fallback",
+                      "framing_reason": "no track eligible for reframing"}
+    return plan, {"framing": "smart", "plan_fingerprint": plan.fingerprint}
+
+
 def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
 
@@ -571,13 +660,25 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         audio_bitrate=deps.settings.render_audio_bitrate,
         gblur_sigma=deps.settings.render_gblur_sigma,
     )
+    # Phase 5: smart framing (opt-in). Any problem falls back to centered.
+    plan: ReframingPlan | None = None
+    framing_meta: dict[str, Any] = {}
+    if deps.settings.render_framing == "smart":
+        plan, framing_meta = _smart_plan(job, short, candidate, source, deps)
+
     # Full fingerprint covers render config + audio mix + source + range.
-    fp = stable_fingerprint({
+    # The plan fingerprint is added ONLY when a valid plan is used, so
+    # centered renders (Phase 4, or smart-without-plan fallback — identical
+    # output) keep bit-identical fingerprints and reuse across modes.
+    fp_payload: dict[str, Any] = {
         "render": render_cfg.fingerprint(),
         "audio_fingerprint": short.get("audio_fingerprint"),
         "source_sha256": source["sha256"],
         "range": [candidate.start_s, candidate.end_s],
-    })
+    }
+    if plan is not None:
+        fp_payload["reframing"] = plan.fingerprint
+    fp = stable_fingerprint(fp_payload)
 
     # Reuse: check artifact meta fingerprint matches.
     existing_art = _artifact_for(
@@ -587,7 +688,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         deps.shorts.set_stage_output(
             short["id"], render_fingerprint=fp,
             output_path=str(existing_art),
-            meta={"reused_path": str(existing_art)})
+            meta={"reused_path": str(existing_art), **framing_meta})
         deps.shorts.set_status(short["id"], "rendering")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
@@ -605,6 +706,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             audio_wav=mix_wav,
             out_path=out_path,
             cfg=render_cfg,
+            plan=plan,
         )
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
@@ -620,11 +722,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         checksum_sha256=checksum,
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
-        meta={"fingerprint": fp, "checksum": checksum[:12]},
+        meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta},
     )
     deps.shorts.set_stage_output(
         short["id"], render_fingerprint=fp, output_path=str(out_path),
-        meta={"checksum": checksum[:12]})
+        meta={"checksum": checksum[:12], **framing_meta})
     deps.shorts.set_status(short["id"], "rendering")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(out_path)})

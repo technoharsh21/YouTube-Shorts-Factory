@@ -12,6 +12,7 @@ Design documented in ADR-013.
 """
 
 from .candidates import (
+    CANDIDATE_JOB_TYPES,
     CANDIDATE_STAGE_ORDER,
     CandidateDeps,
     CandidateRunner,
@@ -33,6 +34,7 @@ from .stages import (
 __all__ = [
     "STAGE_ORDER",
     "CANDIDATE_STAGE_ORDER",
+    "CANDIDATE_JOB_TYPES",
     "SHORT_STAGE_ORDER",
     "StageDeps",
     "StageRunner",

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..candidates import chunking, dedup, ranking, scoring, signals, windows
-from ..candidates.model import Candidate
+from ..candidates.model import Candidate, CandidateSignals
 from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.repos import (
@@ -32,9 +32,11 @@ from ..db.repos import (
 from ..jobs.queue import JobQueue
 from ..jobs.runner import JobCancelledError, PipelineRunner
 from ..logging_setup import get_logger
+from ..media.ffmpeg import FFmpegService
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument
 from ..models import Job
+from ..storage.layout import StorageLayout
 
 log = get_logger("pipeline.candidates")
 
@@ -46,10 +48,17 @@ STAGE_ORDER = ("generate", "deduplicate", "evaluate", "score", "rank")
 #: Public alias (disambiguates from analysis STAGE_ORDER at import sites).
 CANDIDATE_STAGE_ORDER = STAGE_ORDER
 
+#: All job types the CandidateRunner handles. Phase 5 adds the OPTIONAL
+#: ``visualize`` stage (chained evaluate→visualize→score only when
+#: ``vision_enabled``); STAGE_ORDER stays the fixed 5-phase contract, so a
+#: vision-disabled run is byte-identical to Phase 3/4.
+CANDIDATE_JOB_TYPES = (*STAGE_ORDER, "visualize")
+
 STAGE_WEIGHT = {
     "generate": 0.20,
     "deduplicate": 0.10,
     "evaluate": 0.50,
+    "visualize": 0.10,
     "score": 0.10,
     "rank": 0.10,
 }
@@ -60,6 +69,7 @@ CANDIDATE_RUN_STATUS = {
     "generate": "generating",
     "deduplicate": "deduplicating",
     "evaluate": "evaluating",
+    "visualize": "visualizing",
     "score": "scoring",
     "rank": "ranking",
 }
@@ -83,6 +93,9 @@ class CandidateDeps:
     candidates: CandidateRepository
     ai_jobs: AiJobRepository
     settings: Settings
+    #: Optional: only the Phase 5 ``visualize`` stage needs media + storage.
+    media: FFmpegService | None = None
+    storage: StorageLayout | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -106,10 +119,11 @@ def _chain(
     project_id: str,
     source_id: str,
     pipeline: bool,
+    next_stage: str | None = None,
 ) -> None:
     if not pipeline:
         return
-    next_type = _next_stage(stage)
+    next_type = next_stage if next_stage is not None else _next_stage(stage)
     if next_type is None:
         log.info("candidate pipeline done", extra={"context": {"run_id": run_id}})
         return
@@ -128,6 +142,20 @@ def _chain(
             "context": {"run_id": run_id, "stage": next_type}})
     except ValueError:
         log.debug("pipeline stage already queued: %s", key)
+
+
+def _chain_after_evaluate(
+    queue: JobQueue,
+    run_id: str,
+    run: dict[str, Any],
+    pipeline: bool,
+    deps: CandidateDeps,
+) -> None:
+    """Evaluate-stage routing (Part 24): vision enabled → optional
+    ``visualize`` stage; disabled → straight to ``score`` like Phase 3."""
+    _chain(queue, run_id, "evaluate", run["project_id"], run["source_id"],
+           pipeline,
+           next_stage="visualize" if deps.settings.vision_enabled else None)
 
 
 def _load_transcript(
@@ -384,8 +412,8 @@ def handle_evaluate(
             "context": {"run_id": run_id}})
         deps.runs.set_counts(run_id, {"evaluated": 0, "eval_failures": 0})
         _report(queue, job.id, "evaluate", 1.0)
-        _chain(queue, run_id, "evaluate", run["project_id"],
-               run["source_id"], job.input.get("pipeline", False))
+        _chain_after_evaluate(queue, run_id, run,
+                              job.input.get("pipeline", False), deps)
         queue.complete(job.id, {"run_id": run_id, "evaluated": 0})
         return
 
@@ -406,8 +434,10 @@ def handle_evaluate(
             "eval_note": "ai_provider=none — deterministic-only ranking",
         })
         _report(queue, job.id, "evaluate", 1.0)
-        _chain(queue, run_id, "evaluate", run["project_id"],
-               run["source_id"], job.input.get("pipeline", False))
+        # Vision evidence is independent of the AI provider — the
+        # deterministic-only path still visualizes when enabled.
+        _chain_after_evaluate(queue, run_id, run,
+                              job.input.get("pipeline", False), deps)
         queue.complete(job.id, {
             "run_id": run_id, "evaluated": 0,
             "unevaluated": len(cands), "provider": "none",
@@ -469,12 +499,102 @@ def handle_evaluate(
         "prompt_chars_sent": total_prompt_chars,
     })
     _report(queue, job.id, "evaluate", 1.0)
-    _chain(queue, run_id, "evaluate", run["project_id"],
-           run["source_id"], job.input.get("pipeline", False))
+    _chain_after_evaluate(
+        queue, run_id, run, job.input.get("pipeline", False), deps)
     queue.complete(job.id, {
         "run_id": run_id, "evaluated": evaluated,
         "failures": failures, "prompt_chars": total_prompt_chars,
     })
+
+
+def handle_visualize(
+    job: Job, queue: JobQueue, deps: CandidateDeps
+) -> None:
+    """Phase 5 optional stage: deterministic visual signals per candidate.
+
+    Runs ONLY when ``vision_enabled``. Failures are per-candidate and
+    non-fatal: a candidate whose analysis raises keeps honest ``None``
+    visual signals and the run continues (vision is evidence, never a
+    requirement). Completes by chaining to ``score``.
+    """
+    from ..vision.model import VisionError
+    from ..vision.service import run_vision_analysis
+
+    run_id = job.input.get("run_id", "")
+    if not run_id:
+        queue.fail(job.id, "visualize: run_id missing")
+        return
+    run = deps.runs.get(run_id)
+    if run is None:
+        queue.fail(job.id, f"visualize: unknown run {run_id}")
+        return
+    if deps.media is None or deps.storage is None:
+        queue.fail(job.id,
+                   "visualize: media/storage deps not wired into worker")
+        return
+    deps.runs.set_status(run_id, "visualizing")
+
+    source = deps.sources.get(run["source_id"])
+    if source is None or not source.sha256:
+        queue.fail(job.id, f"visualize: source unavailable {run['source_id']}")
+        return
+
+    cands = deps.candidates.list_for_run(
+        run_id, statuses=("proposed", "evaluated"))
+    scenes = _load_scenes(deps, run["source_id"])
+    paths = deps.storage.project_paths(run["project_id"])
+
+    analyzed = 0
+    failures = 0
+    for i, c in enumerate(cands):
+        _cancelled(queue, job.id)
+        art_dir = paths.analysis / "vision" / c.candidate_id
+        try:
+            analysis = run_vision_analysis(
+                deps.media,
+                video_path=Path(source.storage_path),
+                source_id=run["source_id"],
+                source_sha256=source.sha256,
+                candidate_id=c.candidate_id,
+                start_s=c.start_s,
+                end_s=c.end_s,
+                settings=deps.settings,
+                scenes=scenes,
+                project_id=run["project_id"],
+                job_id=job.id,
+                artifact_repo=deps.artifacts,
+                analysis_meta={"created_at": c.created_at.isoformat()},
+                art_dir=art_dir,
+            )
+        except (VisionError, ValueError, OSError) as exc:
+            # Honest gap: signals stay None, scoring renormalises around
+            # them. Logged, counted, never fabricated.
+            failures += 1
+            log.warning("vision analysis failed for candidate", extra={
+                "context": {"candidate": c.candidate_id,
+                            "error": str(exc)[:300]}})
+            continue
+        sig = c.signals or CandidateSignals()
+        sig.visual_interest = analysis.signals.visual_interest
+        sig.subject_presence = analysis.signals.subject_presence
+        sig.face_presence = analysis.signals.face_presence
+        sig.motion_score = analysis.signals.motion_score
+        sig.subject_count_max = analysis.signals.subject_count_max
+        c.signals = sig
+        deps.candidates.update(c)
+        analyzed += 1
+        _report(queue, job.id, "visualize", (i + 1) / max(1, len(cands)))
+
+    deps.runs.set_counts(run_id, {
+        "visualized": analyzed,
+        "vision_failures": failures,
+    })
+    _report(queue, job.id, "visualize", 1.0)
+    # _next_stage("evaluate") == "score" — visualize always continues to score.
+    _chain(queue, run_id, "evaluate", run["project_id"], run["source_id"],
+           job.input.get("pipeline", False))
+    queue.complete(job.id, {
+        "run_id": run_id, "analyzed": analyzed, "failures": failures})
 
 
 def handle_score(
@@ -555,6 +675,7 @@ _HANDLERS: dict[str, Any] = {
     "generate": handle_generate,
     "deduplicate": handle_deduplicate,
     "evaluate": handle_evaluate,
+    "visualize": handle_visualize,
     "score": handle_score,
     "rank": handle_rank,
 }

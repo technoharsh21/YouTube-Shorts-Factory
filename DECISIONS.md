@@ -149,3 +149,26 @@ configurable WPM — the AI never dictates timestamps here either. Expensive
 stages (TTS, mix, render) are fingerprint-keyed and idempotent: identical
 inputs reuse existing artifacts (including across shorts), so crash
 recovery never re-synthesizes completed work.
+
+## ADR-017 — Optional vision, geometry-only smart reframing
+Status: Accepted (Phase 5)
+
+See `docs/adr/ADR-017-optional-vision-smart-reframing.md`.
+
+Visual intelligence is opt-in (`vision_enabled=false`,
+`render_framing="centered"`, `vision_detector="none"` by default — with
+those defaults the pipeline is bit-identical to Phase 4, proven by
+sha-comparison tests). Detectors are local, CPU-only, download-free:
+frame-differencing motion (`basic`) and OpenCV's bundled Haar cascades
+(`haar`, face/person *presence only* — no recognition, no embeddings, no
+biometric information, ever). The reframing plan is a typed geometry
+document (normalized centers, integer pixel crop coords, timestamps, scene
+ids, fingerprint) — never a command: the renderer re-validates the plan and
+builds crop x/y expressions with its own piecewise-linear string builder
+from validated integers, embedded in its own argv array (no `shell=True`,
+no command strings or paths from AI). `visual_interest` is evidence-backed
+or honestly null (weight renormalises away, Phase 3 semantics preserved);
+trackers reset at scene cuts so temporal association never crosses a cut;
+`vision-analysis`/`reframing-plan` artifacts are fingerprint-keyed, and the
+plan fingerprint enters `render_fingerprint` only when a plan is actually
+used — smart-mode fallback renders stay byte-identical to Phase 4.

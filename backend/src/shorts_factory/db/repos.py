@@ -303,12 +303,17 @@ class ArtifactRepository:
             ).fetchone()
         return _row_to_artifact(row) if row else None
 
-    def list_for_source(self, source_id: str) -> list[Artifact]:
+    def list_for_source(
+        self, source_id: str, kind: str | None = None
+    ) -> list[Artifact]:
+        sql = "SELECT * FROM artifacts WHERE source_id=?"
+        params: list[Any] = [source_id]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " ORDER BY created_at"
         with self._db.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM artifacts WHERE source_id=? ORDER BY created_at",
-                (source_id,),
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
         return [_row_to_artifact(r) for r in rows]
 
     def list_for_job(self, job_id: str) -> list[Artifact]:

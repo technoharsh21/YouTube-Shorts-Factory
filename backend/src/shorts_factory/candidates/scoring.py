@@ -59,9 +59,15 @@ def _signal_values(candidate: Candidate) -> dict[str, float | None]:
         # Deterministic proxy: audio extracted + speech actually present.
         audio_clarity = 1.0 if (sig.audio_available and (sig.word_count or 0) > 0) else 0.0
 
+    # Phase 5: deterministic detector evidence takes precedence over any
+    # legacy AI-assigned value; vision off → both None → still "missing".
+    det_vis = sig.visual_interest if sig else None
+    ai_vis = ai_val("visual_interest")
+    visual_interest = det_vis if det_vis is not None else ai_vis
+
     return {
         "hook_strength": ai_val("hook_strength"),
-        "visual_interest": ai_val("visual_interest"),  # normally None (no visual AI)
+        "visual_interest": visual_interest,
         "audio_clarity": audio_clarity,
         "context_completeness": ai_val("context_completeness"),
         "novelty": ai_val("novelty"),
@@ -96,10 +102,20 @@ def score_candidate(
     penalty = (weights.duplicate_penalty * (overlap or 0.0))
 
     candidate.final_score = round(max(0.0, min(1.0, base - penalty)), 6)
+    det_vis = (
+        candidate.signals.visual_interest
+        if candidate.signals is not None else None)
+    ai_vis_raw = (candidate.ai_evaluation or {}).get("visual_interest")
+    ai_vis = float(ai_vis_raw) if isinstance(
+        ai_vis_raw, (int, float)) else None
+    vis_source = (
+        "detector" if det_vis is not None
+        else ("ai" if ai_vis is not None else None))
     breakdown: dict[str, Any] = {
         "weights": weights.model_dump(),
         "available_signals": available,
         "missing_signals": missing,
+        "visual_interest_source": vis_source,
         "weight_total_used": round(total_weight, 6),
         "base_score": round(base, 6),
         "duplicate_penalty": round(penalty, 6),
