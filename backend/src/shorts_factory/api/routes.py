@@ -1161,3 +1161,8 @@ router.include_router(openshorts_routes._os_projects)
 router.include_router(offline_routes._offline_projects)
 router.include_router(offline_routes._offline_pkgs)
 router.include_router(batch_routes.router)
+
+# Phase 12: VLM semantic understanding
+from . import vlm_routes  # noqa: F401, E402
+
+router.include_router(vlm_routes._vlm)

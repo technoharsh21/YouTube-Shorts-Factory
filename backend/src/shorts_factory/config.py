@@ -286,6 +286,44 @@ class Settings(BaseSettings):
     openshorts_max_wait_s: float = Field(default=3600.0, ge=60.0,
                                          le=86_400)
 
+    # VLM semantic understanding (Phase 12) — OPTIONAL, OFF by default.
+    # When vlm_enabled=false the pipeline is bit-identical to Phase 11.
+    vlm_enabled: bool = False
+    #: Provider: mock | openai-compatible | gemini
+    vlm_provider: str = "mock"
+    #: Model name passed to the provider
+    vlm_model: str = ""
+    #: Base URL for openai-compatible providers
+    vlm_base_url: str = ""
+    #: API key (SecretStr — never logged, never stored)
+    vlm_api_key: SecretStr | None = None
+    #: Maximum frames sent to VLM per call (bounded to avoid context overflow)
+    vlm_max_frames: int = Field(default=10, ge=1, le=50)
+    #: Seconds between frame samples (8s ≈ 7-8 frames per minute)
+    vlm_interval_s: float = Field(default=8.0, gt=0, le=60)
+    #: Maximum image width for VLM frames (downscaled before transfer)
+    vlm_max_image_width: int = Field(default=1024, ge=256, le=1920)
+    #: JPEG quality for VLM frames (2=near-lossless, 31=high compression)
+    vlm_image_quality: int = Field(default=2, ge=2, le=31)
+    #: Maximum bytes per frame image
+    vlm_max_image_bytes: int = Field(
+        default=2 * 1024 * 1024, ge=10_000, le=10 * 1024 * 1024)
+    #: Maximum total frame bytes per VLM batch
+    vlm_max_total_frame_bytes: int = Field(
+        default=20 * 1024 * 1024, ge=100_000, le=100 * 1024 * 1024)
+    #: VLM max_retries (bounded, shared with text LLM)
+    vlm_max_retries: int = Field(default=2, ge=0, le=5)
+    #: VLM HTTP timeout per call (seconds)
+    vlm_timeout_s: float = Field(default=300.0, gt=0, le=1800)
+    #: Max batch size for VLM multi-candidate calls
+    vlm_batch_size: int = Field(default=8, ge=1, le=20)
+    #: Prefer semantic diversity in batch selection
+    vlm_prefer_semantic_diversity: bool = False
+    #: Semantic diversity bonus weight (added to selection_score)
+    vlm_semantic_diversity_bonus: float = Field(default=0.05, ge=0, le=0.2)
+    #: Semantic diversity penalty weight (subtracted from selection_score)
+    vlm_semantic_redundancy_penalty: float = Field(default=0.05, ge=0, le=0.2)
+
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).
     allowed_source_extensions: tuple[str, ...] = (

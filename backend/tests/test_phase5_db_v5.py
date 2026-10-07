@@ -67,7 +67,8 @@ def test_fresh_db_is_v5(tmp_path) -> None:
     # v7 (open_shorts_job) is additive — the v5 rebuild behaviour is unchanged.
     # v8 (offline_job) is additive — the v5 rebuild behaviour is unchanged.
     # v9 (batch tables) is additive — the v5 rebuild behaviour is unchanged.
-    assert LATEST_SCHEMA_VERSION == 9
+    # v10 (vision_analysis) is additive — the v5 rebuild behaviour is unchanged.
+    assert LATEST_SCHEMA_VERSION == 10
     assert db.is_healthy()
 
 
@@ -114,8 +115,9 @@ def test_v4_to_v5_preserves_rows(tmp_path) -> None:
 
     # Migrate the rest of the way (v5 then v6, additive YouTube tables).
     # v7 (external_job) and v8 (offline_job) and v9 (batch tables) are additive.
+    # v10 (vision_analysis) is additive.
     assert db.migrate() == LATEST_SCHEMA_VERSION
-    assert LATEST_SCHEMA_VERSION == 9
+    assert LATEST_SCHEMA_VERSION == 10
 
     with db.connect() as conn:
         run = conn.execute(

@@ -13,6 +13,8 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from shorts_factory.vlm.model import SemanticEvidence
+
 CandidateStatus = Literal[
     "proposed",    # generated, not yet deduplicated
     "duplicate",   # removed by deterministic dedup (kept for audit)
@@ -99,6 +101,8 @@ class Candidate(BaseModel):
     score_breakdown: dict[str, Any] | None = None
     rank: int | None = Field(default=None, ge=1)
     rejection_reason: str | None = None
+    #: Optional VLM semantic evidence (Phase 12). None when VLM is disabled.
+    visual_semantics: SemanticEvidence | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Candidate:

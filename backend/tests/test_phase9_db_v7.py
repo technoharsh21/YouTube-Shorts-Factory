@@ -94,7 +94,8 @@ def test_fresh_db_is_v7(tmp_path) -> None:
     assert db.migrate() == LATEST_SCHEMA_VERSION
     # v8 (offline_job) is additive — the v7 rebuild behaviour is unchanged.
     # v9 (batch tables) is additive — the v7 rebuild behaviour is unchanged.
-    assert LATEST_SCHEMA_VERSION == 9
+    # v10 (vision_analysis) is additive — the v7 rebuild behaviour is unchanged.
+    assert LATEST_SCHEMA_VERSION == 10
     assert db.is_healthy()
     tables = _table_names(db)
     assert {"youtube_schedule", "external_job"} <= tables

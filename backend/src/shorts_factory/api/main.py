@@ -54,6 +54,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_openshorts_service(db, queue, settings, storage)
         init_offline_service(db, queue, storage, settings)
         init_batch_service(db, queue, settings)
+        from .vlm_routes import init_vlm_routes
+        init_vlm_routes(db, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})

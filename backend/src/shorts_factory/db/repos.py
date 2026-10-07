@@ -1144,3 +1144,121 @@ class YouTubeUploadRepository:
         updated = self.get(upload_id)
         assert updated is not None
         return updated
+
+
+# ---------------------------------------------------------------------------
+# Phase 12: VLM semantic analysis persistence
+# ---------------------------------------------------------------------------
+
+
+class VisionAnalysisRepository:
+    """Persistence for VLM analysis results (schema v10)."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def upsert(
+        self,
+        *,
+        candidate_id: str,
+        source_id: str,
+        fingerprint: str,
+        provider: str,
+        model: str,
+        prompt_id: str,
+        prompt_version: int,
+        status: str,
+        result_json: dict[str, Any],
+        provenance_json: dict[str, Any],
+        frame_count: int,
+        failure_reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert or update a vision_analysis row. Idempotent by fingerprint."""
+        now = _utcnow_iso()
+        row_id = _new_id()
+        with self._db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO vision_analysis
+                  (id, candidate_id, source_id, fingerprint, provider, model,
+                   prompt_id, prompt_version, status, result_json, provenance_json,
+                   frame_count, failure_reason, created_at, updated_at)
+                VALUES
+                  (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(fingerprint) DO UPDATE SET
+                  status = excluded.status,
+                  result_json = excluded.result_json,
+                  provenance_json = excluded.provenance_json,
+                  frame_count = excluded.frame_count,
+                  failure_reason = excluded.failure_reason,
+                  updated_at = excluded.updated_at
+                """,
+                (row_id, candidate_id, source_id, fingerprint,
+                 provider, model, prompt_id, prompt_version,
+                 status, json.dumps(result_json), json.dumps(provenance_json),
+                 frame_count, failure_reason, now, now),
+            )
+        return self.get_by_fingerprint(fingerprint) or self.get_by_candidate(candidate_id)
+
+    def get_by_candidate(self, candidate_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM vision_analysis WHERE candidate_id = ?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (candidate_id,),
+            ).fetchone()
+        return _row_to_vision_analysis(row) if row else None
+
+    def get_by_fingerprint(self, fingerprint: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM vision_analysis WHERE fingerprint = ?",
+                (fingerprint,),
+            ).fetchone()
+        return _row_to_vision_analysis(row) if row else None
+
+    def list_for_source(self, source_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM vision_analysis WHERE source_id = ?"
+                " ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+        return [_row_to_vision_analysis(r) for r in rows]
+
+    def list_for_candidates(
+        self, candidate_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        if not candidate_ids:
+            return []
+        placeholders = ", ".join("?" * len(candidate_ids))
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM vision_analysis WHERE candidate_id IN ({placeholders})"
+                f" AND status = 'completed'"
+                f" ORDER BY created_at DESC",
+                candidate_ids,
+            ).fetchall()
+        return [_row_to_vision_analysis(r) for r in rows]
+
+
+def _row_to_vision_analysis(row: Any) -> dict[str, Any]:
+    if row is None:
+        return {}
+    return {
+        "id": row["id"],
+        "candidate_id": row["candidate_id"],
+        "source_id": row["source_id"],
+        "fingerprint": row["fingerprint"],
+        "provider": row["provider"],
+        "model": row["model"],
+        "prompt_id": row["prompt_id"],
+        "prompt_version": row["prompt_version"],
+        "status": row["status"],
+        "result": json.loads(row["result_json"]) if row["result_json"] else {},
+        "provenance": json.loads(row["provenance_json"]) if row["provenance_json"] else {},
+        "frame_count": row["frame_count"],
+        "failure_reason": row["failure_reason"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }

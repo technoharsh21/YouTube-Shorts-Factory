@@ -23,8 +23,9 @@ def _utcnow_iso() -> str:
 
 #: Ordered migrations: version -> SQL. Never edit an applied migration;
 #: append a new version instead.
-MIGRATIONS: dict[int, str] = {
-    1: """
+def _build_migrations() -> dict[int, str]:
+    return {
+        1: """
     CREATE TABLE projects (
         id            TEXT PRIMARY KEY,
         name          TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
@@ -347,7 +348,7 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX ix_youtube_uploads_short ON youtube_upload(short_id);
     """,
-    8: """
+    7: """
     -- Phase 10: offline AI computer workflow (ADR-022).
     -- One row per offline AI job. Follows the external_job pattern:
     -- fingerprint UNIQUE, sanitized request/result JSON, validated state machine.
@@ -393,7 +394,7 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_offline_job_run   ON offline_job(run_id);
     CREATE INDEX ix_offline_job_status ON offline_job(status);
     """,
-    9: """
+    8: """
     -- Phase 11: batch optimization / multi-Short generation.
     -- One batch coordinates N Shorts from one source using existing candidates.
     -- Batches are NOT a separate queue — individual shorts use the existing queue.
@@ -463,7 +464,7 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_short_batch_item_short   ON short_batch_item(short_id);
     CREATE INDEX ix_short_batch_item_status  ON short_batch_item(status);
     """,
-    7: """
+    9: """
     -- Phase 9: YouTube scheduling + external (OpenShorts) jobs (ADR-021).
 
     -- youtube_schedule: a PUBLISH PLAN pinned to one exact approved short
@@ -548,9 +549,44 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_external_job_project ON external_job(project_id);
     CREATE INDEX ix_external_job_status ON external_job(status);
     """,
-}
+    10: """
+    -- Phase 12: VLM semantic understanding (ADR-023).
+    -- Phase 12: VLM semantic understanding (ADR-023).
+    -- Persisted VLM analysis results for candidates. Not every candidate has
+    -- VLM analysis (VLM is optional and may fail). Stores sanitized JSON only —
+    -- no credentials, no source video bytes.
+    CREATE TABLE vision_analysis (
+        id                  TEXT PRIMARY KEY,
+        candidate_id        TEXT NOT NULL,
+        source_id          TEXT NOT NULL,
+        -- Deterministic fingerprint: sha256(source, candidate, frames, prompt,
+        -- provider, model). Same inputs → same row.
+        fingerprint        TEXT NOT NULL UNIQUE,
+        provider           TEXT NOT NULL,
+        model              TEXT NOT NULL,
+        prompt_id          TEXT NOT NULL,
+        prompt_version     INTEGER NOT NULL,
+        status             TEXT NOT NULL DEFAULT 'completed'
+                           CHECK (status IN ('completed','failed')),
+        -- Sanitized semantic JSON (validated before import, never unvalidated).
+        result_json        TEXT NOT NULL DEFAULT '{}',
+        -- Provenance: frame SHA-256s, sampling config, processing time,
+        -- created_at. NEVER: API keys, tokens, source video bytes.
+        provenance_json    TEXT NOT NULL DEFAULT '{}',
+        frame_count       INTEGER NOT NULL DEFAULT 0,
+        failure_reason    TEXT,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+    );
+    CREATE INDEX ix_vision_analysis_candidate ON vision_analysis(candidate_id);
+    CREATE INDEX ix_vision_analysis_source  ON vision_analysis(source_id);
+    CREATE INDEX ix_vision_analysis_fingerprint ON vision_analysis(fingerprint);
+    """
+    }
 
-LATEST_SCHEMA_VERSION = 9  # Phase 11
+
+MIGRATIONS: dict[int, str] = _build_migrations()
+LATEST_SCHEMA_VERSION = 10  # Phase 12
 
 
 @dataclass
