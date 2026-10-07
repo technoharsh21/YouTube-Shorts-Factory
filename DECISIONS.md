@@ -202,6 +202,17 @@ built entirely from validated pydantic `CaptionDocument`/`CaptionStyle`
 models — callers never pass raw ASS text; the `ass` FFmpeg filter is
 appended only when `subtitle_ass_path` is non-None.
 
+
+## ADR-020 — YouTube OAuth + Upload (Phase 8)
+Status: Accepted (Phase 8, 2026-10-07)
+
+See `docs/adr/ADR-020-youtube-oauth-upload.md`.
+
+Adds YouTube channel connection, resumable video upload, and thumbnail upload
+to Phase 7's review/approval gate. No new `ShortStatus`; `completed` stays
+terminal. Fernet-encrypted refresh tokens at rest (honest limitation documented).
+Upload idempotency via deterministic fingerprint. Thumbnail independent from
+video. No scheduling (Phase 9).
 ## ADR-019 — Review state in `meta_json`, one row per version, single publishability gate
 Status: Accepted (Phase 7)
 

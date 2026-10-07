@@ -1,0 +1,733 @@
+"""YouTube upload service (Phase 8, ADR-020 §4).
+
+Exposes typed exceptions so callers can surface specific errors.
+Never logs or returns raw access/refresh tokens.
+
+Upload flow:
+  1. API receives upload request → request_upload() validates, creates
+     upload record, enqueues youtube.upload job.
+  2. Worker runs handle_upload() → resumable upload with progress.
+  3. On success, handle_upload() enqueues youtube.thumbnail independently.
+  4. Worker runs handle_thumbnail() → thumbnails.set on YouTube.
+  5. Video and thumbnail steps may fail/retry independently.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import hashlib
+import secrets
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..config import Settings
+from ..db.database import Database
+from ..db.repos import ShortRepository, YouTubeConnectionRepository, YouTubeUploadRepository
+from ..jobs.queue import JobQueue
+from ..media.hashing import sha256_file
+from ..review.service import is_publishable
+from .errors import RETRYABLE_KINDS, YouTubeApiError
+from .keystore import TokenKeyStore, TokenStoreError
+from .model import UploadMetadata, upload_fingerprint
+
+if TYPE_CHECKING:
+    from .client import YouTubeClient
+
+# Minimum MP4 header bytes to read for ftyp validation.
+FTYP_CHECK_BYTES = 12
+
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+
+class UploadNotAllowed(Exception):
+    """The short failed the publishability gate."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__("; ".join(reasons))
+
+
+class UploadPreconditionError(Exception):
+    """Failed a precondition before upload (invalid MP4, etc.)."""
+
+
+# ---------------------------------------------------------------------------
+# OAuth state repository
+# ---------------------------------------------------------------------------
+
+
+class OAuthStateRepository:
+    """Single-use CSRF state stored server-side with TTL.
+
+    Raw value goes to the browser; only the SHA-256 hash is stored.
+    State is consumed atomically on callback.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(self, ttl_seconds: int) -> str:
+        raw = secrets.token_urlsafe(32)
+        expires = (
+            datetime.datetime.now(datetime.UTC)
+            + datetime.timedelta(seconds=ttl_seconds)
+        )
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO youtube_oauth_state"
+                " (state_hash, created_at, expires_at)"
+                " VALUES (?, ?, ?)",
+                (_hash_state(raw),
+                 _utcnow_iso(),
+                 expires.strftime("%Y-%m-%dT%H:%M:%SZ")),
+            )
+        return raw
+
+    def consume(self, raw_state: str) -> bool:
+        """Atomically consume one state. Returns True iff the state was
+        present, unused, and not expired."""
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE youtube_oauth_state"
+                " SET used_at=?"
+                " WHERE state_hash=? AND used_at IS NULL AND expires_at>?",
+                (_utcnow_iso(), _hash_state(raw_state), _utcnow_iso()))
+            return cur.rowcount == 1
+
+    def purge_expired(self) -> int:
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM youtube_oauth_state WHERE expires_at < ?",
+                (_utcnow_iso(),))
+            return cur.rowcount
+
+
+def _hash_state(raw: str) -> str:
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _utcnow_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+# ---------------------------------------------------------------------------
+# Upload service
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class YouTubeUploadService:
+    """High-level service wiring all YouTube operations."""
+
+    db: Database
+    queue: JobQueue
+    settings: Settings
+    client: YouTubeClient
+    upload_repo: YouTubeUploadRepository
+    conn_repo: YouTubeConnectionRepository
+    keystore: TokenKeyStore
+
+    # ------------------------------------------------------------------
+    # Connection management
+    # ------------------------------------------------------------------
+
+    def connect_url(self) -> str:
+        """URL for the browser to redirect to Google's consent screen.
+        In fake mode, redirects to the internal callback directly."""
+        from . import oauth
+
+        # A fresh single-use state is created for BOTH modes — fake mode
+        # exercises the exact same consume-on-callback path as real mode.
+        state_repo = OAuthStateRepository(self.db)
+        raw_state = state_repo.create(self.settings.yt_oauth_state_ttl_s)
+        state_repo.purge_expired()
+        if self.settings.yt_client == "fake":
+            return (
+                f"http://{self.settings.api_host}:{self.settings.api_port}"
+                f"/youtube/callback?code=FAKE_AUTH_CODE&state={raw_state}")
+        return oauth.build_auth_url(
+            client_id=self.settings.yt_client_id,
+            redirect_uri=self.settings.yt_redirect_uri,
+            scopes=self.settings.yt_oauth_scopes,
+            state=raw_state,
+        )
+
+    def complete_connect(self, code: str, raw_state: str) -> dict[str, Any]:
+        """Exchange auth code, verify channel, persist encrypted tokens."""
+        conn = self.conn_repo.get()
+        if conn and conn.get("status") == "connected":
+            raise YouTubeApiError(
+                "already connected; disconnect first to reconnect",
+                kind="unknown")
+
+        state_repo = OAuthStateRepository(self.db)
+        if not state_repo.consume(raw_state):
+            raise YouTubeApiError("invalid or expired OAuth state", kind="auth")
+
+        try:
+            # The client owns OAuth in BOTH modes — the fake client accepts
+            # FAKE_AUTH_CODE, the real one calls oauth.exchange_code with
+            # the configured client id/secret.
+            tokens = self.client.exchange_code(
+                code, self.settings.yt_redirect_uri)
+        except YouTubeApiError as exc:
+            if exc.kind in ("auth", "token_refresh"):
+                raise
+            raise YouTubeApiError(
+                f"token exchange failed: {exc}", kind="token_refresh") from exc
+
+        if not tokens.refresh_token:
+            raise YouTubeApiError(
+                "no refresh token returned — consent grant incomplete",
+                kind="auth")
+
+        expires_at = _iso_offset(seconds=tokens.expires_in)
+        try:
+            channel = self.client.list_my_channel(tokens.access_token)
+        except YouTubeApiError as exc:
+            if exc.kind == "auth":
+                raise YouTubeApiError(
+                    "connected but channel lookup failed (token may be stale)",
+                    kind="auth") from exc
+            raise
+
+        cred = {
+            "access_token": tokens.access_token,
+            "refresh_token": tokens.refresh_token,
+            "expires_at": expires_at,
+        }
+        blob = self.keystore.encrypt(cred)
+        self.conn_repo.set_connected(
+            credential_blob=blob,
+            key_source=self.keystore.key_source,
+            scopes=list(self.settings.yt_oauth_scopes),
+            access_token_expires_at=expires_at,
+            channel_id=channel.channel_id,
+            channel_title=channel.title,
+            channel_thumbnail_url=channel.thumbnail_url,
+        )
+        return self._connection_dict()
+
+    def disconnect(self) -> None:
+        conn = self.conn_repo.get()
+        if conn and conn.get("status") == "connected":
+            try:
+                cred = self.keystore.decrypt(conn["credential_blob"])
+                rt = cred.get("refresh_token")
+                if rt:
+                    with contextlib.suppress(YouTubeApiError):
+                        self.client.revoke(rt)
+            except TokenStoreError:
+                pass
+        self.conn_repo.set_disconnected()
+
+    def get_connection(self) -> dict[str, Any] | None:
+        conn = self.conn_repo.get()
+        if not conn or conn.get("status") != "connected":
+            return None
+        return self._connection_dict()
+
+    def get_access_token(self) -> str:
+        """Decrypt tokens, refresh proactively, return valid access token."""
+        conn = self.conn_repo.get()
+        if not conn or conn.get("status") != "connected":
+            raise YouTubeApiError("not connected", kind="auth")
+        try:
+            cred = self.keystore.decrypt(conn["credential_blob"])
+        except TokenStoreError as exc:
+            raise YouTubeApiError(
+                f"credential store error: {exc}", kind="auth") from exc
+
+        now_ts = _parse_ts(_utcnow_iso())
+        expires_ts = _parse_ts(conn.get("access_token_expires_at", ""))
+        if now_ts >= expires_ts - self.settings.yt_token_refresh_skew_s:
+            try:
+                tokens = self.client.refresh(cred["refresh_token"])
+            except YouTubeApiError as exc:
+                if exc.kind in ("auth", "token_refresh"):
+                    self.conn_repo.set_disconnected()
+                raise YouTubeApiError(
+                    f"token refresh failed: {exc}", kind="token_refresh") from exc
+            expires_at = _iso_offset(seconds=tokens.expires_in)
+            new_cred = {
+                "access_token": tokens.access_token,
+                "refresh_token": (
+                    tokens.refresh_token
+                    if tokens.refresh_token
+                    else cred["refresh_token"]),
+                "expires_at": expires_at,
+            }
+            blob = self.keystore.encrypt(new_cred)
+            self.conn_repo.set_credential(
+                credential_blob=blob,
+                access_token_expires_at=expires_at,
+            )
+            return tokens.access_token
+        return str(cred["access_token"])
+
+    def _connection_dict(self) -> dict[str, Any]:
+        conn = self.conn_repo.get()
+        if not conn:
+            return {"status": "disconnected"}
+        return {
+            "status": conn.get("status"),
+            "channel_id": conn.get("channel_id"),
+            "channel_title": conn.get("channel_title"),
+            "channel_thumbnail_url": conn.get("channel_thumbnail_url"),
+            "connected_at": conn.get("connected_at"),
+        }
+
+    # ------------------------------------------------------------------
+    # Upload request (API → queue)
+    # ------------------------------------------------------------------
+
+    def request_upload(
+        self,
+        short_id: str,
+        metadata: UploadMetadata,
+        *,
+        self_declared_made_for_kids: bool | None = None,
+    ) -> dict[str, Any]:
+        """Gate: is_publishable → MP4 check → fingerprint → idempotent record
+        → enqueue youtube.upload. Returns upload record info."""
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(short_id)
+        if not short:
+            raise ValueError(f"short {short_id} not found")
+
+        all_for_candidate = short_repo.list_for_candidate(
+            short.get("candidate_id", ""))
+        pub, reasons = is_publishable(short, all_for_candidate)
+        if not pub:
+            raise UploadNotAllowed(reasons)
+
+        video_path = short.get("output_path", "")
+        _validate_video(video_path)
+
+        checksum = sha256_file(Path(video_path))
+        version_meta = (short.get("meta") or {}).get("version") or {}
+        version_number = version_meta.get("version_number", 1)
+        fingerprint = upload_fingerprint(
+            short_id=short_id,
+            version_number=version_number,
+            video_checksum_sha256=checksum,
+            metadata=metadata,
+        )
+
+        existing = self.upload_repo.get_by_fingerprint(fingerprint)
+        if existing:
+            if existing["status"] == "uploaded":
+                return {
+                    "upload_id": existing["id"],
+                    "youtube_video_id": existing["youtube_video_id"],
+                    "status": "already_uploaded",
+                    "fingerprint": fingerprint,
+                }
+            if existing["status"] in ("pending", "uploading"):
+                return {
+                    "upload_id": existing["id"],
+                    "status": existing["status"],
+                    "fingerprint": fingerprint,
+                }
+            # failed → retry the SAME record (fingerprint is UNIQUE; a new
+            # insert would collide). Re-enqueue a fresh job for it.
+            self.upload_repo.set_status(existing["id"], "pending")
+            with contextlib.suppress(ValueError):
+                self.queue.enqueue(
+                    "youtube.upload",
+                    {"upload_id": existing["id"], "short_id": short_id},
+                    idempotency_key=f"youtube:{existing['id']}:video",
+                    max_attempts=2,
+                )
+            return {
+                "upload_id": existing["id"],
+                "status": "pending",
+                "fingerprint": fingerprint,
+            }
+
+        effective_made_for_kids = (
+            self_declared_made_for_kids
+            if self_declared_made_for_kids is not None
+            else metadata.self_declared_made_for_kids)
+        record = self.upload_repo.create(
+            short_id=short_id,
+            fingerprint=fingerprint,
+            title=metadata.title,
+            description=metadata.description,
+            tags=list(metadata.tags),
+            category_id=metadata.category_id,
+            privacy_status=metadata.privacy_status,
+            self_declared_made_for_kids=effective_made_for_kids,
+            video_checksum_sha256=checksum,
+        )
+        job_key = f"youtube:{record['id']}:video"
+        with contextlib.suppress(ValueError):
+            self.queue.enqueue(
+                "youtube.upload",
+                {"upload_id": record["id"], "short_id": short_id},
+                idempotency_key=job_key,
+                max_attempts=2,
+            )
+        return {
+            "upload_id": record["id"],
+            "status": "pending",
+            "fingerprint": fingerprint,
+        }
+
+    # ------------------------------------------------------------------
+    # Worker: video upload
+    # ------------------------------------------------------------------
+
+    def handle_upload(self, job: Any, queue: JobQueue) -> None:
+        """Execute one youtube.upload job. Calls queue.complete on success,
+        raises on retryable errors so the runner requeues."""
+        upload_id: str = job.input["upload_id"]
+        short_id: str = job.input["short_id"]
+
+        record = self.upload_repo.get(upload_id)
+        if not record:
+            raise ValueError(f"upload record {upload_id} not found")
+
+        # ---- state machine entry ----
+        if record["status"] == "uploaded":
+            # Already done (duplicate job): complete idempotently.
+            queue.complete(job.id, {
+                "status": "uploaded",
+                "youtube_video_id": record["youtube_video_id"],
+                "deduplicated": True,
+            })
+            return
+        if record["status"] == "failed":
+            if record.get("error_kind") not in RETRYABLE_KINDS:
+                raise YouTubeApiError(
+                    f"upload previously failed with non-retryable error"
+                    f" ({record.get('error_kind')}):"
+                    f" {record.get('failure_reason')}",
+                    kind=record.get("error_kind") or "unknown")
+            self.upload_repo.set_status(upload_id, "pending")
+
+        # ---- defense-in-depth gate: publishability + checksum ----
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(short_id)
+        if not short:
+            raise ValueError(f"short {short_id} not found")
+        all_for_candidate = short_repo.list_for_candidate(
+            short.get("candidate_id", ""))
+        pub, reasons = is_publishable(short, all_for_candidate)
+        if not pub:
+            reason = "publishability gate failed: " + "; ".join(reasons)
+            self.upload_repo.set_status(
+                upload_id, "failed", failure_reason=reason,
+                error_kind="permission")
+            raise UploadNotAllowed(reasons)
+
+        video_path = short.get("output_path", "")
+        if not video_path or not Path(video_path).is_file():
+            self.upload_repo.set_status(
+                upload_id, "failed",
+                failure_reason="output file not found", error_kind="unknown")
+            raise UploadPreconditionError(f"output file not found: {video_path}")
+
+        current_checksum = sha256_file(Path(video_path))
+        if current_checksum != record["video_checksum_sha256"]:
+            reason = ("video checksum mismatch — file changed since"
+                      " upload request")
+            self.upload_repo.set_status(
+                upload_id, "failed", failure_reason=reason,
+                error_kind="invalid_metadata")
+            raise UploadPreconditionError(reason)
+
+        # ---- start or resume ----
+        token = self.get_access_token()
+        video_bytes = Path(video_path).read_bytes()
+        total = len(video_bytes)
+        body = _build_body(record, self.settings.yt_default_language)
+
+        if record.get("resumable_uri"):
+            # A persisted session URI means a previous attempt got at least
+            # started: resume it (the official interrupted-upload procedure)
+            # instead of restarting from zero. Retryable failures leave the
+            # record at "pending" with the URI intact, so status is not the
+            # resume trigger — the URI is.
+            if record.get("status") != "uploading":
+                self.upload_repo.set_status(upload_id, "uploading")
+            uri = record["resumable_uri"]
+            status = self.client.query_resumable(token, uri, total)
+            if status.state == "done":
+                self._commit_upload(upload_id, job.id, queue, status.video)
+                return
+            if status.state == "not_found":
+                # Session expired — start fresh.
+                uri = self.client.start_resumable_upload(token, body, total)
+                self.upload_repo.set_resumable(
+                    upload_id, resumable_uri=uri, total_bytes=total)
+                pos = 0
+            else:
+                pos = status.bytes_received
+        else:
+            # New upload
+            self.upload_repo.set_status(upload_id, "uploading")
+            uri = self.client.start_resumable_upload(token, body, total)
+            self.upload_repo.set_resumable(
+                upload_id, resumable_uri=uri, total_bytes=total)
+            pos = 0
+
+        # ---- chunked transfer ----
+        video = self._upload_chunk_phase(
+            job, queue, upload_id, token, uri, video_bytes, total, pos)
+        self._commit_upload(upload_id, job.id, queue, video)
+
+    def _upload_chunk_phase(
+        self,
+        job: Any,
+        queue: JobQueue,
+        upload_id: str,
+        token: str,
+        uri: str,
+        video_bytes: bytes,
+        total: int,
+        pos: int,
+    ) -> dict[str, Any] | None:
+        """Send chunks; persist progress after each one. Raises after
+        recording the failure kind so the next attempt can resume."""
+        from ..jobs.runner import JobCancelledError
+
+        chunk_size = max(self.settings.yt_upload_chunk_bytes, 256 * 1024)
+        video: dict[str, Any] | None = None
+        try:
+            while pos < total:
+                if queue.is_cancelled(job.id):
+                    raise JobCancelledError(
+                        f"upload job {job.id} cancelled at {pos}/{total}")
+                chunk = video_bytes[pos:pos + chunk_size]
+                result = self.client.upload_chunk(
+                    token, uri, chunk, pos, total)
+                pos = max(pos, result.bytes_received)
+                queue.update_progress(job.id, pos / total)
+                self.upload_repo.set_bytes_sent(upload_id, pos)
+                if result.done:
+                    video = result.video
+                    break
+            if video is None:
+                # File fully sent but no 2xx resource yet — ask the session.
+                status = self.client.query_resumable(token, uri, total)
+                if status.state == "done":
+                    video = status.video
+                else:
+                    raise YouTubeApiError(
+                        f"upload incomplete at {pos}/{total}",
+                        kind="upload_interrupted")
+        except YouTubeApiError as exc:
+            if exc.retryable:
+                # Resume on the next attempt: session URI and bytes_sent
+                # are already persisted — nothing restarts from zero.
+                self.upload_repo.set_status(
+                    upload_id, "pending",
+                    failure_reason=str(exc)[:300], error_kind=exc.kind)
+            else:
+                self.upload_repo.set_status(
+                    upload_id, "failed",
+                    failure_reason=str(exc)[:300], error_kind=exc.kind)
+            raise
+        return video
+
+    def _commit_upload(
+        self,
+        upload_id: str,
+        job_id: str,
+        queue: JobQueue,
+        video: dict[str, Any] | None,
+    ) -> None:
+        yt_id = str((video.get("id") if video else None) or "")
+        self.upload_repo.set_uploaded(
+            upload_id,
+            youtube_video_id=yt_id,
+            youtube_response=_safe_response(video),
+        )
+        queue.complete(job_id, {
+            "status": "uploaded",
+            "youtube_video_id": yt_id,
+        })
+        self._enqueue_thumbnail(upload_id)
+
+    # ------------------------------------------------------------------
+    # Worker: thumbnail
+    # ------------------------------------------------------------------
+
+    def handle_thumbnail(self, job: Any, queue: JobQueue) -> None:
+        """Upload thumbnail for a completed video. Independent of video status."""
+        upload_id: str = job.input["upload_id"]
+        record = self.upload_repo.get(upload_id)
+        if not record:
+            queue.complete(job.id, {"status": "skipped", "reason": "not_found"})
+            return
+        thumb_status = record.get("thumbnail_status") or "none"
+        if thumb_status == "uploaded":
+            # Already done (duplicate/replayed job) — no second API call.
+            queue.complete(job.id, {"status": "uploaded", "deduplicated": True})
+            return
+        if record.get("status") != "uploaded" or not record.get("youtube_video_id"):
+            self._fail_thumbnail(upload_id, record, "video not yet uploaded")
+            queue.complete(job.id, {"status": "skipped", "reason": "not_uploaded"})
+            return
+
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(record["short_id"])
+        thumb_meta = (short.get("meta") or {}).get("thumbnail") if short else {}
+        if not thumb_meta or not thumb_meta.get("path"):
+            self._fail_thumbnail(upload_id, record, "no thumbnail on short")
+            queue.complete(job.id, {"status": "skipped", "reason": "no_thumbnail"})
+            return
+
+        thumb_path = Path(thumb_meta["path"])
+        if not thumb_path.is_file():
+            self._fail_thumbnail(
+                upload_id, record, f"thumbnail file not found: {thumb_path}")
+            queue.complete(job.id, {"status": "skipped", "reason": "no_thumbnail_file"})
+            return
+
+        # Follow THUMBNAIL_TRANSITIONS: none/failed → pending → uploading →
+        # uploaded|failed. A crash mid-upload left us at "uploading" — the
+        # thumbnails.set call is idempotent (replacing the image), so
+        # continuing from "uploading" is safe.
+        if thumb_status in ("none", "failed"):
+            self.upload_repo.set_thumbnail_status(upload_id, "pending")
+        if thumb_status != "uploading":
+            self.upload_repo.set_thumbnail_status(upload_id, "uploading")
+        try:
+            token = self.get_access_token()
+            thumb_bytes = thumb_path.read_bytes()
+            self.client.set_thumbnail(
+                token, record["youtube_video_id"], thumb_bytes)
+            self.upload_repo.set_thumbnail_status(upload_id, "uploaded")
+            queue.complete(job.id, {"status": "uploaded"})
+        except YouTubeApiError as exc:
+            self.upload_repo.set_thumbnail_status(
+                upload_id, "failed",
+                thumbnail_error=str(exc)[:300])
+            if exc.kind in {"auth", "token_refresh"}:
+                self.conn_repo.set_disconnected()
+            raise
+
+    def _fail_thumbnail(
+        self, upload_id: str, record: dict[str, Any], message: str
+    ) -> None:
+        """Record a thumbnail failure, routing through 'pending' when the
+        current state is 'none' (none → failed is not a legal transition)."""
+        current = record.get("thumbnail_status") or "none"
+        if current == "uploaded":
+            return
+        if current == "none":
+            self.upload_repo.set_thumbnail_status(upload_id, "pending")
+        self.upload_repo.set_thumbnail_status(
+            upload_id, "failed", thumbnail_error=message[:300])
+
+    def retry_thumbnail(self, upload_id: str) -> None:
+        """Enqueue a new thumbnail job for an existing uploaded video."""
+        record = self.upload_repo.get(upload_id)
+        if not record or record.get("status") != "uploaded":
+            raise ValueError("can only retry thumbnail for uploaded videos")
+        job_key = f"youtube:{upload_id}:thumbnail"
+        with contextlib.suppress(ValueError):
+            self.queue.enqueue(
+                "youtube.thumbnail",
+                {"upload_id": upload_id},
+                idempotency_key=job_key,
+                max_attempts=2,
+            )
+
+    def _enqueue_thumbnail(self, upload_id: str) -> None:
+        """Enqueue thumbnail job if short has a thumbnail."""
+        record = self.upload_repo.get(upload_id)
+        if not record:
+            return
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(record["short_id"])
+        if not short:
+            return
+        thumb_meta = (short.get("meta") or {}).get("thumbnail")
+        if not thumb_meta or not thumb_meta.get("path"):
+            return
+        job_key = f"youtube:{upload_id}:thumbnail"
+        with contextlib.suppress(ValueError):
+            self.queue.enqueue(
+                "youtube.thumbnail",
+                {"upload_id": upload_id},
+                idempotency_key=job_key,
+                max_attempts=2,
+            )
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _validate_video(video_path: str) -> None:
+    """Raise UploadPreconditionError if video is missing/invalid."""
+    if not video_path:
+        raise UploadPreconditionError("output path not set on short")
+    p = Path(video_path)
+    if not p.is_file():
+        raise UploadPreconditionError(f"output file not found: {video_path}")
+    size = p.stat().st_size
+    if size == 0:
+        raise UploadPreconditionError("output file is empty")
+    with p.open("rb") as f:
+        header = f.read(FTYP_CHECK_BYTES)
+    if len(header) < 8:
+        raise UploadPreconditionError("output file too small to be MP4")
+    if header[4:8] != b"ftyp":
+        raise UploadPreconditionError(
+            "output file is not a valid MP4 (missing ftyp box)")
+
+
+def _build_body(
+    record: dict[str, Any], default_language: str = "en"
+) -> dict[str, Any]:
+    tags = record.get("tags", [])
+    if isinstance(tags, list):
+        tags = tuple(tags)
+    meta = UploadMetadata(
+        title=record.get("title", "Untitled"),
+        description=record.get("description", ""),
+        tags=tuple(tags),
+        category_id=record.get("category_id", "22"),
+        privacy_status=record.get("privacy_status", "private"),
+        self_declared_made_for_kids=record.get("self_declared_made_for_kids"),
+    )
+    return meta.api_body(default_language=default_language)
+
+
+def _safe_response(video: dict[str, Any] | None) -> dict[str, Any]:
+    """Strip tokens/secrets from the YouTube video resource before storing."""
+    if not video or not isinstance(video, dict):
+        return {}
+    return {
+        k: v
+        for k, v in video.items()
+        if k in {
+            "kind", "id", "etag",
+            "snippet", "status",
+            "contentDetails", "statistics",
+        }
+    }
+
+
+def _iso_offset(*, seconds: int) -> str:
+    dt = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=seconds)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_ts(ts: str) -> float:
+    try:
+        return datetime.datetime.strptime(
+            ts, "%Y-%m-%dT%H:%M:%SZ").timestamp()
+    except (ValueError, TypeError):
+        return 0.0

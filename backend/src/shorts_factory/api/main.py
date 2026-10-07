@@ -46,6 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "will fail until installed")
         set_state(db, queue, storage, settings=settings,
                   ffmpeg_available=ffmpeg_ok)
+        from .youtube_routes import init_youtube_service
+        init_youtube_service(db, queue, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})

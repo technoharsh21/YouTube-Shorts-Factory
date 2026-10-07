@@ -76,6 +76,28 @@ type Publishable = {
   reasons: string[];
 };
 
+type YouTubeConnection = {
+  status: string;
+  channel_id?: string | null;
+  channel_title?: string | null;
+  channel_thumbnail_url?: string | null;
+  connected_at?: string | null;
+};
+
+type YouTubeUpload = {
+  id: string;
+  short_id: string;
+  status: string;
+  youtube_video_id?: string | null;
+  title?: string | null;
+  privacy_status?: string | null;
+  failure_reason?: string | null;
+  error_kind?: string | null;
+  thumbnail_status?: string | null;
+  thumbnail_error?: string | null;
+  created_at?: string | null;
+};
+
 type ShortVersions = Short[];
 
 // ---------------------------------------------------------------------------
@@ -326,6 +348,62 @@ export default function ShortDetailClient({
         .catch(() => null);
     }
   }, [shortId, review]);
+
+  // ---- YouTube (Phase 8): connection + uploads, always from the backend ----
+  const [ytConn, setYtConn] = useState<YouTubeConnection | null>(null);
+  const [ytUploads, setYtUploads] = useState<YouTubeUpload[] | null>(null);
+  const [ytTitle, setYtTitle] = useState("");
+  const [ytBusy, setYtBusy] = useState(false);
+  const [ytMsg, setYtMsg] = useState<string | null>(null);
+  const [ytError, setYtError] = useState<string | null>(null);
+
+  const loadYouTube = useCallback(() => {
+    void api<YouTubeConnection>("/youtube/status")
+      .then(setYtConn)
+      .catch(() => setYtConn({ status: "disconnected" }));
+    void api<YouTubeUpload[]>(`/shorts/${shortId}/youtube/uploads`)
+      .then(setYtUploads)
+      .catch(() => null);
+  }, [shortId]);
+
+  useEffect(() => {
+    loadYouTube();
+  }, [loadYouTube]);
+
+  async function uploadToYouTube() {
+    setYtBusy(true);
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      const qs = new URLSearchParams();
+      if (ytTitle.trim()) qs.set("title", ytTitle.trim());
+      await api(`/shorts/${shortId}/youtube/upload?${qs.toString()}`, {
+        method: "POST",
+      });
+      setYtMsg("Upload requested — the worker will report progress.");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+      loadYouTube();
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function retryThumbnail(uploadId: string) {
+    setYtBusy(true);
+    try {
+      await api(`/youtube/uploads/${uploadId}/retry-thumbnail`, {
+        method: "POST",
+      });
+      setYtMsg("Thumbnail retry requested.");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setYtBusy(false);
+    }
+  }
 
   // Init form from review
   useEffect(() => {
@@ -829,6 +907,110 @@ export default function ShortDetailClient({
             <p style={{ color: "crimson", fontSize: 13, marginTop: 8 }}>
               {actionError}
             </p>
+          )}
+
+          {/* ---- Publish to YouTube (server-authoritative gates) ---- */}
+          {short.status === "completed" && (
+            <div
+              style={{
+                marginTop: 24,
+                borderTop: "1px solid #ddd",
+                paddingTop: 16,
+              }}
+            >
+              <h3 style={{ fontSize: 14, marginBottom: 8 }}>
+                Publish to YouTube
+              </h3>
+              {!ytConn && <p style={{ color: "#888", fontSize: 13 }}>Loading…</p>}
+              {ytConn?.status !== "connected" && (
+                <p style={{ fontSize: 13 }}>
+                  Not connected.{" "}
+                  <a href="/settings#youtube">Connect YouTube in Settings</a>.
+                </p>
+              )}
+              {ytConn?.status === "connected" && !isPublishable && (
+                <p style={{ fontSize: 13, color: "#a60" }}>
+                  Upload disabled — this version is not publishable. See the
+                  reasons above.
+                </p>
+              )}
+              {ytConn?.status === "connected" && isPublishable && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <input
+                    value={ytTitle}
+                    onChange={(e) => setYtTitle(e.target.value)}
+                    placeholder="YouTube title (required)"
+                    maxLength={100}
+                    style={{ fontSize: 13, flex: 1 }}
+                  />
+                  <button onClick={uploadToYouTube} disabled={busy || ytBusy}>
+                    Upload to YouTube
+                  </button>
+                </div>
+              )}
+              {ytMsg && (
+                <p style={{ color: "green", fontSize: 13 }}>{ytMsg}</p>
+              )}
+              {ytError && (
+                <p style={{ color: "crimson", fontSize: 13 }}>{ytError}</p>
+              )}
+              {ytUploads && ytUploads.length > 0 && (
+                <table style={{ fontSize: 13, width: "100%", marginTop: 8 }}>
+                  <thead>
+                    <tr>
+                      <th align="left">Status</th>
+                      <th align="left">Video</th>
+                      <th align="left">Thumbnail</th>
+                      <th align="left">Created</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ytUploads.map((u) => (
+                      <tr key={u.id}>
+                        <td>
+                          {u.status}
+                          {u.failure_reason && (
+                            <span title={u.failure_reason} style={{ color: "crimson" }}>
+                              {" "}⚠ {u.error_kind}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {u.youtube_video_id ? (
+                            <a
+                              href={`https://www.youtube.com/watch?v=${u.youtube_video_id}`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {u.youtube_video_id}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
+                          {u.thumbnail_status ?? "none"}
+                          {u.thumbnail_status === "failed" && (
+                            <button
+                              onClick={() => retryThumbnail(u.id)}
+                              disabled={ytBusy}
+                              style={{ marginLeft: 6, fontSize: 12 }}
+                            >
+                              Retry
+                            </button>
+                          )}
+                        </td>
+                        <td>
+                          {u.created_at
+                            ? new Date(u.created_at).toLocaleString()
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           )}
         </div>
       )}

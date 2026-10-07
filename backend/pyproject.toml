@@ -12,6 +12,8 @@ dependencies = [
   "uvicorn[standard]>=0.32",
   "pydantic>=2.9",
   "pydantic-settings>=2.5",
+  # YouTube token encryption at rest (Phase 8, ADR-020): Fernet.
+  "cryptography>=42",
   "faster-whisper>=1.2",
   # faster-whisper 1.2 passes `metadata_errors=` to av.open(); PyAV 15+ removed it.
   "av>=12,<15",

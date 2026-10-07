@@ -1,11 +1,39 @@
 # Project Status
 
 ## Current Phase
-Phase 7 — Review, Approval & Short Editing Workflow (COMPLETE)
+Phase 8 — YouTube OAuth + Upload (COMPLETE)
 
 ## Current Task
-None. Phase 7 finished and verified; Phase 8 NOT started — awaiting
-explicit instruction (per Phase 7 boundary: STOP before Phase 8).
+None. Phase 8 finished and verified; Phase 9 NOT started — awaiting
+explicit instruction (per Phase 8 boundary: STOP before Phase 9).
+
+## Phase 8 Summary (YouTube OAuth + upload)
+
+Phase 8 adds YouTube channel connection, approved-short upload, thumbnail upload, resumable upload with crash recovery, and a basic publishing UI.
+
+**OAuth**: backend-driven auth-code flow; 32-byte state, sha256-hashed (single-use, 10-min TTL); redirect to `http://127.0.0.1:8750/youtube/callback`; no tokens in URL.
+
+**Token storage**: Fernet-encrypted refresh tokens at rest; key from `SSF_YT_TOKEN_KEY` env var (user-provided) or auto-created file at `<db dir>/secrets/youtube.key` (mode 0600); honest-limitation documented in keystore docstring and PHASE_8_REPORT.md.
+
+**Upload gate**: `review.service.is_publishable()` is called in `handle_upload()` — the backend NEVER trusts a frontend approval flag. Revoked approval mid-flight → `UploadNotAllowed` → `failed/permission`.
+
+**Resumable upload**: Google resumable-upload protocol; URI + byte offset persisted in `youtube_upload`; worker crash → fresh service resumes from `bytes_received`; fake enforces strict offset (wrong offset raises).
+
+**Idempotency**: `idempotency_key=youtube:{short_id}:video`; duplicate upload request returns `already_uploaded` + existing `youtube_video_id`; exactly one video ID per short version.
+
+**Thumbnail independence**: video stays `uploaded` even if thumbnail fails; retry via `POST /youtube/uploads/{id}/retry-thumbnail` (free idempotency key `youtube:{id}:thumbnail`).
+
+**Scopes**: `https://www.googleapis.com/auth/youtube.upload` + `youtube.readonly`.
+
+**Fake client**: `FakeYouTubeClient` in `youtube/fake.py`; strict offset enforcement, injectable `fail_next_chunks`/`fail_thumbnail`, cross-instance `_SESSIONS` dict for crash-recovery simulation.
+
+**API**: `GET /youtube/status`, `POST /youtube/connect`, `GET /youtube/callback`, `POST /youtube/disconnect`, `GET /youtube/channel`, `POST /shorts/{id}/youtube/upload`, `GET /shorts/{id}/youtube/uploads`, `GET /youtube/uploads/{id}`, `POST /youtube/uploads/{id}/retry-thumbnail`.
+
+**Schema v6**: adds `youtube_connection`, `youtube_oauth_state`, `youtube_upload` tables; no data migration required.
+
+**Test suite**: 109 new automated tests (77 units + 24 API + 8 pipeline); 3 E2E scenarios (24/24 FAKE steps covering spec §22 all 15 items); 1 opt-in smoke test (DISABLED by default); pytest total **626 passed, 2 skipped**.
+
+**Limits**: no scheduling, no OpenShorts, no analytics, no multi-channel, no renderer redesign.
 
 ## Phase 7 Summary (review, approval, versioning)
 
@@ -207,7 +235,6 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 8 (YouTube OAuth + upload, publishing gated by
-`review.service.is_publishable()`; then scheduling/analytics per
-DEVELOPMENT_PLAN).
-Do not start without explicit instruction.
+Phase 9 (scheduling + OpenShorts, per DEVELOPMENT_PLAN). Later: 10 Offline
+AI, 11 Batch optimization, 12 VLM semantics, 13 New AI models, 14 Renderer
+redesign. Do not start without explicit instruction.

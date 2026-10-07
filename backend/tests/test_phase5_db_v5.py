@@ -63,7 +63,8 @@ def _seed_parent(conn: sqlite3.Connection, run_id: str, status: str) -> None:
 def test_fresh_db_is_v5(tmp_path) -> None:
     db = Database(tmp_path / "db" / "fresh.db")
     assert db.migrate() == LATEST_SCHEMA_VERSION
-    assert LATEST_SCHEMA_VERSION == 5
+    # v6 (YouTube tables) is additive — the v5 rebuild behaviour is unchanged.
+    assert LATEST_SCHEMA_VERSION == 6
     assert db.is_healthy()
 
 
@@ -108,8 +109,9 @@ def test_v4_to_v5_preserves_rows(tmp_path) -> None:
             " ('c1','r_keep','p1','s1',?,0,6,6,'[\"s1\"]','selected',?)",
             ("a" * 64, now))
 
-    # Migrate the rest of the way to v5.
-    assert db.migrate() == 5
+    # Migrate the rest of the way (v5 then v6, additive YouTube tables).
+    assert db.migrate() == LATEST_SCHEMA_VERSION
+    assert LATEST_SCHEMA_VERSION == 6
 
     with db.connect() as conn:
         run = conn.execute(

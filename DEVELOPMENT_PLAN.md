@@ -11,7 +11,7 @@ Work strictly in phases. Stop after each phase and wait for the next instruction
 > Phase 10 (smart reframing) → executed **Phase 5**; captions/thumbnails
 > (inserted, no plan phase number) → executed **Phase 6**; plan Phase 11
 > (review + versioning) → executed **Phase 7**. Executed **Phase 8** = plan
-> Phase 14 (YouTube) — the next phase; the numbers between are re-sequenced by
+> Phase 14 (YouTube) — DONE as Phase 8; the numbers between are re-sequenced by
 > the project owner. Details in `CHANGELOG.md` and the `PHASE_*_REPORT.md`
 > files.
 
@@ -120,7 +120,7 @@ Do not rewrite working code.
 - self-hosted/legitimate clean output
 - no watermark-removal functionality
 
-## Phase 14 — YouTube ⏳ NEXT (executed as Phase 8)
+## Phase 14 — YouTube ✅ DONE (executed as Phase 8)
 - OAuth
 - metadata
 - upload

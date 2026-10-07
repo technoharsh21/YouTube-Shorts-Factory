@@ -1,5 +1,46 @@
 # Changelog
 
+
+## Phase 8 — YouTube OAuth + Upload (2026-10-07)
+
+Added:
+- `youtube/` module: OAuth state repo, Fernet keystore, typed `YouTubeClient`
+  Protocol + `GoogleYouTubeClient` + `FakeYouTubeClient`, `YouTubeApiError`
+  with kind taxonomy, resumable-upload runner, `YouTubeUploadService`.
+- OAuth 2.0 auth-code flow: 32-byte state, sha256-hashed, single-use,
+  10-min TTL; backend exchanges code server-side; no tokens in URL/response.
+- Fernet-encrypted refresh tokens at rest (honest limitation documented;
+  key from `SSF_YT_TOKEN_KEY` or auto-created file).
+- `review.service.is_publishable()` called in `handle_upload()` — backend never
+  trusts frontend approval. Revoked approval mid-flight raises `UploadNotAllowed`.
+- Google resumable upload: URI + byte offset persisted; crash recovery via fresh
+  service resuming from `bytes_received`.
+- Upload fingerprint = sha256(short_id, version, checksum, title, desc, tags,
+  privacy). Duplicate request returns existing `youtube_video_id`.
+- Thumbnail (`thumbnails.set`) independent: video stays `uploaded` if thumbnail
+  fails; retry via `POST /youtube/uploads/{id}/retry-thumbnail`.
+- FakeYouTubeClient: in-package, strict byte-offset enforcement, injectable
+  `fail_next_chunks`/`fail_thumbnail`, cross-instance `_SESSIONS` dict for
+  crash-recovery simulation. `SSF_YT_CLIENT=fake` default.
+- 9 API routes; no tokens in any response or log.
+- Schema v6: `youtube_connection` (singleton), `youtube_oauth_state`,
+  `youtube_upload` (fingerprint UNIQUE constraint). Works on fresh DB and v5.
+- `youtube.upload` + `youtube.thumbnail` job types; CompositeRunner handles both.
+- Settings: `SSF_YT_CLIENT`, `SSF_YT_CLIENT_ID`, `SSF_YT_CLIENT_SECRET`,
+  `SSF_YT_REDIRECT_URI`, `SSF_YT_WEB_URL`, `SSF_YT_TOKEN_KEY`,
+  `SSF_YT_DEFAULT_PRIVACY`, `SSF_YT_DEFAULT_CATEGORY_ID`,
+  `SSF_YT_DEFAULT_LANGUAGE`, `SSF_YT_UPLOAD_CHUNK_BYTES`,
+  `SSF_YT_TOKEN_REFRESH_SKEW_S`, `SSF_YT_OAUTH_STATE_TTL_S`.
+- Opt-in real smoke test (DISABLED by default); 109 automated tests;
+  3 E2E scenarios (28/28 FAKE steps).
+
+Changed:
+- `model.py` `api_body`: `selfDeclaredMadeForKids` moved from snippet to status
+  block (snippet properties are read-only; videos.insert rejects unknown fields).
+- `service.py` + `model.py`: `datetime.utcnow()` → `datetime.now(datetime.UTC)`.
+
+Limits: no scheduling, no OpenShorts, no analytics, no multi-channel.
+
 ## Phase 7 — Review, Approval & Short Editing Workflow (2026-10-29)
 
 Added:

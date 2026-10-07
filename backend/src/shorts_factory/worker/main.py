@@ -20,6 +20,8 @@ from ..db.repos import (
     CandidateRunRepository,
     ShortRepository,
     SourceVideoRepository,
+    YouTubeConnectionRepository,
+    YouTubeUploadRepository,
 )
 from ..jobs.queue import JobQueue
 from ..jobs.runner import PipelineRunner, TestRunner
@@ -38,6 +40,14 @@ from ..pipeline import (
     StageRunner,
 )
 from ..storage.layout import StorageLayout
+from ..youtube import (
+    YOUTUBE_JOB_TYPES,
+    UploadDeps,
+    UploadRunner,
+    YouTubeUploadService,
+)
+from ..youtube.fake import make_youtube_client
+from ..youtube.keystore import TokenKeyStore
 
 log = get_logger("worker.main")
 
@@ -56,11 +66,13 @@ class CompositeRunner(PipelineRunner):
         stage_runner: StageRunner,
         candidate_runner: CandidateRunner | None = None,
         short_runner: ShortRunner | None = None,
+        upload_runner: UploadRunner | None = None,
     ) -> None:
         self._test = test_runner
         self._stages = stage_runner
         self._candidates = candidate_runner
         self._shorts = short_runner
+        self._uploads = upload_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
@@ -69,6 +81,8 @@ class CompositeRunner(PipelineRunner):
             await self._candidates.run(job, queue)
         elif job.type in SHORT_JOB_TYPES and self._shorts is not None:
             await self._shorts.run(job, queue)
+        elif job.type in YOUTUBE_JOB_TYPES and self._uploads is not None:
+            await self._uploads.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -117,12 +131,30 @@ async def amain(settings: Settings) -> None:
         media=media,
     )
 
+    conns = YouTubeConnectionRepository(db)
+    conns.ensure_singleton()
+
     def make_runner() -> PipelineRunner:
+        # ``upload_runner`` is bound below, before the queue starts
+        # consuming — the closure resolves it lazily by design.
         return CompositeRunner(
             TestRunner(), StageRunner(deps),
-            CandidateRunner(candidate_deps), ShortRunner(short_deps))
+            CandidateRunner(candidate_deps), ShortRunner(short_deps),
+            upload_runner)
 
     queue = JobQueue(db, settings, make_runner=make_runner)
+    upload_service = YouTubeUploadService(
+        db=db,
+        queue=queue,
+        settings=settings,
+        client=make_youtube_client(settings),
+        upload_repo=YouTubeUploadRepository(db),
+        conn_repo=conns,
+        keystore=TokenKeyStore(
+            settings, settings.resolved_db_path().parent / "secrets"),
+    )
+    upload_runner = UploadRunner(
+        UploadDeps(settings=settings, service=upload_service))
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

@@ -154,9 +154,9 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (through Phase 7, 2026-10-29)
+## Implementation status (through Phase 8, 2026-10-07)
 
-Implemented per ADR-010/011/012/013/014/015/016/017/018/019:
+Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
 
 - `apps/web` — Next.js (App Router, TypeScript) UI. `/projects` (list/create)
   and `/projects/[id]` (source import, media info, Start Analysis, live
@@ -190,11 +190,13 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019:
     `CandidateRunner` (blocking work in `asyncio.to_thread` for both).
     Startup recovery requeues jobs left RUNNING by a crash.
 - `backend/src/shorts_factory/` modules: `config`, `logging_setup`,
-  `storage/layout`, `db/database` (migrations to schema **v5**: v3 source size,
+  `storage/layout`, `db/database` (migrations to schema **v6**: v3 source size,
   sha256 index, `jobs.source_id`, `artifacts.source_id`/`meta_json` and the
   `candidate_runs`/`candidates`/`ai_jobs` tables; v4 the `shorts` table; v5
   rebuilds `candidate_runs` to widen its status CHECK with `visualizing` —
-  review and versioning need no table, they live in `shorts.meta_json`),
+  review and versioning need no table, they live in `shorts.meta_json`; v6
+  adds the additive `youtube_connection` (singleton), `youtube_oauth_state`
+  and `youtube_upload` tables, ADR-020),
   `db/repos`, `models`, `jobs/queue`, `jobs/runner`, `api/`, `worker/`,
   plus Phase 2's `media/` and `pipeline/`, and Phase 3's
   `candidates/` and `ai/`:
@@ -346,4 +348,11 @@ caption-aware renderer, two sidecar job types, API endpoints + UI columns.
 Built in Phase 7: server-authoritative review state machine + typed checklist,
 single computed `is_publishable()` gate, row-per-version lineage,
 regenerate/edit-script editing loops, review dashboard with native `<video>`
-preview, schema v5.)
+preview, schema v5.
+Built in Phase 8: YouTube OAuth + upload (ADR-020) — backend-driven auth-code
+flow with single-use hashed OAuth state, Fernet-encrypted refresh tokens,
+`is_publishable()` enforced server-side before every upload, resumable upload
+with persisted session URI/offset (crash recovery), fingerprint idempotency
+(one video ID per approved version), independent thumbnail upload,
+`FakeYouTubeClient` behind the client Protocol for every automated test,
+schema v6.)

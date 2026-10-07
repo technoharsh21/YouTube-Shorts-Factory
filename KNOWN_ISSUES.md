@@ -67,6 +67,30 @@
 - discovered date: 2026-10-09.
 - status: documented, resolved in the E2E script.
 
+
+## YouTube token storage: key file alongside DB
+- description: Refresh tokens are Fernet-encrypted at rest. The encryption key
+  lives in `<db_parent>/secrets/youtube.key` (mode 0600, gitignored) or the
+  `SSF_YT_TOKEN_KEY` env var. The key file is on the same filesystem as the DB.
+  An attacker with filesystem read access to both files can decrypt the tokens.
+- impact: Protects against accidental DB-dump/backup reading (git commit, backup
+  archive). Does NOT protect against filesystem compromise.
+- workaround: Use filesystem permissions (mode 0600 on key file and DB directory,
+  restrict to application user). Alternatively, mount key file from separate
+  encrypted volume.
+- status: documented limitation; no mitigation within Phase 8 scope.
+- discovered: 2026-10-07.
+
+## YouTube custom thumbnail: phone-verified channel required
+- description: `thumbnails.set` requires phone-verified YouTube channel. Accounts
+  without phone verification receive 403 Forbidden.
+- impact: Thumbnail upload fails with `kind=thumbnail` error. Video upload succeeds.
+  The failure is recorded and surfaced via `thumbnail_status` and API.
+- workaround: Verify the channel via YouTube Studio → Settings. Retry thumbnail
+  via `POST /youtube/uploads/{id}/retry-thumbnail`.
+- status: documented; YouTube enforces this outside the application.
+- discovered: 2026-10-07.
+
 For every discovered issue record:
 - description
 - impact

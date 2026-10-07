@@ -228,4 +228,16 @@ Notes:
 - `score_breakdown_json` records exactly which signals were missing and
   how weights renormalised, so "which signal caused the ranking" is
   answerable from the DB alone.
+
+
+## YouTube uploads (Phase 8)
+
+Each `youtube_upload` row records: `id`, `short_id`, `version_number`,
+`video_checksum_sha256`, `fingerprint` (deterministic hash of immutable inputs),
+`youtube_video_id`, `created_at`, `updated_at`, `privacy_status`,
+`thumbnail_status`.
+
+NEVER in provenance: access token, refresh token, client secret,
+`credential_blob`, `resumable_uri`.
+
 - API keys never appear in any table, log line, or artifact.

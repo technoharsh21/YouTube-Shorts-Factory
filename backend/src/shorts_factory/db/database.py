@@ -279,6 +279,74 @@ MIGRATIONS: dict[int, str] = {
 
     PRAGMA foreign_keys=ON;
     """,
+    6: """
+    -- Phase 8: YouTube OAuth + upload.
+    -- youtube_connection: singleton row (id=1) holding encrypted credentials.
+    CREATE TABLE youtube_connection (
+        id                       INTEGER PRIMARY KEY CHECK (id = 1),
+        status                   TEXT NOT NULL DEFAULT 'disconnected'
+                                  CHECK (status IN ('disconnected','connected')),
+        channel_id               TEXT,
+        channel_title            TEXT,
+        channel_thumbnail_url    TEXT,
+        scopes_json              TEXT NOT NULL DEFAULT '[]',
+        -- Fernet-encrypted JSON: {"access_token","refresh_token","expires_at"}
+        credential_blob          TEXT NOT NULL,
+        -- 'env' if key came from SSF_YT_TOKEN_KEY, 'keyfile' if auto-generated
+        key_source               TEXT NOT NULL DEFAULT 'keyfile',
+        access_token_expires_at  TEXT,
+        connected_at             TEXT,
+        updated_at               TEXT,
+        revoked_at               TEXT
+    );
+
+    -- OAuth state: sha256(raw) is stored so raw state never touches DB.
+    -- Single-use + TTL prevents replay attacks.
+    CREATE TABLE youtube_oauth_state (
+        state_hash   TEXT PRIMARY KEY,   -- sha256(raw_state)
+        created_at  TEXT NOT NULL,
+        expires_at  TEXT NOT NULL,
+        used_at     TEXT                -- NULL until consumed
+    );
+
+    -- youtube_upload: immutable-ish, token-free record of an upload attempt.
+    CREATE TABLE youtube_upload (
+        id                             TEXT PRIMARY KEY,
+        short_id                       TEXT NOT NULL REFERENCES shorts(id),
+        -- Fingerprint: sha256(short_id, version, checksum, title, description,
+        -- tags_json, category_id, privacy_status, self_declared_made_for_kids).
+        -- Access tokens excluded. Deterministic and immutable.
+        fingerprint                    TEXT NOT NULL UNIQUE,
+        status                         TEXT NOT NULL DEFAULT 'pending'
+                                       CHECK (status IN ('pending','uploading',
+                                                         'uploaded','failed')),
+        youtube_video_id               TEXT,
+        title                          TEXT NOT NULL,
+        description                    TEXT NOT NULL,
+        tags_json                      TEXT NOT NULL,
+        category_id                    TEXT NOT NULL DEFAULT '22',
+        privacy_status                 TEXT NOT NULL DEFAULT 'private',
+        self_declared_made_for_kids   INTEGER,
+        video_checksum_sha256          TEXT NOT NULL,
+        -- Resumable upload state — survives worker crashes.
+        resumable_uri                 TEXT,
+        bytes_sent                    INTEGER NOT NULL DEFAULT 0,
+        total_bytes                   INTEGER NOT NULL DEFAULT 0,
+        failure_reason                TEXT,
+        error_kind                    TEXT,
+        thumbnail_status               TEXT NOT NULL DEFAULT 'none'
+                                       CHECK (thumbnail_status IN
+                                              ('none','pending','uploading',
+                                               'uploaded','failed')),
+        thumbnail_error               TEXT,
+        thumbnail_completed_at        TEXT,
+        created_at                    TEXT NOT NULL,
+        updated_at                    TEXT NOT NULL,
+        -- Safe subset of YouTube API response: no tokens, no secrets.
+        youtube_response_json          TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX ix_youtube_uploads_short ON youtube_upload(short_id);
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)

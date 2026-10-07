@@ -216,6 +216,33 @@ class Settings(BaseSettings):
     #: Narration "hook" window for the narration-hook strategy.
     thumbnail_hook_window_s: float = Field(default=8.0, gt=0, le=60)
 
+    # YouTube OAuth + upload (Phase 8). Credentials are configuration only —
+    # never committed, never logged. ``yt_client=fake`` selects the in-package
+    # scripted client so tests and local development never touch YouTube.
+    yt_client: Literal["google", "fake"] = "fake"
+    #: OAuth2 client credentials from Google Cloud Console (Desktop-app type
+    #  credentials work without a secret; the secret stays a SecretStr).
+    yt_client_id: str = ""
+    yt_client_secret: SecretStr | None = None
+    #: Must exactly match a redirect URI registered in Google Cloud Console.
+    yt_redirect_uri: str = "http://127.0.0.1:8750/youtube/callback"
+    #: Base URL of the web UI — the OAuth callback redirects the browser here
+    #  (a RELATIVE tail only; never an attacker-supplied absolute URL).
+    yt_web_url: str = "http://localhost:3000"
+    #: Fernet key (base64) used to encrypt stored refresh tokens. When unset,
+    #  a key is auto-generated at storage/secrets/youtube.key (mode 0600).
+    yt_token_key: SecretStr | None = None
+    yt_default_privacy: Literal["public", "unlisted", "private"] = "private"
+    #: YouTube video category id (22 = People & Blogs).
+    yt_default_category_id: str = "22"
+    yt_default_language: str = "en"
+    #: Resumable-upload chunk size; MUST be a multiple of 256 KiB.
+    yt_upload_chunk_bytes: int = Field(default=8 * 1024 * 1024, ge=262_144)
+    #: Refresh the access token this many seconds before its stated expiry.
+    yt_token_refresh_skew_s: int = Field(default=60, ge=0, le=300)
+    #: Seconds an OAuth ``state`` stays valid (single-use either way).
+    yt_oauth_state_ttl_s: int = Field(default=600, ge=30, le=3600)
+
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).
     allowed_source_extensions: tuple[str, ...] = (
@@ -277,6 +304,16 @@ class Settings(BaseSettings):
             max_width_ratio=self.caption_max_width_ratio,
             char_width_factor=self.caption_char_width_factor,
             line_height_factor=self.caption_line_height_factor,
+        )
+
+    @property
+    def yt_oauth_scopes(self) -> tuple[str, ...]:
+        """Verified scopes (accounts.google.com/.well-known/openid-configuration).
+        ``youtube.force-ssl`` is NOT covered by ``youtube.upload`` — both needed."""
+        return (
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.readonly",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
         )
 
     @property

@@ -835,3 +835,312 @@ class ShortRepository:
         with self._db.connect() as conn:
             conn.execute(
                 f"UPDATE shorts SET {', '.join(sets)} WHERE id = ?", args)
+
+
+#: Upload lifecycle (Phase 8, ADR-020). ``uploaded`` is terminal; retry of a
+#: ``failed`` upload goes back through ``pending`` (never straight to
+#: ``uploading``) so every attempt passes the same gates. Crash recovery
+#: moves ``uploading`` back to ``pending`` — the persisted resume state
+#: (resumable_uri/bytes_sent) decides where the next attempt continues.
+UPLOAD_TRANSITIONS: dict[str, set[str]] = {
+    "pending": {"uploading", "failed"},
+    "uploading": {"uploaded", "failed", "pending"},
+    "failed": {"pending"},
+    "uploaded": set(),
+}
+
+#: Thumbnail lifecycle — independent of the video status (a thumbnail
+#: failure never reverts an ``uploaded`` video, same discipline as the
+#: Phase 6 thumbnail job: the sidecar can fail, the core result stands).
+THUMBNAIL_TRANSITIONS: dict[str, set[str]] = {
+    "none": {"pending"},
+    "pending": {"uploading", "failed"},
+    "uploading": {"uploaded", "failed"},
+    "failed": {"pending"},
+    "uploaded": set(),
+}
+
+
+class YouTubeConnectionRepository:
+    """Singleton (id=1) row holding the OAuth connection.
+
+    ``credential_blob`` is opaque here on purpose: only the youtube
+    keystore encrypts/decrypts it. This repository never interprets tokens.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def ensure_singleton(self) -> None:
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO youtube_connection"
+                " (id, status, credential_blob, key_source, updated_at)"
+                " VALUES (1, 'disconnected', '', 'keyfile', ?)"
+                " ON CONFLICT(id) DO NOTHING",
+                (_utcnow_iso(),),
+            )
+
+    def get(self) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM youtube_connection WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        return {
+            "status": row["status"],
+            "channel_id": row["channel_id"],
+            "channel_title": row["channel_title"],
+            "channel_thumbnail_url": row["channel_thumbnail_url"],
+            "scopes": json.loads(row["scopes_json"]),
+            "credential_blob": row["credential_blob"],
+            "key_source": row["key_source"],
+            "access_token_expires_at": row["access_token_expires_at"],
+            "connected_at": row["connected_at"],
+            "updated_at": row["updated_at"],
+            "revoked_at": row["revoked_at"],
+        }
+
+    def set_connected(
+        self,
+        *,
+        credential_blob: str,
+        key_source: str,
+        scopes: list[str],
+        access_token_expires_at: str | None,
+        channel_id: str | None,
+        channel_title: str | None,
+        channel_thumbnail_url: str | None,
+    ) -> dict[str, Any]:
+        self.ensure_singleton()
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_connection SET status = 'connected',"
+                " channel_id = ?, channel_title = ?,"
+                " channel_thumbnail_url = ?, scopes_json = ?,"
+                " credential_blob = ?, key_source = ?,"
+                " access_token_expires_at = ?, connected_at = ?,"
+                " updated_at = ?, revoked_at = NULL WHERE id = 1",
+                (channel_id, channel_title, channel_thumbnail_url,
+                 json.dumps(scopes), credential_blob, key_source,
+                 access_token_expires_at, now, now),
+            )
+        conn_row = self.get()
+        assert conn_row is not None
+        return conn_row
+
+    def set_credential(
+        self,
+        *,
+        credential_blob: str,
+        access_token_expires_at: str | None,
+    ) -> None:
+        """Token refresh persistence — replaces ONLY the encrypted blob and
+        its expiry. Channel fields and status are untouched."""
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_connection SET credential_blob = ?,"
+                " access_token_expires_at = ?, updated_at = ? WHERE id = 1",
+                (credential_blob, access_token_expires_at, _utcnow_iso()),
+            )
+
+    def set_disconnected(self) -> None:
+        """Wipe every credential byte; keep the row for a future reconnect."""
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_connection SET status = 'disconnected',"
+                " channel_id = NULL, channel_title = NULL,"
+                " channel_thumbnail_url = NULL, scopes_json = '[]',"
+                " credential_blob = '', key_source = 'keyfile',"
+                " access_token_expires_at = NULL, connected_at = NULL,"
+                " revoked_at = ?, updated_at = ? WHERE id = 1",
+                (now, now),
+            )
+
+
+class YouTubeUploadRepository:
+    """Upload records (Phase 8). Token-free by schema: there is no column
+    that could hold one, so a record can never leak one."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        *,
+        short_id: str,
+        fingerprint: str,
+        title: str,
+        description: str,
+        tags: list[str],
+        category_id: str,
+        privacy_status: str,
+        self_declared_made_for_kids: bool | None,
+        video_checksum_sha256: str,
+    ) -> dict[str, Any]:
+        upload_id = _new_id()
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO youtube_upload (id, short_id, fingerprint,"
+                " status, title, description, tags_json, category_id,"
+                " privacy_status, self_declared_made_for_kids,"
+                " video_checksum_sha256, created_at, updated_at)"
+                " VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (upload_id, short_id, fingerprint, title, description,
+                 json.dumps(tags), category_id, privacy_status,
+                 (None if self_declared_made_for_kids is None
+                  else int(self_declared_made_for_kids)),
+                 video_checksum_sha256, now, now),
+            )
+        upload = self.get(upload_id)
+        assert upload is not None
+        return upload
+
+    def get(self, upload_id: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM youtube_upload WHERE id = ?", (upload_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "short_id": row["short_id"],
+            "fingerprint": row["fingerprint"],
+            "status": row["status"],
+            "youtube_video_id": row["youtube_video_id"],
+            "title": row["title"],
+            "description": row["description"],
+            "tags": json.loads(row["tags_json"]),
+            "category_id": row["category_id"],
+            "privacy_status": row["privacy_status"],
+            "self_declared_made_for_kids": (
+                None if row["self_declared_made_for_kids"] is None
+                else bool(row["self_declared_made_for_kids"])),
+            "video_checksum_sha256": row["video_checksum_sha256"],
+            "resumable_uri": row["resumable_uri"],
+            "bytes_sent": row["bytes_sent"],
+            "total_bytes": row["total_bytes"],
+            "failure_reason": row["failure_reason"],
+            "error_kind": row["error_kind"],
+            "thumbnail_status": row["thumbnail_status"],
+            "thumbnail_error": row["thumbnail_error"],
+            "thumbnail_completed_at": row["thumbnail_completed_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "youtube_response": json.loads(row["youtube_response_json"]),
+        }
+
+    def get_by_fingerprint(self, fingerprint: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM youtube_upload WHERE fingerprint = ?",
+                (fingerprint,),
+            ).fetchone()
+        return self.get(row["id"]) if row else None
+
+    def list_for_short(self, short_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM youtube_upload WHERE short_id = ?"
+                " ORDER BY created_at, id",
+                (short_id,),
+            ).fetchall()
+        return [u for r in rows if (u := self.get(r["id"])) is not None]
+
+    def set_status(
+        self,
+        upload_id: str,
+        status: str,
+        *,
+        failure_reason: str | None = None,
+        error_kind: str | None = None,
+    ) -> dict[str, Any]:
+        upload = self.get(upload_id)
+        if upload is None:
+            raise KeyError(f"youtube upload {upload_id} not found")
+        allowed = UPLOAD_TRANSITIONS.get(upload["status"], set())
+        if status not in allowed:
+            raise ValueError(
+                f"invalid upload transition {upload['status']!r}"
+                f" -> {status!r}")
+        with self._db.connect() as conn:
+            # A fresh attempt clears the previous failure so a retried
+            # upload never shows a stale reason.
+            conn.execute(
+                "UPDATE youtube_upload SET status = ?, failure_reason = ?,"
+                " error_kind = ?, updated_at = ? WHERE id = ?",
+                (status, failure_reason, error_kind, _utcnow_iso(), upload_id),
+            )
+        updated = self.get(upload_id)
+        assert updated is not None
+        return updated
+
+    def set_resumable(
+        self, upload_id: str, *, resumable_uri: str, total_bytes: int
+    ) -> None:
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_upload SET resumable_uri = ?, total_bytes = ?,"
+                " updated_at = ? WHERE id = ?",
+                (resumable_uri, total_bytes, _utcnow_iso(), upload_id),
+            )
+
+    def set_bytes_sent(self, upload_id: str, bytes_sent: int) -> None:
+        """Durably record chunk progress — this is what makes an interrupted
+        upload resumable instead of restarted."""
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_upload SET bytes_sent = ?, updated_at = ?"
+                " WHERE id = ?",
+                (bytes_sent, _utcnow_iso(), upload_id),
+            )
+
+    def set_uploaded(
+        self, upload_id: str, *, youtube_video_id: str,
+        youtube_response: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_upload SET status = 'uploaded',"
+                " youtube_video_id = ?, youtube_response_json = ?,"
+                " failure_reason = NULL, error_kind = NULL, updated_at = ?"
+                " WHERE id = ?",
+                (youtube_video_id, json.dumps(youtube_response), now,
+                 upload_id),
+            )
+        updated = self.get(upload_id)
+        assert updated is not None
+        return updated
+
+    def set_thumbnail_status(
+        self,
+        upload_id: str,
+        thumbnail_status: str,
+        *,
+        thumbnail_error: str | None = None,
+    ) -> dict[str, Any]:
+        upload = self.get(upload_id)
+        if upload is None:
+            raise KeyError(f"youtube upload {upload_id} not found")
+        allowed = THUMBNAIL_TRANSITIONS.get(upload["thumbnail_status"], set())
+        if thumbnail_status not in allowed:
+            raise ValueError(
+                f"invalid thumbnail transition"
+                f" {upload['thumbnail_status']!r} -> {thumbnail_status!r}")
+        with self._db.connect() as conn:
+            conn.execute(
+                "UPDATE youtube_upload SET thumbnail_status = ?,"
+                " thumbnail_error = ?, thumbnail_completed_at = ?,"
+                " updated_at = ? WHERE id = ?",
+                (thumbnail_status, thumbnail_error,
+                 _utcnow_iso() if thumbnail_status in ("uploaded", "failed")
+                 else None, _utcnow_iso(), upload_id),
+            )
+        updated = self.get(upload_id)
+        assert updated is not None
+        return updated

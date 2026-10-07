@@ -48,7 +48,7 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 7, 2026-10-29)
+## Current implementation (Phase 8, 2026-10-07)
 
 Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
 shorts rendering trigger/detail; Shorts page shows Captions and Thumbnail
@@ -56,11 +56,13 @@ columns; other routes placeholder) + `backend` (Python). Entry points:
 `ssf-api` (FastAPI :8750), `ssf-worker` (CompositeRunner: test handlers +
 five analysis stages + five candidate stages + six short stages + two
 Phase 6 sidecar jobs).
-State: SQLite (WAL, schema v5: `shorts` table ADR-016 + `candidate_runs`
+State: SQLite (WAL, schema v6: `shorts` table ADR-016 + `candidate_runs`
 status CHECK widened in v5) with migrations; persistent job queue with 6-state
 machine, retries, cancellation, idempotency, stale-recovery (ADR-012). No
-Phase 6 migration required; Phase 7's only schema change is v5 (the Phase 5
+Phase 6 migration required; Phase 7's only schema change was v5 (the Phase 5
 `visualizing` CHECK fix) — review + versioning live in `shorts.meta_json`.
+Phase 8 adds v6: the additive `youtube_connection`, `youtube_oauth_state`,
+`youtube_upload` tables (ADR-020).
 Media intelligence (Phase 2, see `PHASE_2_REPORT.md`): SHA-256 source ingest
 with content dedupe → FFmpeg/ffprobe service (argument arrays only) →
 16 kHz mono WAV extraction → faster-whisper CPU int8 transcription →
@@ -192,6 +194,16 @@ Test/provider labels always honest (REAL/MOCK/SKIPPED).
 - explicit publishing approval
 - resumable/idempotent processing
 
+
+YouTube OAuth + upload (Phase 8, ADR-020):
+- Backend-driven auth-code flow; sha256-hashed single-use OAuth state (10-min TTL).
+- Fernet-encrypted refresh tokens at rest (honest limitation documented).
+- `is_publishable()` gate in `handle_upload()` — backend never trusts frontend approval.
+- Google resumable upload protocol; URI + byte offset persisted; worker crash → resume.
+- Upload fingerprint = sha256(short_id, version, checksum, title, desc, tags, privacy).
+- Duplicate request → return existing `youtube_video_id`; exactly one per short version.
+- Thumbnail (`thumbnails.set`) independent: video stays `uploaded` if thumbnail fails.
+- `SSF_YT_CLIENT=fake` (default) for all tests; real client opt-in via env var.
 ## Before every coding session
 
 Read:

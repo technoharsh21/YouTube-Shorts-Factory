@@ -289,3 +289,42 @@ class PublishableResponse(BaseModel):
     short_id: str
     publishable: bool
     reasons: list[str] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# YouTube (Phase 8)
+# ---------------------------------------------------------------------------
+
+
+class YouTubeConnectionStatusResponse(BaseModel):
+    status: str  # connected | disconnected
+    channel_id: str | None = None
+    channel_title: str | None = None
+    channel_thumbnail_url: str | None = None
+    connected_at: str | None = None
+
+
+class YouTubeChannelResponse(BaseModel):
+    channel_id: str
+    channel_title: str
+    channel_thumbnail_url: str | None = None
+    connected_at: str | None = None
+
+
+class YouTubeUploadResponse(BaseModel):
+    id: str
+    short_id: str
+    status: str
+    youtube_video_id: str | None = None
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    category_id: str | None = None
+    privacy_status: str | None = None
+    failure_reason: str | None = None
+    error_kind: str | None = None
+    thumbnail_status: str | None = None
+    thumbnail_error: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    youtube_response: dict[str, Any] = Field(default_factory=dict)

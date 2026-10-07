@@ -151,6 +151,16 @@ between, and makes that decision explicit, typed, and unskippable:
   answer to "may this go out": completed AND newest version for its
   candidate AND approved AND the MP4 exists. It reports *why not* as
   reasons, so the UI badge and future publishing code cannot drift apart.
+
+
+## YouTube upload gate (Phase 8)
+
+`is_publishable(short, versions)` is the single server-authoritative gate.
+Upload never trusts the frontend. A revoked approval mid-flight raises
+`UploadNotAllowed` → `failed/permission`. The upload fingerprint (sha256 of
+immutable inputs, no tokens) prevents accidental duplicate videos for the same
+approved version.
+
 - **Fixing is a new version, not an edit.** Regeneration and script edits
   create a new row (feedback folded into `requirements.custom_instruction`,
   or a pre-seeded human script starting at `time`), so an approval always
