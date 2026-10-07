@@ -328,3 +328,83 @@ class YouTubeUploadResponse(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     youtube_response: dict[str, Any] = Field(default_factory=dict)
+
+
+class YouTubeScheduleCreate(BaseModel):
+    """Scheduling request: wall-clock parts + IANA timezone. The server
+    normalizes to UTC — the client never sends a UTC timestamp, so there is
+    no silent client-side conversion (ADR-021 §Timezone handling)."""
+
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    timezone: str = Field(min_length=1, max_length=64)
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    category_id: str | None = None
+    self_declared_made_for_kids: bool | None = None
+
+
+class YouTubeScheduleResponse(BaseModel):
+    id: str
+    short_id: str
+    version_number: int
+    upload_id: str | None = None
+    youtube_video_id: str | None = None
+    state: str
+    scheduled_at_utc: str
+    timezone: str
+    privacy_status: str
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    category_id: str | None = None
+    failure_reason: str | None = None
+    error_kind: str | None = None
+    published_at: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class YouTubeScheduleCreateResponse(BaseModel):
+    schedule: YouTubeScheduleResponse
+    created: bool
+
+
+class OpenShortsStatusResponse(BaseModel):
+    """Connectivity view — enabled flag + reachability. Base URL is
+    user-configured (not secret); the API key never appears."""
+
+    enabled: bool
+    reachable: bool
+    detail: str = ""
+
+
+class OpenShortsProcessRequest(BaseModel):
+    source_id: str
+    output_format: str = Field(
+        default="auto",
+        pattern=r"^(auto|vertical|horizontal|square)$")
+
+
+class ExternalJobResponse(BaseModel):
+    id: str
+    provider: str
+    project_id: str
+    external_job_id: str | None = None
+    status: str
+    request: dict[str, Any] | None = None
+    result: dict[str, Any] | None = None
+    imported_source_ids: list[str] = Field(default_factory=list)
+    failure_reason: str | None = None
+    error_kind: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    submitted_at: str | None = None
+    completed_at: str | None = None
+
+
+class OpenShortsProcessResponse(BaseModel):
+    external_job: ExternalJobResponse
+    created: bool
+    retried: bool

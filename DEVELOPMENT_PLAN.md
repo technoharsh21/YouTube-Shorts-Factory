@@ -115,17 +115,20 @@ Do not rewrite working code.
 - removable-media workflow
 - offline validation
 
-## Phase 13 — OpenShorts Provider
-- optional provider
-- self-hosted/legitimate clean output
-- no watermark-removal functionality
+## Phase 13 — OpenShorts Provider ✅ DONE (executed as Phase 9, 2026-10-07, see PHASE_9_REPORT.md / ADR-021)
+- optional provider ✅ (`SSF_OPENSHORTS_ENABLED=false` default; typed Protocol + fake)
+- self-hosted/legitimate clean output ✅ (public HTTP surface only, contracts
+  verified against `references/openshorts-main`; validate-before-import;
+  watermarks/attribution preserved byte-identical)
+- no watermark-removal functionality ✅ (no strip/edit/re-encode path exists)
 
-## Phase 14 — YouTube ✅ DONE (executed as Phase 8)
-- OAuth
-- metadata
-- upload
-- schedule
-- retry
+## Phase 14 — YouTube ✅ DONE (OAuth/metadata/upload/retry executed as Phase 8; schedule executed as Phase 9)
+- OAuth ✅ (Phase 8)
+- metadata ✅ (Phase 8)
+- upload ✅ (Phase 8, resumable + crash recovery)
+- schedule ✅ (Phase 9: private+publishAt, verified publication, version
+  pinning, cancel updates YouTube too, worker polling — no external cron)
+- retry ✅ (Phase 8 upload retry + Phase 9 schedule retry_wait/re-arm)
 - approval gate ✅ ALREADY BUILT (Phase 7) — upload code must call
   `review.service.is_publishable()` and must not re-derive or bypass it.
 

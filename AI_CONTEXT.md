@@ -48,7 +48,43 @@ Transfer is via USB/HDD/SSD.
 - Qwen/Gemini/Ollama
 - SQLite now (ADR-011), PostgreSQL later if multi-user/cloud
 
-## Current implementation (Phase 8, 2026-10-07)
+## Current implementation (Phase 9, 2026-10-07)
+
+Phase 9 (see `PHASE_9_REPORT.md`, ADR-021) adds two independent capabilities.
+**OpenShorts integration** (`external/` module): optional external/self-hosted
+clip processing behind the `OpenShortsClient` Protocol (`HttpOpenShortsClient`
+stdlib-urllib + `FakeOpenShortsClient`); contracts inspected from
+`references/openshorts-main/app.py` (`/health`, `/api/process` with the
+`acknowledged` content-rights gate, `/api/status/{job_id}`, `/videos/*` clip
+downloads). Path-confined transport (only `/api/*` + provider-returned
+`/videos/*`; absolute/traversal/percent-decoded-traversal/NUL rejected),
+self-generated local filenames, output VALIDATED before import (MP4 `ftyp`
+magic, codec allow-list, dims, duration, SHA-256) then registered via
+`SourceIngestor` (content dedupe). Watermarks/attribution preserved
+byte-identical; `needs_confirmation` never auto-forced; API key `SecretStr`,
+never logged/returned. `external_job` table (fingerprint UNIQUE) + the ONE
+durable queue (`external.process` job type, poll-in-handler, bounded retries)
+— no second queue; duplicates reuse the row + provider job id.
+**YouTube scheduling** (`youtube_schedule` table): publication state machine
+(`scheduled → processing → awaiting_publish → published`; `retry_wait`,
+`cancelled`, `failed`) separate from the upload lifecycle; upload `private` +
+`status.publishAt`, YouTube flips public, we VERIFY via `videos.list`
+(verify-only; `not_due_yet` does not burn attempts). Version pinning: UNIQUE
+fingerprint (short_id, version_number, checksum, metadata, UTC time, privacy) +
+partial unique index (one active schedule per exact version); execution
+re-checks completed+approved+version+checksum server-side. Cancel updates local
++ YouTube (privacy→private, publishAt omitted), never deletes. Worker polling
+only (no external cron). Client sends wall-clock parts + IANA zone; the server
+alone computes UTC. UI: review-page publication status (Not uploaded/Uploaded/
+Scheduled/Published/Failed) + state-gated actions + scheduling dialog
+(local + UTC + browser-local preview, server authoritative); Settings OpenShorts
+card (Enabled/Base URL/Test Connection; key never exposed). Schema **v7**
+(additive). 78 new tests → **704 passed, 2 skipped**; ruff + mypy strict
+(95 files) + tsc clean. One production fix: fast provider (completed before
+`processing` observed) no longer causes an illegal `submitted → importing`
+transition.
+
+## Previous implementation (Phase 8, 2026-10-07)
 
 Monorepo: `apps/web` (Projects UI wired to API incl. candidate table +
 shorts rendering trigger/detail; Shorts page shows Captions and Thumbnail

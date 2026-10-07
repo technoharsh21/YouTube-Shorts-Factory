@@ -237,3 +237,29 @@ Regeneration reuses the existing AI path by folding reviewer feedback into
 `requirements.custom_instruction`; script edits pre-seed the narration and
 start the job at `time`, so invalidation is downstream-only. Bundled schema v5
 widens the `candidate_runs` status CHECK (Phase 5 `visualizing` latent bug).
+
+## ADR-021 — OpenShorts external jobs + YouTube publication state machine
+Status: Accepted (Phase 9, 2026-10-07)
+
+See `docs/adr/ADR-021-open-shorts-and-youtube-scheduling.md`.
+
+OpenShorts is an OPTIONAL external processing source behind a typed
+`OpenShortsClient` Protocol (contracts inspected from
+`references/openshorts-main`, never assumed). One durable queue stays the ONLY
+queue: `external.process` jobs poll/submit/import inside the existing queue with
+bounded retries; `external_job.fingerprint` (UNIQUE) makes duplicates reuse the
+same row + provider job id. Provider output is validated (MP4 magic, codec,
+dims, duration, checksum) and root-confined BEFORE `SourceIngestor` import —
+external output is never trusted blindly. Watermarks/attribution preserved
+byte-identical; `needs_confirmation` never auto-forced; API key is `SecretStr`,
+never logged or returned.
+
+Scheduling extends Phase 8 without touching the upload path: `youtube_schedule`
+owns a PUBLICATION lifecycle separate from the upload lifecycle — upload
+`private` + `status.publishAt`, YouTube flips it public, we VERIFY via
+`videos.list` (verify-only, worker polling, no external cron). Version pinning
+(short_id + version_number + checksum inside a UNIQUE fingerprint, plus a
+partial unique index for one active schedule per exact version) means a newer
+version can never silently replace what was scheduled. Cancellation updates
+local state AND YouTube (privacy→private, publishAt cleared) and never deletes.
+Wall-clock parts + IANA zone travel to the server; the server alone computes UTC.

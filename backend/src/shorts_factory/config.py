@@ -243,6 +243,49 @@ class Settings(BaseSettings):
     #: Seconds an OAuth ``state`` stays valid (single-use either way).
     yt_oauth_state_ttl_s: int = Field(default=600, ge=30, le=3600)
 
+    # YouTube scheduling (Phase 9, ADR-021). Scheduling uploads the video as
+    # PRIVATE with ``status.publishAt`` set (official semantics: publishAt is
+    # only valid while privacyStatus is private; at the scheduled time YouTube
+    # itself flips the video to public — we never rely on a local timer to
+    # publish, we VERIFY the flip via videos.list).
+    #: How often the worker scans for due/pending schedules (seconds).
+    #: Deterministic index-backed query, not a busy poll (ADR-021 §Worker).
+    yt_schedule_poll_interval_s: float = Field(default=60.0, ge=5.0, le=3600)
+    #: Upload lead time: start the upload this many seconds BEFORE the
+    #: scheduled publish time so YouTube has time to process the video
+    #: (processing takes minutes; publishing at the scheduled time is only
+    #: reliable if the upload finished well before it).
+    yt_schedule_lead_s: int = Field(default=3600, ge=300, le=86_400)
+    #: Reject schedules less than this far in the future (clock-skew guard).
+    yt_schedule_min_advance_s: int = Field(default=300, ge=0, le=86_400)
+    #: After scheduled_at passes, verify publication via videos.list until
+    #: this many verification attempts have been used, then mark failed.
+    yt_schedule_verify_max_attempts: int = Field(default=10, ge=1, le=100)
+    #: Seconds between verification attempts for one schedule.
+    yt_schedule_verify_interval_s: float = Field(default=300.0, ge=30.0,
+                                                 le=86_400)
+
+    # OpenShorts (Phase 9, ADR-021) — OPTIONAL external processing source.
+    # OFF by default; the local pipeline stays the primary path. Only the
+    # documented public/self-hosted HTTP surface is used (health/process/
+    # status + static clip downloads). The API key is a SecretStr that is
+    # never logged, never returned, never stored in job input or provenance.
+    openshorts_enabled: bool = False
+    #: Self-hosted instance base URL, e.g. http://127.0.0.1:8000 (http/https
+    # only; validated on use — no arbitrary URLs).
+    openshorts_base_url: str = ""
+    #: HTTP timeout per request (seconds).
+    openshorts_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    #: Hosted-plan API key (osk_...). Self-hosted needs no key. Optional.
+    openshorts_api_key: SecretStr | None = None
+    #: Seconds between status polls while an external job runs (the handler
+    # polls within the queue's bounded job retries — no second queue).
+    openshorts_poll_interval_s: float = Field(default=15.0, ge=1.0, le=600)
+    #: Hard ceiling for one external job's total wait (seconds); beyond it
+    # the job fails retryably and resumes by re-polling the SAME external id.
+    openshorts_max_wait_s: float = Field(default=3600.0, ge=60.0,
+                                         le=86_400)
+
     # Source import: extension allow-list is a cheap first gate only —
     # real validation is ffprobe-based (never trust the extension alone).
     allowed_source_extensions: tuple[str, ...] = (

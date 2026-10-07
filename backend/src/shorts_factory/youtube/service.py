@@ -19,7 +19,7 @@ import datetime
 import hashlib
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,11 +27,23 @@ from ..config import Settings
 from ..db.database import Database
 from ..db.repos import ShortRepository, YouTubeConnectionRepository, YouTubeUploadRepository
 from ..jobs.queue import JobQueue
-from ..media.hashing import sha256_file
-from ..review.service import is_publishable
+from ..media.hashing import sha256_file, stable_fingerprint
+from ..review.service import get_review, is_publishable
 from .errors import RETRYABLE_KINDS, YouTubeApiError
 from .keystore import TokenKeyStore, TokenStoreError
 from .model import UploadMetadata, upload_fingerprint
+from .schedule import (
+    SCHEDULED_FINAL_PRIVACY,
+    TERMINAL_SCHEDULE_STATES,
+    ScheduleRepository,
+    normalize_timezone,
+    now_utc,
+    parse_utc,
+    schedule_fingerprint,
+    serialize_schedule,
+    to_utc_iso,
+    validate_schedule_time,
+)
 
 if TYPE_CHECKING:
     from .client import YouTubeClient
@@ -55,6 +67,12 @@ class UploadNotAllowed(Exception):
 
 class UploadPreconditionError(Exception):
     """Failed a precondition before upload (invalid MP4, etc.)."""
+
+
+class ScheduleConflictError(Exception):
+    """The schedule REQUEST conflicts with current state (an active
+    schedule exists, the schedule is terminal / mid-upload / already
+    published). Maps to HTTP 409 — distinct from bad user input (400)."""
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +150,12 @@ class YouTubeUploadService:
     upload_repo: YouTubeUploadRepository
     conn_repo: YouTubeConnectionRepository
     keystore: TokenKeyStore
+    #: Phase 9. Constructed from ``db`` — not a constructor argument, so
+    #: every existing call site keeps working unchanged.
+    schedule_repo: ScheduleRepository = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.schedule_repo = ScheduleRepository(self.db)
 
     # ------------------------------------------------------------------
     # Connection management
@@ -381,6 +405,133 @@ class YouTubeUploadService:
         }
 
     # ------------------------------------------------------------------
+    # Scheduling: API-side entry points (Phase 9, ADR-021)
+    # ------------------------------------------------------------------
+
+    def request_schedule(
+        self,
+        short_id: str,
+        metadata: UploadMetadata,
+        *,
+        date_str: str,
+        time_str: str,
+        timezone: str,
+    ) -> dict[str, Any]:
+        """Create a scheduled-publish plan for the EXACT approved version.
+
+        Server-side validation order (never trust the frontend): timezone +
+        wall-clock → canonical UTC, future-bound, publishability gate, MP4
+        check, version pin, fingerprint idempotency. NO job is enqueued —
+        the worker poller picks the schedule up when its upload window
+        opens (no external cron; ADR-021 §Scheduling cadence).
+
+        The schedule is pinned to (short row id, version_number, checksum);
+        a later version can never silently replace it, and cancelling or
+        publishing never deletes local records.
+        """
+        tz = normalize_timezone(timezone)
+        scheduled_at_utc = to_utc_iso(
+            date_str=date_str, time_str=time_str, timezone=tz)
+        validate_schedule_time(
+            scheduled_at_utc,
+            min_advance_s=self.settings.yt_schedule_min_advance_s,
+            now=now_utc())
+
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(short_id)
+        if not short:
+            raise ValueError(f"short {short_id} not found")
+        all_for_candidate = short_repo.list_for_candidate(
+            short.get("candidate_id", ""))
+        pub, reasons = is_publishable(short, all_for_candidate)
+        if not pub:
+            raise UploadNotAllowed(reasons)
+
+        video_path = short.get("output_path", "")
+        _validate_video(video_path)
+        checksum = sha256_file(Path(video_path))
+        version_meta = (short.get("meta") or {}).get("version") or {}
+        version_number = version_meta.get("version_number", 1)
+
+        # A schedule publishes at its time: final privacy is public (the
+        # only semantics documented for scheduled publishing — ADR-021).
+        metadata = metadata.model_copy(
+            update={"privacy_status": SCHEDULED_FINAL_PRIVACY})
+
+        fingerprint = schedule_fingerprint(
+            short_id=short_id,
+            version_number=version_number,
+            video_checksum_sha256=checksum,
+            metadata=metadata,
+            scheduled_at_utc=scheduled_at_utc,
+        )
+        existing = self.schedule_repo.get_by_fingerprint(fingerprint)
+        if existing:
+            return {"schedule": serialize_schedule(existing),
+                    "created": False}
+
+        active = self.schedule_repo.find_active_for_short(short_id)
+        if active:
+            raise ScheduleConflictError(
+                f"short already has an active schedule "
+                f"(id {active['id']}, state {active['state']!r});"
+                f" cancel it before scheduling again")
+
+        schedule = self.schedule_repo.create(
+            short_id=short_id,
+            version_number=version_number,
+            fingerprint=fingerprint,
+            scheduled_at_utc=scheduled_at_utc,
+            timezone=tz,
+            privacy_status=SCHEDULED_FINAL_PRIVACY,
+            metadata=metadata,
+            video_checksum_sha256=checksum,
+        )
+        return {"schedule": serialize_schedule(schedule), "created": True}
+
+    def cancel_schedule(self, schedule_id: str) -> dict[str, Any]:
+        """Cancel a schedule locally AND on YouTube (documented recipe:
+        videos.update part=status with privacyStatus=private and publishAt
+        OMITTED — omission clears the scheduled time).
+
+        Refused while the upload is mid-flight (``processing``) so the
+        worker never races the cancel. If YouTube reports the video already
+        public, the local record is corrected to ``published`` and the
+        cancel is refused — a published video cannot be un-published.
+        Local records are never deleted (provenance preserved)."""
+        schedule = self.schedule_repo.get(schedule_id)
+        if schedule is None:
+            raise KeyError(f"youtube schedule {schedule_id} not found")
+        state = str(schedule["state"])
+        if state in TERMINAL_SCHEDULE_STATES:
+            raise ScheduleConflictError(
+                f"schedule already {state}; nothing to cancel")
+        if state == "processing":
+            raise ScheduleConflictError(
+                "schedule upload in progress; try cancelling again shortly")
+
+        if state == "awaiting_publish":
+            vid = schedule.get("youtube_video_id")
+            if not vid:
+                raise ValueError(
+                    "internal error: awaiting_publish without a video id")
+            token = self.get_access_token()
+            current = self.client.get_video_status(token, str(vid))
+            if current.privacy_status == "public":
+                # Record what YouTube actually did, then refuse.
+                self.schedule_repo.set_published(schedule_id)
+                raise ScheduleConflictError(
+                    "video is already published on YouTube;"
+                    " cannot cancel")
+            # Omitting publishAt clears it (documented update semantics);
+            # privacy is always resent so nothing reverts to the default.
+            self.client.update_status(
+                token, str(vid), privacy_status="private")
+
+        updated = self.schedule_repo.set_state(schedule_id, "cancelled")
+        return serialize_schedule(updated)
+
+    # ------------------------------------------------------------------
     # Worker: video upload
     # ------------------------------------------------------------------
 
@@ -445,9 +596,38 @@ class YouTubeUploadService:
 
         # ---- start or resume ----
         token = self.get_access_token()
+        video = self._perform_upload(
+            record, short_id=short_id, token=token, job=job, queue=queue,
+            video_path=video_path)
+        self._commit_upload(upload_id, job.id, queue, video)
+
+    def _perform_upload(
+        self,
+        record: dict[str, Any],
+        *,
+        short_id: str,
+        token: str,
+        job: Any,
+        queue: JobQueue,
+        video_path: str,
+        publish_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Resumable-transfer the MP4 for an upload record and return the
+        YouTube video resource. Shared by the immediate-upload job and the
+        scheduled-publish job (ADR-021) — one protocol implementation, two
+        entry points. ``publish_at`` (``YYYY-MM-DDThh:mm:ssZ``) is added to
+        the insert body so YouTube itself flips the video public later.
+
+        ``job``/``queue`` are only used for progress + cancellation; the
+        scheduled path passes its own job — the resumable session URI and
+        byte offsets still live on the UPLOAD record, so crash recovery is
+        identical for both flows.
+        """
+        upload_id = str(record["id"])
         video_bytes = Path(video_path).read_bytes()
         total = len(video_bytes)
-        body = _build_body(record, self.settings.yt_default_language)
+        body = _build_body(
+            record, self.settings.yt_default_language, publish_at=publish_at)
 
         if record.get("resumable_uri"):
             # A persisted session URI means a previous attempt got at least
@@ -460,8 +640,8 @@ class YouTubeUploadService:
             uri = record["resumable_uri"]
             status = self.client.query_resumable(token, uri, total)
             if status.state == "done":
-                self._commit_upload(upload_id, job.id, queue, status.video)
-                return
+                assert status.video is not None
+                return status.video
             if status.state == "not_found":
                 # Session expired — start fresh.
                 uri = self.client.start_resumable_upload(token, body, total)
@@ -481,7 +661,8 @@ class YouTubeUploadService:
         # ---- chunked transfer ----
         video = self._upload_chunk_phase(
             job, queue, upload_id, token, uri, video_bytes, total, pos)
-        self._commit_upload(upload_id, job.id, queue, video)
+        assert video is not None
+        return video
 
     def _upload_chunk_phase(
         self,
@@ -663,6 +844,302 @@ class YouTubeUploadService:
                 max_attempts=2,
             )
 
+    # ------------------------------------------------------------------
+    # Scheduling: worker entry points (called by schedule job handlers via
+    # the composite runner — these are async-safe and called from the
+    # worker's asyncio.to_thread wrapper in the same process as the queue).
+    # ------------------------------------------------------------------
+
+    def handle_schedule_upload(self, job: Any, queue: JobQueue) -> None:
+        """Worker: pick a due schedule, upload as private+publishAt, then
+        verify in the background. Shared transfer logic with handle_upload
+        via _perform_upload; the only differences are the privacy/status
+        and the publication lifecycle."""
+        from ..jobs.runner import JobCancelledError
+
+        schedule_id: str = job.input["schedule_id"]
+        schedule = self.schedule_repo.get(schedule_id)
+        if schedule is None:
+            queue.fail(job.id, f"schedule {schedule_id} not found")
+            return
+        if schedule["state"] not in {"scheduled", "retry_wait"}:
+            queue.complete(job.id, {
+                "schedule_id": schedule_id,
+                "skipped": True,
+                "reason": f"schedule already in state {schedule['state']!r}",
+            })
+            return
+
+        # ---- state: processing ----
+        try:
+            self.schedule_repo.set_state(schedule_id, "processing")
+        except (KeyError, ValueError) as exc:
+            queue.fail(job.id, f"transition error: {exc}")
+            return
+
+        try:
+            self._do_schedule_upload(schedule, job, queue)
+        except JobCancelledError:
+            self._recover_schedule_cancelled(schedule_id)
+            raise
+        except Exception as exc:
+            if not self._record_schedule_error(schedule_id, exc):
+                # Terminal: re-raise so the JOB is marked FAILED too.
+                raise
+            # Transient: schedule waits in retry_wait, the worker poller
+            # re-arms it; this job attempt is done — complete cleanly.
+            queue.complete(job.id, {
+                "schedule_id": schedule_id,
+                "retrying_via_scheduler": True,
+            })
+
+    def _do_schedule_upload(
+        self, schedule: dict[str, Any], job: Any, queue: JobQueue,
+    ) -> None:
+        """Upload the scheduled video as private with publishAt set."""
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(schedule["short_id"])
+        if not short:
+            raise ValueError(f"short {schedule['short_id']} not found")
+
+        # Version lock: reject if the scheduled version is no longer current.
+        version_meta = (short.get("meta") or {}).get("version") or {}
+        current_version = version_meta.get("version_number", 1)
+        if current_version != schedule["version_number"]:
+            raise ValueError(
+                f"schedule targets version {schedule['version_number']},"
+                f" but current version is {current_version}")
+
+        # Exact-version gate (ADR-021 §Version pinning):
+        # schedule is for ONE version — do NOT use is_publishable which would
+        # reject because a newer version exists.  Check directly:
+        # completed + approved (this exact version) + file exists + checksum ok.
+        if short["status"] != "completed":
+            raise UploadNotAllowed(
+                [f"pipeline status is {short['status']!r}, not completed"])
+        review = get_review(short)
+        if review is None:
+            raise UploadNotAllowed(["no review record yet"])
+        if review.status != "approved":
+            raise UploadNotAllowed(
+                [f"review status is {review.status!r}, not approved"])
+
+        video_path = short.get("output_path", "")
+        _validate_video(video_path)
+        current_checksum = sha256_file(Path(video_path))
+        if current_checksum != schedule["video_checksum_sha256"]:
+            raise UploadPreconditionError(
+                "video checksum mismatch — file changed since schedule request")
+
+        token = self.get_access_token()
+
+        # ---- create-or-reuse upload record (idempotent per schedule) ----
+        upload_record = self.upload_repo.get_by_fingerprint(
+            self._schedule_upload_fingerprint(schedule))
+        if upload_record and upload_record["status"] == "uploaded":
+            # Crash after commit, before the state flip — finish idempotently.
+            self._finish_schedule_awaiting(schedule, upload_record)
+            return
+
+        if not upload_record:
+            upload_record = self.upload_repo.create(
+                short_id=schedule["short_id"],
+                fingerprint=self._schedule_upload_fingerprint(schedule),
+                title=schedule["title"],
+                description=schedule["description"],
+                tags=list(schedule["tags"]) if schedule["tags"] else [],
+                category_id=schedule["category_id"],
+                privacy_status="private",  # always private; publishAt flips later
+                self_declared_made_for_kids=schedule.get(
+                    "self_declared_made_for_kids"),
+                video_checksum_sha256=current_checksum,
+            )
+        self._bind_schedule_to_upload(schedule, upload_record)
+
+        # ---- perform_upload with publishAt ----
+        video = self._perform_upload(
+            upload_record,
+            short_id=schedule["short_id"],
+            token=token,
+            job=job,
+            queue=queue,
+            video_path=video_path,
+            publish_at=schedule["scheduled_at_utc"],
+        )
+
+        # ---- commit ----
+        yt_id = str((video.get("id") if video else None) or "")
+        self.upload_repo.set_uploaded(
+            str(upload_record["id"]),
+            youtube_video_id=yt_id,
+            youtube_response=_safe_response(video),
+        )
+        committed = self.upload_repo.get(str(upload_record["id"]))
+        if committed is None:  # we just wrote the row
+            raise RuntimeError(
+                f"upload record {upload_record['id']} vanished after commit")
+        self._finish_schedule_awaiting(schedule, committed)
+
+    @staticmethod
+    def _schedule_upload_fingerprint(schedule: dict[str, Any]) -> str:
+        """Fingerprint for the schedule's upload record — phase-8 style
+        inputs PLUS the schedule identity and scheduled instant, so each
+        schedule deterministically owns exactly one upload record (and one
+        YouTube video). Immutable inputs only; tokens structurally absent."""
+        return stable_fingerprint({
+            "kind": "schedule-upload",
+            "schedule_id": schedule["id"],
+            "short_id": schedule["short_id"],
+            "version_number": schedule["version_number"],
+            "video_checksum_sha256": schedule["video_checksum_sha256"],
+            "scheduled_at_utc": schedule["scheduled_at_utc"],
+            "title": schedule["title"],
+            "description": schedule["description"],
+            "tags": list(schedule["tags"] or []),
+            "category_id": schedule["category_id"],
+        })
+
+    def handle_schedule_verify(self, job: Any, queue: JobQueue) -> None:
+        """Worker: ONE verification of an awaiting-publish schedule against
+        YouTube (videos.list, 1 quota unit).
+
+        The schedule STAYS in ``awaiting_publish`` between checks — the
+        publication state machine has no "waiting for verification" state
+        because the waiting IS awaiting_publish. Re-polling is the worker
+        poller's job (``due_for_verify`` throttles by ``updated_at``, bounds
+        by ``verify_attempts``); this handler therefore never transitions
+        back and never re-enqueues its own successor.
+        """
+        from ..jobs.runner import JobCancelledError
+
+        schedule_id: str = job.input["schedule_id"]
+        schedule = self.schedule_repo.get(schedule_id)
+        if schedule is None or schedule["state"] != "awaiting_publish":
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "skipped": True})
+            return
+
+        if queue.is_cancelled(job.id):
+            raise JobCancelledError(
+                f"schedule verify {schedule_id} cancelled")
+
+        vid = schedule.get("youtube_video_id")
+        if not vid:
+            self.schedule_repo.set_state(
+                schedule_id, "failed",
+                failure_reason="no youtube_video_id to verify",
+                error_kind="unknown")
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "failed": "no_video_id"})
+            return
+
+        # Not due yet (spurious/early job): verification only makes sense at
+        # or after the scheduled instant — do NOT burn budget; the poller
+        # re-arms this schedule when it is actually due.
+        if now_utc() < parse_utc(schedule["scheduled_at_utc"]):
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "not_due_yet": True})
+            return
+
+        # One attempt consumed (also bumps updated_at → poller throttle).
+        attempts = self.schedule_repo.bump_verify_attempts(schedule_id)
+        max_attempts = self.settings.yt_schedule_verify_max_attempts
+
+        try:
+            token = self.get_access_token()
+            status = self.client.get_video_status(token, vid)
+        except YouTubeApiError as exc:
+            if exc.kind in {"auth", "token_refresh"}:
+                self.conn_repo.set_disconnected()
+            if exc.retryable and attempts < max_attempts:
+                # Stay awaiting_publish; the poller re-arms after the
+                # verify interval. Record the transient error for display.
+                self.schedule_repo.set_state(
+                    schedule_id, "awaiting_publish",
+                    failure_reason=str(exc)[:300], error_kind=exc.kind)
+                queue.complete(job.id, {"schedule_id": schedule_id,
+                                        "verify_error": exc.kind})
+                return
+            self.schedule_repo.set_state(
+                schedule_id, "failed",
+                failure_reason=str(exc)[:300], error_kind=exc.kind)
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "failed": exc.kind})
+            return
+
+        if status.privacy_status == "public":
+            # YouTube performed the publish itself — we only VERIFY it.
+            self.schedule_repo.set_published(schedule_id)
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "published": True})
+            return
+
+        if attempts >= max_attempts:
+            self.schedule_repo.set_state(
+                schedule_id, "failed",
+                failure_reason=(
+                    f"video still {status.privacy_status!r} after "
+                    f"{attempts} verification attempts"),
+                error_kind="unknown")
+            queue.complete(job.id, {"schedule_id": schedule_id,
+                                    "failed": "verify_budget"})
+            return
+
+        queue.complete(job.id, {"schedule_id": schedule_id,
+                                "still_scheduled": True})
+
+    def _finish_schedule_awaiting(
+        self, schedule: dict[str, Any], upload_record: dict[str, Any],
+    ) -> None:
+        """Successful scheduled upload: bind the records, flip to
+        ``awaiting_publish``, kick the (independent) thumbnail job.
+
+        No verification job is enqueued here — the video must not be checked
+        before its scheduled instant; the worker poller re-arms verification
+        via ``due_for_verify`` (interval-throttled, attempt-bounded)."""
+        self._bind_schedule_to_upload(schedule, upload_record)
+        video_id = upload_record.get("youtube_video_id")
+        if video_id:
+            self.schedule_repo.set_video_id(schedule["id"], str(video_id))
+        self.schedule_repo.set_state(
+            schedule["id"], "awaiting_publish",
+            failure_reason=None, error_kind=None)
+        self._enqueue_thumbnail(str(upload_record["id"]))
+
+    def _bind_schedule_to_upload(
+        self, schedule: dict[str, Any], upload_record: dict[str, Any],
+    ) -> None:
+        self.schedule_repo.bind_upload(
+            schedule["id"],
+            upload_id=str(upload_record["id"]),
+            youtube_video_id=upload_record.get("youtube_video_id"),
+        )
+
+    def _recover_schedule_cancelled(self, schedule_id: str) -> None:
+        with contextlib.suppress(KeyError, ValueError):
+            self.schedule_repo.set_state(schedule_id, "cancelled")
+
+    def _record_schedule_error(
+        self, schedule_id: str, exc: BaseException
+    ) -> bool:
+        """Record a schedule failure. Returns True for TRANSIENT failures
+        (retryable YouTube errors): the schedule waits in ``retry_wait`` and
+        the worker poller re-arms it — the job attempt itself is finished.
+        False for terminal failures (recorded as ``failed``); the caller
+        re-raises so the job row also shows FAILED."""
+        kind: str | None = None
+        if isinstance(exc, YouTubeApiError):
+            kind = exc.kind
+        elif isinstance(exc, UploadNotAllowed):
+            kind = "permission"
+        elif isinstance(exc, UploadPreconditionError):
+            kind = "invalid_metadata"
+        retryable = isinstance(exc, YouTubeApiError) and exc.retryable
+        self.schedule_repo.set_state(
+            schedule_id, "retry_wait" if retryable else "failed",
+            failure_reason=str(exc)[:300], error_kind=kind)
+        return retryable
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -689,7 +1166,8 @@ def _validate_video(video_path: str) -> None:
 
 
 def _build_body(
-    record: dict[str, Any], default_language: str = "en"
+    record: dict[str, Any], default_language: str = "en", *,
+    publish_at: str | None = None,
 ) -> dict[str, Any]:
     tags = record.get("tags", [])
     if isinstance(tags, list):
@@ -702,7 +1180,13 @@ def _build_body(
         privacy_status=record.get("privacy_status", "private"),
         self_declared_made_for_kids=record.get("self_declared_made_for_kids"),
     )
-    return meta.api_body(default_language=default_language)
+    body = meta.api_body(default_language=default_language)
+    if publish_at:
+        # Official videos.insert supports ``status.publishAt`` — but ONLY
+        # together with privacyStatus=private (docs); the scheduled-publish
+        # path always creates its upload record as private.
+        body["status"]["publishAt"] = publish_at
+    return body
 
 
 def _safe_response(video: dict[str, Any] | None) -> dict[str, Any]:

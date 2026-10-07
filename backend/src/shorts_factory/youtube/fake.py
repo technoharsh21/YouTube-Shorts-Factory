@@ -23,6 +23,7 @@ from .client import (
     GoogleYouTubeClient,
     ResumableStatus,
     ThumbnailResult,
+    VideoStatus,
 )
 from .errors import YouTubeApiError
 from .oauth import TokenSet
@@ -39,11 +40,32 @@ REVOKED: list[str] = []
 #: every thumbnail call: (video_id, byte_length).
 THUMBNAIL_CALLS: list[tuple[str, int]] = []
 
+#: video_id -> status dict {"privacyStatus", "publishAt", "uploadStatus"}.
+#: Like the resumable sessions, this survives client instances: the fake
+#: simulates YouTube's OWN clock — a video with a past ``publishAt`` reads
+#: back as ``public`` (exactly what videos.list will show once YouTube
+#: publishes), which makes schedule verification testable without waiting.
+_VIDEOS: dict[str, dict[str, str | None]] = {}
+
+#: every videos.update call, for assertions.
+UPDATE_STATUS_CALLS: list[tuple[str, str, str | None]] = []
+
+
+def set_fake_video_published(video_id: str) -> None:
+    """Test helper: simulate YouTube publishing the video itself."""
+    if video_id not in _VIDEOS:
+        raise KeyError(f"unknown fake video {video_id}")
+    _VIDEOS[video_id] = {"privacyStatus": "public",
+                         "publishAt": _VIDEOS[video_id].get("publishAt"),
+                         "uploadStatus": "processed"}
+
 
 def reset_fake_youtube() -> None:
     """Clear all module-level fake state (call between tests)."""
     _SESSIONS.clear()
     REVOKED.clear()
+    _VIDEOS.clear()
+    UPDATE_STATUS_CALLS.clear()
     THUMBNAIL_CALLS.clear()
 
 
@@ -166,17 +188,20 @@ class FakeYouTubeClient:
         if session["received"] >= session["total"]:
             body = session["body"]
             video_id = f"fk{next(_counters):09d}"
+            status_body = body.get("status", {})
             video: dict[str, Any] = {
                 "kind": "youtube#video",
                 "id": video_id,
                 "snippet": body.get("snippet", {}),
                 "status": {
-                    "privacyStatus": (
-                        body.get("status", {}).get(
-                            "privacyStatus", "private")),
+                    "privacyStatus": status_body.get(
+                        "privacyStatus", "private"),
                     "uploadStatus": "uploaded",
                 },
             }
+            if status_body.get("publishAt"):
+                video["status"]["publishAt"] = status_body["publishAt"]
+            _VIDEOS[video_id] = dict(video["status"])
             session["video"] = video
             return ChunkResult(done=True, bytes_received=total, video=video)
         return ChunkResult(
@@ -209,6 +234,76 @@ class FakeYouTubeClient:
             video_id=video_id,
             thumbnail_url=f"https://i.ytimg.com/vi/{video_id}/custom.jpg",
         )
+
+    # ---- scheduling (Phase 9) ----
+
+    def update_status(
+        self, access_token: str, video_id: str, *, privacy_status: str,
+        publish_at: str | None = None,
+    ) -> VideoStatus:
+        self.script._maybe_fail("update_status")
+        video = _VIDEOS.get(video_id)
+        if video is None:
+            raise YouTubeApiError(
+                f"fake: unknown video {video_id}", kind="invalid_metadata")
+        published = video["privacyStatus"] == "public"
+        if publish_at is not None:
+            # Official constraint the real API enforces.
+            if privacy_status != "private":
+                raise YouTubeApiError(
+                    "fake: publishAt requires privacyStatus=private",
+                    kind="invalid_metadata")
+            if published:
+                raise YouTubeApiError(
+                    "fake: video already published, cannot (re)schedule",
+                    kind="invalid_metadata")
+        UPDATE_STATUS_CALLS.append((video_id, privacy_status, publish_at))
+        video["privacyStatus"] = privacy_status
+        # Documented update semantics: omitting a property deletes it.
+        video["publishAt"] = publish_at
+        # YouTube's own clock: a publish time in the past publishes now.
+        if publish_at is not None and _is_past(publish_at):
+            video["privacyStatus"] = "public"
+            video["uploadStatus"] = "processed"
+        return VideoStatus(
+            privacy_status=str(video["privacyStatus"]),
+            publish_at=video.get("publishAt") or None,
+            upload_status=str(video.get("uploadStatus") or "uploaded"),
+        )
+
+    def get_video_status(
+        self, access_token: str, video_id: str
+    ) -> VideoStatus:
+        self.script._maybe_fail("get_video_status")
+        video = _VIDEOS.get(video_id)
+        if video is None:
+            raise YouTubeApiError(
+                f"fake: unknown video {video_id}", kind="invalid_metadata")
+        privacy = str(video["privacyStatus"])
+        publish_at = video.get("publishAt")
+        # Simulate YouTube's automatic flip once publishAt passes.
+        if privacy == "private" and publish_at and _is_past(publish_at):
+            video["privacyStatus"] = privacy = "public"
+            video["uploadStatus"] = "processed"
+        return VideoStatus(
+            privacy_status=privacy,
+            publish_at=publish_at or None,
+            upload_status=str(video.get("uploadStatus") or "uploaded"),
+        )
+
+
+def _is_past(iso_ts: str) -> bool:
+    """True when a YouTube publishAt instant has passed (fake clock)."""
+    import datetime
+
+    text = iso_ts.replace("Z", "+00:00")
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    return dt <= datetime.datetime.now(datetime.UTC)
 
 
 def make_youtube_client(settings: Any) -> GoogleYouTubeClient | FakeYouTubeClient:

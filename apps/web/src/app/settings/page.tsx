@@ -12,6 +12,12 @@ type YouTubeStatus = {
   connected_at?: string | null;
 };
 
+type OpenShortsStatus = {
+  enabled: boolean;
+  reachable: boolean;
+  detail: string;
+};
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, init);
   const body = await res.json().catch(() => ({}));
@@ -28,11 +34,18 @@ export default function SettingsPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [os, setOs] = useState<OpenShortsStatus | null>(null);
+  const [osMsg, setOsMsg] = useState<string | null>(null);
+  const [osError, setOsError] = useState<string | null>(null);
+  const [osBusy, setOsBusy] = useState(false);
 
   const load = useCallback(() => {
     void api<YouTubeStatus>("/youtube/status")
       .then(setYt)
       .catch(() => setYt({ status: "disconnected" }));
+    void api<OpenShortsStatus>("/openshorts/status")
+      .then(setOs)
+      .catch(() => setOs({ enabled: false, reachable: false, detail: "" }));
   }, []);
 
   useEffect(() => {
@@ -55,6 +68,24 @@ export default function SettingsPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
+    }
+  }
+
+  async function testOpenShorts() {
+    setOsBusy(true);
+    setOsMsg(null);
+    setOsError(null);
+    try {
+      const res = await api<OpenShortsStatus>("/openshorts/test-connection", {
+        method: "POST",
+      });
+      setOs((prev) => ({ ...prev, ...res }));
+      if (res.reachable) setOsMsg("Provider reachable.");
+      else setOsError(`Not reachable: ${res.detail || "no detail"}`);
+    } catch (e) {
+      setOsError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setOsBusy(false);
     }
   }
 
@@ -143,6 +174,60 @@ export default function SettingsPage() {
           Tokens are stored encrypted on the server only (never in the
           browser). OAuth requires a Google Cloud client configured via
           SSF_YT_* environment variables.
+        </p>
+      </section>
+
+      <section id="openshorts" style={{ marginBottom: 32 }}>
+        <h2>OpenShorts (external processing)</h2>
+        {!os && <p style={{ color: "#888" }}>Loading…</p>}
+        {os && (
+          <div
+            style={{
+              border: "1px solid #ddd",
+              borderRadius: 6,
+              padding: 16,
+              maxWidth: 480,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 14 }}>
+              Enabled:{" "}
+              <b style={{ color: os.enabled ? "green" : "#888" }}>
+                {os.enabled ? "Yes" : "No"}
+              </b>
+            </div>
+            {os.enabled && (
+              <>
+                <div style={{ fontSize: 13 }}>
+                  Base URL: <code>{os.detail || "—"}</code>
+                </div>
+                <div style={{ fontSize: 14 }}>
+                  Connection:{" "}
+                  <b style={{ color: os.reachable ? "green" : "#a60" }}>
+                    {os.reachable ? "Reachable" : "Not tested / unreachable"}
+                  </b>
+                </div>
+                <div>
+                  <button onClick={testOpenShorts} disabled={osBusy}>
+                    Test Connection
+                  </button>
+                </div>
+              </>
+            )}
+            {osMsg && <p style={{ color: "green", fontSize: 13 }}>{osMsg}</p>}
+            {osError && (
+              <p style={{ color: "crimson", fontSize: 13 }}>{osError}</p>
+            )}
+          </div>
+        )}
+        <p style={{ fontSize: 12, color: "#888", marginTop: 8, maxWidth: 560 }}>
+          Optional self-hosted or hosted clip-processing provider. Configure
+          via SSF_OPENSHORTS_* environment variables; an API key (hosted
+          offerings only) is stored server-side and never shown here.
+          Provider clips are imported byte-identical — watermarks and
+          attribution are preserved.
         </p>
       </section>
 

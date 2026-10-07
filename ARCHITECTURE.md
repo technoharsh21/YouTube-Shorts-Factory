@@ -338,8 +338,17 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
   thumbnail JPEG are written to `renders/` alongside the MP4. SQLite stores
   only metadata + artifact references.
 
-Not yet built (Phase 8+): YouTube OAuth, YouTube upload, scheduling,
-OpenShorts integration, analytics. (Built in Phase 4: narration, TTS, audio
+Not yet built: analytics, offline-AI export/import, batch processing.
+(Built in Phase 9: OpenShorts integration + YouTube scheduling (ADR-021) —
+optional external processing behind a typed `OpenShortsClient` Protocol with
+path-confined transport and validate-before-import (MP4 magic/codec/dims/
+duration/checksum, root confinement, `SourceIngestor` registration, watermarks
+preserved); `youtube_schedule` publication state machine (private+publishAt
+upload → verify-only publication via `videos.list`, worker polling, no external
+cron), version pinning via UNIQUE fingerprint, cancel updates local + YouTube
+and never deletes; `external_job` table reuses the one durable queue; scheduling
+dialog + publication-status UI + OpenShorts settings card; schema v7.
+Built in Phase 4: narration, TTS, audio
 mix, 9:16 renderer, post-render validation. Built in Phase 5: optional visual
 intelligence and subject-aware smart reframing. Built in Phase 6: typed caption
 pipeline (ASS+SRT, deterministic grouping, never-LLM timestamps, byte-identical

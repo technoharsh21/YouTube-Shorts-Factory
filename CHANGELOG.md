@@ -1,6 +1,72 @@
 # Changelog
 
 
+## Phase 9 — OpenShorts Integration + YouTube Scheduling (2026-10-07)
+
+Added:
+- `external/` module (ADR-021): `OpenShortsClient` Protocol +
+  `HttpOpenShortsClient` (stdlib urllib) + `FakeOpenShortsClient`. Provider
+  contracts verified against `references/openshorts-main/app.py` — never
+  assumed: `/health`, `/api/process` (multipart, `acknowledged` gate,
+  `output_format`), `/api/status/{job_id}`, `/videos/*` clip downloads.
+- Path-confined transport: only `/api/*` + provider-returned `/videos/*`
+  paths against the configured base URL; absolute URLs, traversal (raw and
+  percent-decoded), NUL rejected. Self-generated local filenames
+  (`clip-###.mp4`) — remote names never touch the local layout.
+- Output validation BEFORE import: MP4 `ftyp` magic, codec allow-list,
+  dimension + duration caps, SHA-256; accepted clips registered via
+  `SourceIngestor` (content-hash dedup → `deduplicated` reuse).
+  Watermarks/attribution preserved byte-identical (spec rule).
+- `needs_confirmation` (provider quality gate) surfaced, never auto-forced.
+- `external_job` table + fingerprint (provider, source checksum/URL, options)
+  UNIQUE: duplicate request reuses the row + provider job id, no duplicate
+  submit. NO second queue — `external.process` runs on the durable queue with
+  bounded retries (poll-in-handler, `openshorts_max_wait_s` ceiling).
+- YouTube scheduling (ADR-021): `youtube_schedule` table + publication state
+  machine (`scheduled → processing → awaiting_publish → published`;
+  `retry_wait`/`cancelled`/`failed`) SEPARATE from upload lifecycle.
+  Upload as `private` + `status.publishAt`; YouTube flips to public; we
+  VERIFY via `videos.list` (verify-only, `not_due_yet` preserves attempts).
+- Version pinning: fingerprint over (short_id, version_number, checksum,
+  frozen metadata, UTC time, privacy) UNIQUE + partial unique index = one
+  active schedule per exact approved version; replay returns existing row.
+  Execution re-checks completed+approved+version+checksum server-side.
+- Cancellation: local + YouTube (`update_status` → private, publishAt
+  omitted); published/processing refused; rows preserved, never deleted.
+- Worker scheduling poller + verify poller (`youtube.schedule_upload` /
+  `youtube.schedule_verify` job types); NO external cron. Lead window
+  (`yt_schedule_lead_s`, default 3600 s) starts the upload before publish time.
+- Timezone: client sends wall-clock parts + IANA zone; server normalizes to
+  UTC; dialog previews local + UTC + browser-local (server authoritative).
+- API: `POST/GET /shorts/{id}/youtube/schedule[s]`,
+  `GET /youtube/schedules/{id}`, `POST /youtube/schedules/{id}/cancel`,
+  `GET /openshorts/status`, `POST /openshorts/test-connection`,
+  `POST /projects/{id}/openshorts/process`, `GET /projects/{id}/openshorts/jobs`,
+  `GET /openshorts/jobs/{id}`. No credentials in any response.
+- UI: review-page publication status (Not uploaded/Uploaded/Scheduled/
+  Published/Failed) + state-gated actions (Upload Now / Schedule / Cancel
+  Schedule / Retry Thumbnail); scheduling dialog with local+UTC+final time.
+  Settings: OpenShorts card (Enabled / Base URL / Test Connection; API key
+  never exposed).
+- Schema v7: `youtube_schedule` + `external_job` (fingerprint UNIQUE both);
+  additive, works on fresh and v6 DBs.
+- Settings: `SSF_YT_SCHEDULE_POLL_INTERVAL_S`, `SSF_YT_SCHEDULE_LEAD_S`,
+  `SSF_YT_SCHEDULE_MIN_ADVANCE_S`, `SSF_YT_SCHEDULE_VERIFY_MAX_ATTEMPTS`,
+  `SSF_YT_SCHEDULE_VERIFY_INTERVAL_S`, `SSF_OPENSHORTS_ENABLED`,
+  `SSF_OPENSHORTS_BASE_URL`, `SSF_OPENSHORTS_TIMEOUT_S`,
+  `SSF_OPENSHORTS_API_KEY` (SecretStr), `SSF_OPENSHORTS_POLL_INTERVAL_S`,
+  `SSF_OPENSHORTS_MAX_WAIT_S`.
+- 78 new automated tests (43 units + 6 migration + 20 API + 9 E2E); total
+  **704 passed, 2 skipped**; ruff + mypy strict (95 files) + tsc clean.
+
+Fixed (found by Phase 9 tests):
+- `external/service.py`: fast provider completing before "processing" was
+  ever observed caused `illegal external-job transition: 'submitted' →
+  'importing'`; `_drive` now makes the required hop.
+
+Limits: no OpenShorts job-management UI (API-driven), no provider-credential
+UI (env-only), no analytics, no offline AI.
+
 ## Phase 8 — YouTube OAuth + Upload (2026-10-07)
 
 Added:

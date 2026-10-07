@@ -98,6 +98,68 @@ type YouTubeUpload = {
   created_at?: string | null;
 };
 
+type YouTubeSchedule = {
+  id: string;
+  short_id: string;
+  version_number: number;
+  youtube_video_id?: string | null;
+  state: string;
+  scheduled_at_utc: string;
+  timezone: string;
+  privacy_status: string;
+  title?: string | null;
+  failure_reason?: string | null;
+  error_kind?: string | null;
+  published_at?: string | null;
+};
+
+const ACTIVE_SCHEDULE_STATES = [
+  "scheduled",
+  "processing",
+  "retry_wait",
+  "awaiting_publish",
+];
+
+/** Convert a wall-clock time in an IANA zone to UTC (two refinement
+ * passes handle DST). Purely a UI preview — the SERVER is authoritative
+ * and never trusts these values. */
+function zonedWallTimeToUtc(
+  dateStr: string,
+  timeStr: string,
+  tz: string,
+): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(
+    `${dateStr}T${timeStr}`,
+  );
+  if (!m) return null;
+  const wallMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  if (Number.isNaN(wallMs)) return null;
+  let fmt: Intl.DateTimeFormat;
+  try {
+    fmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+  } catch {
+    return null; // unknown zone — dialog shows it as invalid
+  }
+  const partsToMs = (d: Date) => {
+    const g = (t: string) =>
+      fmt.formatToParts(d).find((x) => x.type === t)?.value ?? "0";
+    return Date.UTC(+g("year"), +g("month") - 1, +g("day"), +g("hour"), +g("minute"));
+  };
+  let ts = wallMs;
+  for (let i = 0; i < 2; i++) {
+    ts += wallMs - partsToMs(new Date(ts));
+  }
+  return new Date(ts);
+}
+
 type ShortVersions = Short[];
 
 // ---------------------------------------------------------------------------
@@ -356,6 +418,15 @@ export default function ShortDetailClient({
   const [ytBusy, setYtBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState<string | null>(null);
   const [ytError, setYtError] = useState<string | null>(null);
+  const [ytSchedules, setYtSchedules] = useState<YouTubeSchedule[] | null>(
+    null,
+  );
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [schedDate, setSchedDate] = useState("");
+  const [schedTime, setSchedTime] = useState("");
+  const [schedTz, setSchedTz] = useState(
+    typeof window === "undefined" ? "UTC" : "",
+  );
 
   const loadYouTube = useCallback(() => {
     void api<YouTubeConnection>("/youtube/status")
@@ -363,6 +434,9 @@ export default function ShortDetailClient({
       .catch(() => setYtConn({ status: "disconnected" }));
     void api<YouTubeUpload[]>(`/shorts/${shortId}/youtube/uploads`)
       .then(setYtUploads)
+      .catch(() => null);
+    void api<YouTubeSchedule[]>(`/shorts/${shortId}/youtube/schedules`)
+      .then(setYtSchedules)
       .catch(() => null);
   }, [shortId]);
 
@@ -381,6 +455,87 @@ export default function ShortDetailClient({
         method: "POST",
       });
       setYtMsg("Upload requested — the worker will report progress.");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+      loadYouTube();
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  const activeSchedule = (ytSchedules ?? []).find((x) =>
+    ACTIVE_SCHEDULE_STATES.includes(x.state),
+  );
+  const publishedSchedule = (ytSchedules ?? []).find(
+    (x) => x.state === "published",
+  );
+  const uploadedOk = (ytUploads ?? []).some((u) => u.status === "uploaded");
+  const ytPanelState = publishedSchedule
+    ? "Published"
+    : activeSchedule
+      ? "Scheduled"
+      : uploadedOk
+        ? "Uploaded"
+        : (ytSchedules ?? []).some((x) => x.state === "failed")
+          ? "Failed"
+          : "Not uploaded";
+
+  // Schedule dialog preview (server recomputes authoritatively).
+  useEffect(() => {
+    if (!schedTz && typeof window !== "undefined") {
+      setSchedTz(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    }
+  }, [schedTz]);
+  const schedUtcPreview =
+    schedDate && schedTime
+      ? zonedWallTimeToUtc(schedDate, schedTime, schedTz || "UTC")
+      : null;
+
+  async function submitSchedule() {
+    if (!schedDate || !schedTime || !schedUtcPreview) return;
+    setYtBusy(true);
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      const body: Record<string, string> = {
+        date: schedDate,
+        time: schedTime,
+        timezone: schedTz || "UTC",
+      };
+      if (ytTitle.trim()) body.title = ytTitle.trim();
+      const res = await api<{
+        schedule: YouTubeSchedule;
+        created: boolean;
+      }>(`/shorts/${shortId}/youtube/schedule`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setYtMsg(
+        res.created
+          ? `Scheduled for ${res.schedule.scheduled_at_utc} (UTC).`
+          : "Identical schedule already exists — no duplicate created.",
+      );
+      setShowSchedule(false);
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+      loadYouTube();
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function cancelSchedule(scheduleId: string) {
+    setYtBusy(true);
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      await api(`/youtube/schedules/${scheduleId}/cancel`, {
+        method: "POST",
+      });
+      setYtMsg("Schedule cancelled (local record preserved).");
       loadYouTube();
     } catch (e) {
       setYtError(e instanceof Error ? e.message : String(e));
@@ -921,6 +1076,29 @@ export default function ShortDetailClient({
               <h3 style={{ fontSize: 14, marginBottom: 8 }}>
                 Publish to YouTube
               </h3>
+              <p style={{ fontSize: 13, marginBottom: 8 }}>
+                Status:{" "}
+                <strong
+                  style={{
+                    color:
+                      ytPanelState === "Published"
+                        ? "green"
+                        : ytPanelState === "Failed"
+                          ? "crimson"
+                          : "#333",
+                  }}
+                >
+                  {ytPanelState}
+                </strong>
+                {activeSchedule && (
+                  <span style={{ color: "#555" }}>
+                    {" "}
+                    &middot; v{activeSchedule.version_number} at{" "}
+                    {new Date(activeSchedule.scheduled_at_utc).toLocaleString()}{" "}
+                    ({activeSchedule.timezone}) [{activeSchedule.state}]
+                  </span>
+                )}
+              </p>
               {!ytConn && <p style={{ color: "#888", fontSize: 13 }}>Loading…</p>}
               {ytConn?.status !== "connected" && (
                 <p style={{ fontSize: 13 }}>
@@ -944,8 +1122,102 @@ export default function ShortDetailClient({
                     style={{ fontSize: 13, flex: 1 }}
                   />
                   <button onClick={uploadToYouTube} disabled={busy || ytBusy}>
-                    Upload to YouTube
+                    Upload Now
                   </button>
+                  {!activeSchedule && (
+                    <button
+                      onClick={() => setShowSchedule(true)}
+                      disabled={busy || ytBusy}
+                    >
+                      Schedule
+                    </button>
+                  )}
+                </div>
+              )}
+              {ytConn?.status === "connected" && activeSchedule && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    onClick={() => cancelSchedule(activeSchedule.id)}
+                    disabled={ytBusy}
+                    style={{ color: "crimson" }}
+                  >
+                    Cancel Schedule
+                  </button>
+                </div>
+              )}
+              {showSchedule && (
+                <div
+                  style={{
+                    border: "1px solid #ccc",
+                    borderRadius: 6,
+                    padding: 12,
+                    marginTop: 8,
+                    fontSize: 13,
+                  }}
+                >
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <label>
+                      Date{" "}
+                      <input
+                        type="date"
+                        value={schedDate}
+                        onChange={(e) => setSchedDate(e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Time{" "}
+                      <input
+                        type="time"
+                        value={schedTime}
+                        onChange={(e) => setSchedTime(e.target.value)}
+                        step={60}
+                      />
+                    </label>
+                    <label>
+                      Timezone{" "}
+                      <input
+                        value={schedTz}
+                        onChange={(e) => setSchedTz(e.target.value)}
+                        placeholder="IANA zone, e.g. Asia/Kolkata"
+                        style={{ width: 200 }}
+                      />
+                    </label>
+                  </div>
+                  {schedDate && schedTime && (
+                    <p style={{ marginTop: 8 }}>
+                      {!schedUtcPreview ? (
+                        <span style={{ color: "crimson" }}>
+                          Invalid time or timezone — server would reject.
+                        </span>
+                      ) : (
+                        <>
+                          Local:{" "}
+                          {`${schedDate} ${schedTime} (${schedTz || "UTC"})`}{" · UTC: "}
+                          <strong>
+                            {schedUtcPreview.toISOString().replace("T", " ").slice(0, 16)}
+                          </strong>
+                          {" · Shows as in your browser: "}
+                          {schedUtcPreview.toLocaleString()}
+                          <br />
+                          <span style={{ color: "#888" }}>
+                            The server recomputes the UTC time — this preview
+                            is advisory only.
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  )}
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button
+                      onClick={submitSchedule}
+                      disabled={ytBusy || !schedUtcPreview || !schedDate || !schedTime}
+                    >
+                      Confirm Schedule
+                    </button>
+                    <button onClick={() => setShowSchedule(false)} disabled={ytBusy}>
+                      Discard
+                    </button>
+                  </div>
                 </div>
               )}
               {ytMsg && (
@@ -1004,6 +1276,60 @@ export default function ShortDetailClient({
                           {u.created_at
                             ? new Date(u.created_at).toLocaleString()
                             : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {ytSchedules && ytSchedules.length > 0 && (
+                <table style={{ fontSize: 13, width: "100%", marginTop: 8 }}>
+                  <thead>
+                    <tr>
+                      <th align="left">Schedule</th>
+                      <th align="left">State</th>
+                      <th align="left">Version</th>
+                      <th align="left">Scheduled (UTC)</th>
+                      <th align="left">Video</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ytSchedules.map((sc) => (
+                      <tr key={sc.id}>
+                        <td>
+                          {new Date(sc.scheduled_at_utc).toLocaleString()}{" "}
+                          <span style={{ color: "#888" }}>({sc.timezone})</span>
+                          {sc.failure_reason && (
+                            <span
+                              title={sc.failure_reason}
+                              style={{ color: "crimson" }}
+                            >
+                              {" "}⚠ {sc.error_kind}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {sc.state}
+                          {sc.state === "published" && sc.published_at
+                            ? ` @ ${new Date(sc.published_at).toLocaleString()}`
+                            : ""}
+                        </td>
+                        <td>v{sc.version_number}</td>
+                        <td>
+                          {sc.scheduled_at_utc.slice(0, 16).replace("T", " ")}
+                        </td>
+                        <td>
+                          {sc.youtube_video_id ? (
+                            <a
+                              href={`https://www.youtube.com/watch?v=${sc.youtube_video_id}`}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {sc.youtube_video_id}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
                         </td>
                       </tr>
                     ))}

@@ -79,6 +79,20 @@ class ThumbnailResult:
     thumbnail_url: str | None = None
 
 
+@dataclass(frozen=True)
+class VideoStatus:
+    """The ``status`` part of a video resource (videos.list, 1 quota unit).
+
+    ``upload_status`` values are documented as deleted|failed|processed|
+    rejected|uploaded (there is no 'processing' uploadStatus — processing
+    lives in processingDetails). We only need enough to verify publication.
+    """
+
+    privacy_status: str
+    publish_at: str | None = None
+    upload_status: str = ""
+
+
 class YouTubeClient(Protocol):
     """The HTTP layer behind the upload service. ``FakeYouTubeClient``
     (``fake.py``) implements the same protocol so no test ever talks to
@@ -116,6 +130,28 @@ class YouTubeClient(Protocol):
     def set_thumbnail(
         self, access_token: str, video_id: str, image_bytes: bytes
     ) -> ThumbnailResult:
+        ...
+
+    def update_status(
+        self, access_token: str, video_id: str, *, privacy_status: str,
+        publish_at: str | None = None,
+    ) -> VideoStatus:
+        """``videos.update`` with ``part=status`` (50 quota units).
+
+        Official semantics: ``publishAt`` may only be set while
+        ``privacyStatus`` is ``private`` (and the video was never published);
+        OMITTING ``publish_at`` clears any existing scheduled time (documented
+        update semantics: a property absent from the request body is deleted).
+        ``privacy_status`` is always sent — omitting it would revert the video
+        to the account's default privacy.
+        """
+        ...
+
+    def get_video_status(
+        self, access_token: str, video_id: str
+    ) -> VideoStatus:
+        """``videos.list part=status&id=…`` (1 quota unit) — used to VERIFY
+        that YouTube itself published a scheduled video."""
         ...
 
 
@@ -357,6 +393,64 @@ class GoogleYouTubeClient:
             raise YouTubeApiError(
                 f"thumbnails.set unexpected status {status}", kind="thumbnail")
         return ThumbnailResult(video_id=video_id, thumbnail_url=thumb_url)
+
+    # ---- scheduling (Phase 9) ----
+
+    def update_status(
+        self, access_token: str, video_id: str, *, privacy_status: str,
+        publish_at: str | None = None,
+    ) -> VideoStatus:
+        headers = self._auth_headers(access_token)
+        headers["Content-Type"] = "application/json"
+        status_body: dict[str, Any] = {"privacyStatus": privacy_status}
+        if publish_at is not None:
+            status_body["publishAt"] = publish_at
+        body = {"id": video_id, "status": status_body}
+        code, _, payload = self._raw(
+            f"{API_BASE}/videos?part=status",
+            method="PUT", headers=headers,
+            body=json.dumps(body).encode("utf-8"),
+            ok_extra=frozenset({200}))
+        data = json.loads(payload.decode("utf-8")) if payload else {}
+        return _video_status_from_resource(data, video_id=video_id,
+                                           code=code)
+
+    def get_video_status(
+        self, access_token: str, video_id: str
+    ) -> VideoStatus:
+        headers = self._auth_headers(access_token)
+        code, _, payload = self._raw(
+            f"{API_BASE}/videos?part=status&id={urllib.parse.quote(video_id)}",
+            method="GET", headers=headers, ok_extra=frozenset({200}))
+        data = json.loads(payload.decode("utf-8")) if payload else {}
+        items = data.get("items") or []
+        if code == 200 and not items:
+            raise YouTubeApiError(
+                f"videos.list returned no resource for {video_id}",
+                kind="invalid_metadata")
+        return _video_status_from_resource(items[0], video_id=video_id,
+                                           code=code)
+
+
+def _video_status_from_resource(
+    resource: dict[str, Any], *, video_id: str, code: int
+) -> VideoStatus:
+    if code != 200:
+        raise YouTubeApiError(
+            f"videos status call unexpected status {code}",
+            kind="youtube_server")
+    status = resource.get("status") or {}
+    privacy = str(status.get("privacyStatus") or "")
+    if not privacy:
+        raise YouTubeApiError(
+            f"videos status for {video_id} missing privacyStatus",
+            kind="youtube_server")
+    publish_at = status.get("publishAt")
+    return VideoStatus(
+        privacy_status=privacy,
+        publish_at=str(publish_at) if publish_at else None,
+        upload_status=str(status.get("uploadStatus") or ""),
+    )
 
 
 def _range_end(range_header: str | None) -> int:

@@ -23,10 +23,19 @@ from ..db.repos import (
     YouTubeConnectionRepository,
     YouTubeUploadRepository,
 )
+from ..external import (
+    EXTERNAL_JOB_TYPES,
+    ExternalDeps,
+    ExternalJobRepository,
+    ExternalRunner,
+    OpenShortsService,
+    make_openshorts_client,
+)
 from ..jobs.queue import JobQueue
 from ..jobs.runner import PipelineRunner, TestRunner
 from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
+from ..media.ingest import SourceIngestor
 from ..models import Job
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,
@@ -48,8 +57,76 @@ from ..youtube import (
 )
 from ..youtube.fake import make_youtube_client
 from ..youtube.keystore import TokenKeyStore
+from ..youtube.schedule import now_utc
 
 log = get_logger("worker.main")
+
+
+def poll_schedules_once(
+    service: YouTubeUploadService, settings: Settings
+) -> int:
+    """One scheduler tick: enqueue jobs for schedules that are due.
+
+    The persistent job queue has NO notion of delayed jobs — enqueueing
+    here is what keeps it the ONLY queue/scheduler (ADR-021: worker-side
+    polling, no external cron). Idempotency keys make repeated ticks
+    no-ops while a job for the same schedule is still active (the
+    ``ValueError`` from a duplicate key IS the "already queued" signal —
+    suppressing it is correct, not sloppy).
+
+    Returns the number of jobs enqueued (for logs/tests)."""
+    enqueued = 0
+    now = now_utc()
+    repo = service.schedule_repo
+
+    def _enqueue(job_type: str, schedule_id: str, key: str,
+                 max_attempts: int) -> None:
+        nonlocal enqueued
+        try:
+            service.queue.enqueue(
+                job_type, {"schedule_id": schedule_id},
+                idempotency_key=key, max_attempts=max_attempts)
+            enqueued += 1
+        except ValueError:
+            pass  # an active job already exists for this key
+
+    # Upload window open (scheduled_at - lead reached): upload private +
+    # publishAt. Retry_wait rows re-enter after the poll-interval throttle.
+    for schedule in repo.due_for_upload(
+        now, settings.yt_schedule_lead_s,
+        retry_throttle_s=settings.yt_schedule_poll_interval_s,
+    ):
+        _enqueue("youtube.schedule_upload", str(schedule["id"]),
+                 f"schedule:{schedule['id']}:upload", 3)
+
+    # Verification due (scheduled instant passed, interval throttled,
+    # attempt budget not exhausted): one 1-unit videos.list per tick.
+    for schedule in repo.due_for_verify(
+        now, settings.yt_schedule_verify_interval_s,
+        settings.yt_schedule_verify_max_attempts,
+    ):
+        _enqueue("youtube.schedule_verify", str(schedule["id"]),
+                 f"schedule:{schedule['id']}:verify", 1)
+
+    return enqueued
+
+
+async def schedule_poller_loop(
+    service: YouTubeUploadService, settings: Settings, stop_event: asyncio.Event
+) -> None:
+    """Documented cadence: every ``SSF_YT_SCHEDULE_POLL_INTERVAL_S``
+    (default 60 s). Off-loop DB work via ``to_thread``; a failing tick is
+    logged and retried next cycle — the schedules themselves are the
+    durable state, so a missed tick loses nothing."""
+    while not stop_event.is_set():
+        try:
+            await asyncio.to_thread(poll_schedules_once, service, settings)
+        except Exception:  # noqa: BLE001 — never let the poller die
+            log.exception("schedule poller tick failed; retrying next cycle")
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                stop_event.wait(),
+                timeout=settings.yt_schedule_poll_interval_s)
 
 
 class CompositeRunner(PipelineRunner):
@@ -67,12 +144,14 @@ class CompositeRunner(PipelineRunner):
         candidate_runner: CandidateRunner | None = None,
         short_runner: ShortRunner | None = None,
         upload_runner: UploadRunner | None = None,
+        external_runner: ExternalRunner | None = None,
     ) -> None:
         self._test = test_runner
         self._stages = stage_runner
         self._candidates = candidate_runner
         self._shorts = short_runner
         self._uploads = upload_runner
+        self._external = external_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
@@ -83,6 +162,8 @@ class CompositeRunner(PipelineRunner):
             await self._shorts.run(job, queue)
         elif job.type in YOUTUBE_JOB_TYPES and self._uploads is not None:
             await self._uploads.run(job, queue)
+        elif job.type in EXTERNAL_JOB_TYPES and self._external is not None:
+            await self._external.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -140,7 +221,7 @@ async def amain(settings: Settings) -> None:
         return CompositeRunner(
             TestRunner(), StageRunner(deps),
             CandidateRunner(candidate_deps), ShortRunner(short_deps),
-            upload_runner)
+            upload_runner, external_runner)
 
     queue = JobQueue(db, settings, make_runner=make_runner)
     upload_service = YouTubeUploadService(
@@ -155,6 +236,19 @@ async def amain(settings: Settings) -> None:
     )
     upload_runner = UploadRunner(
         UploadDeps(settings=settings, service=upload_service))
+    external_service = OpenShortsService(
+        settings=settings,
+        queue=queue,
+        client=make_openshorts_client(settings),
+        jobs=ExternalJobRepository(db),
+        sources=SourceVideoRepository(db),
+        ingestor=SourceIngestor(
+            SourceVideoRepository(db), ArtifactRepository(db), storage,
+            settings),
+        media=media,
+        storage=storage,
+    )
+    external_runner = ExternalRunner(ExternalDeps(service=external_service))
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -163,9 +257,17 @@ async def amain(settings: Settings) -> None:
             loop.add_signal_handler(sig, stop_event.set)
 
     await queue.start()
+    # Phase 9: schedules are due-driven, not event-driven — this in-process
+    # poller is the ONLY scheduler (worker polling, no external cron).
+    poller = asyncio.create_task(
+        schedule_poller_loop(upload_service, settings, stop_event),
+        name="schedule-poller")
     log.info("worker ready", extra={"context": {"worker_id": settings.worker_id}})
     await stop_event.wait()
     log.info("shutdown requested")
+    poller.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await poller
     await queue.stop()
 
 

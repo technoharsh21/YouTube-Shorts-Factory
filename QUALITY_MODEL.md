@@ -166,3 +166,20 @@ approved version.
   or a pre-seeded human script starting at `time`), so an approval always
   refers to the exact bytes the reviewer watched — a superseded version
   stops being publishable the moment a newer one exists.
+
+
+## Scheduling + external source gates (Phase 9)
+
+- **The scheduled version is the approved version.** A schedule pins
+  `short_id + version_number + video_checksum_sha256`; execution re-checks
+  completed + approved + version + checksum server-side. A newer version can
+  never silently replace what was scheduled — it needs its own approval and
+  its own schedule.
+- **Publication is verified, never assumed.** YouTube flips private→public at
+  `publishAt`; the worker only CONFIRMS via `videos.list` before marking
+  `published`. Verification failures end in `failed`, never in a fake success.
+- **External clips enter through the same front door as local media.**
+  Provider output must pass magic/codec/dimension/duration validation and is
+  registered through `SourceIngestor` (content-hash dedupe) — an external
+  clip can never bypass the ingestion quality bar. Validation rejection is
+  recorded per clip; local data is never corrupted by a bad provider.

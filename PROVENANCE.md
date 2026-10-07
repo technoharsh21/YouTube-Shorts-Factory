@@ -241,3 +241,33 @@ NEVER in provenance: access token, refresh token, client secret,
 `credential_blob`, `resumable_uri`.
 
 - API keys never appear in any table, log line, or artifact.
+
+
+## YouTube schedules (Phase 9)
+
+Each `youtube_schedule` row records: `id`, `short_id`, `version_number`,
+`video_checksum_sha256`, `fingerprint` (deterministic hash of immutable
+inputs — tokens structurally excluded), `upload_id`, `youtube_video_id`,
+`state` (every transition validated), `scheduled_at_utc` + the user-chosen
+IANA `timezone` (both kept — the conversion is auditable in both directions),
+frozen metadata (title/description/tags/category/privacy), `verify_attempts`,
+`failure_reason`/`error_kind`, `published_at`. Cancellations keep the row
+forever; nothing is deleted.
+
+NEVER in a schedule row: access/refresh tokens, `credential_blob`, OAuth state.
+
+## External (OpenShorts) jobs (Phase 9)
+
+Each `external_job` row records: `id`, `provider`, `project_id`,
+`external_job_id` (provider-side id — duplicates reuse it, never re-submit),
+`fingerprint` (sha256 over provider + source checksum/normalized URL +
+normalized options), `status`, sanitized `request_json` (source ref + options
+ONLY), `result_json` (clip summaries + per-clip import outcome),
+`imported_source_ids_json` (every imported clip traces to the registered
+`source_video` via content checksum → provenance chain back to the provider
+job), timestamps.
+
+NEVER in an external_job row or any log line: the API key, any
+`Authorization` value. Error messages carry only method + redacted path.
+Provider clips are imported byte-identical — watermarks and attribution
+survive by construction (no re-encode path exists).

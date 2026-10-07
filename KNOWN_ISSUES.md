@@ -91,6 +91,41 @@
 - status: documented; YouTube enforces this outside the application.
 - discovered: 2026-10-07.
 
+## YouTube scheduled publication is approximate (Phase 9)
+- description: YouTube flips a private+`publishAt` video to public at the
+  scheduled time, but processing latency means the actual flip can lag; there
+  is no guaranteed exact second and no push notification from YouTube.
+- impact: `published_at` is the time WE VERIFIED publication via
+  `videos.list`, which can be later than the scheduled instant.
+- workaround: The schedule poller starts the upload `SSF_YT_SCHEDULE_LEAD_S`
+  (default 3600 s) before publish time; verification retries
+  (`SSF_YT_SCHEDULE_VERIFY_MAX_ATTEMPTS` at `..._INTERVAL_S`) before marking
+  `failed`. UI shows the verified time honestly.
+- status: by design (verify-only model, ADR-021).
+- discovered: 2026-10-07.
+
+## OpenShorts result retention is short (Phase 9)
+- description: Self-hosted OpenShorts deletes job results after its retention
+  window (default 3600 s). A clip not downloaded in time returns 404.
+- impact: An external job that completed long ago may fail import with a
+  non-retryable provider rejection for missing files.
+- workaround: The handler downloads promptly in the same job that observes
+  `completed`; `external_job` bookkeeping keeps the failure honest and a
+  re-request re-runs the provider job (new submit only after the old results
+  are gone).
+- status: documented; provider-side policy outside the application.
+- discovered: 2026-10-07.
+
+## OpenShorts `needs_confirmation` requires a human decision (Phase 9)
+- description: The provider's quality gate can refuse processing and ask for
+  confirmation. The application NEVER auto-forces the override.
+- impact: Such sources stay `pending`/`failed` with a "confirmation" reason
+  until a human re-submits deliberately.
+- workaround: Surfaced in `failure_reason` and the API; re-submit is an
+  explicit user action.
+- status: by design (content-rights gate must stay human-gated).
+- discovered: 2026-10-07.
+
 For every discovered issue record:
 - description
 - impact

@@ -46,6 +46,10 @@ class UploadRunner(PipelineRunner):
             handler = service.handle_upload
         elif job.type == "youtube.thumbnail":
             handler = service.handle_thumbnail
+        elif job.type == "youtube.schedule_upload":
+            handler = service.handle_schedule_upload
+        elif job.type == "youtube.schedule_verify":
+            handler = service.handle_schedule_verify
         else:
             queue.fail(job.id, f"no youtube handler for job type: {job.type}")
             return

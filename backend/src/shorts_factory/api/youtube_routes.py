@@ -16,6 +16,7 @@ from ..db.database import Database
 from ..db.repos import ShortRepository, YouTubeConnectionRepository, YouTubeUploadRepository
 from ..jobs.queue import JobQueue
 from ..youtube import (
+    ScheduleConflictError,
     UploadNotAllowed,
     UploadPreconditionError,
     YouTubeApiError,
@@ -23,6 +24,11 @@ from ..youtube import (
 )
 from ..youtube.keystore import TokenKeyStore
 from ..youtube.model import PrivacyStatus, UploadMetadata
+from .schemas import (
+    YouTubeScheduleCreate,
+    YouTubeScheduleCreateResponse,
+    YouTubeScheduleResponse,
+)
 
 _youtube: YouTubeUploadService | None = None
 
@@ -256,6 +262,135 @@ def retry_thumbnail(upload_id: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Scheduling (Phase 9, ADR-021)
+# ---------------------------------------------------------------------------
+
+
+@_short_yt.post("/schedule", response_model=YouTubeScheduleCreateResponse)
+def youtube_schedule(
+    short_id: str, body: YouTubeScheduleCreate
+) -> YouTubeScheduleCreateResponse:
+    """Schedule a future public release of the CURRENT approved version.
+
+    The exact approved version is validated SERVER-SIDE (``is_publishable``
+    inside the service) — the frontend's opinion is never consulted. The
+    schedule pins (short id, version, checksum); creating a newer version
+    later never silently replaces it.
+    """
+    svc = _yt_service()
+    short_repo = ShortRepository(svc.db)
+    short = short_repo.get(short_id)
+    if not short:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"short {short_id} not found")
+
+    meta = short.get("meta") or {}
+    final_title = (
+        body.title
+        if body.title
+        else (meta.get("title")
+              or (meta.get("script") or {}).get("hook", "")
+              or "Short").strip())
+    final_description = (
+        body.description
+        if body.description is not None
+        else (meta.get("description") or ""))
+    final_tags = (
+        body.tags if body.tags is not None
+        else list(meta.get("tags") or []))
+
+    try:
+        metadata = UploadMetadata(
+            title=final_title,
+            description=final_description,
+            tags=tuple(final_tags),
+            category_id=body.category_id or svc.settings.yt_default_category_id,
+            privacy_status="public",  # enforced by the service too
+            self_declared_made_for_kids=body.self_declared_made_for_kids,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc)) from exc
+
+    try:
+        result = svc.request_schedule(
+            short_id, metadata,
+            date_str=body.date, time_str=body.time,
+            timezone=body.timezone)
+    except UploadNotAllowed as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "not_publishable",
+                    "reasons": exc.reasons}) from exc
+    except ScheduleConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc)) from exc
+    except UploadPreconditionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc)) from exc
+    except ValueError as exc:
+        # Bad timezone / bad wall-clock / not-far-enough-future input.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc)) from exc
+    return YouTubeScheduleCreateResponse.model_validate(result)
+
+
+@_short_yt.get("/schedules", response_model=list[YouTubeScheduleResponse])
+def list_schedules(short_id: str) -> list[YouTubeScheduleResponse]:
+    """All schedules for one short (any state), newest last."""
+    svc = _yt_service()
+    short_repo = ShortRepository(svc.db)
+    if not short_repo.get(short_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"short {short_id} not found")
+    return [YouTubeScheduleResponse.model_validate(s)
+            for s in svc.schedule_repo.list_for_short(short_id)]
+
+
+# ---------------------------------------------------------------------------
+# Schedule detail
+# ---------------------------------------------------------------------------
+
+_yt_schedules = APIRouter(prefix="/youtube/schedules", tags=["youtube"])
+
+
+@_yt_schedules.get("/{schedule_id}", response_model=YouTubeScheduleResponse)
+def get_schedule(schedule_id: str) -> YouTubeScheduleResponse:
+    svc = _yt_service()
+    schedule = svc.schedule_repo.get(schedule_id)
+    if schedule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"schedule {schedule_id} not found")
+    return YouTubeScheduleResponse.model_validate(schedule)
+
+
+@_yt_schedules.post(
+    "/{schedule_id}/cancel", response_model=YouTubeScheduleResponse)
+def cancel_schedule(schedule_id: str) -> YouTubeScheduleResponse:
+    """Cancel locally AND revoke the scheduled time on YouTube when the
+    video is already waiting there. Never deletes local records."""
+    svc = _yt_service()
+    try:
+        result = svc.cancel_schedule(schedule_id)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc)) from exc
+    except ScheduleConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc)) from exc
+    return YouTubeScheduleResponse.model_validate(result)
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
@@ -292,4 +427,5 @@ def _safe_reason(msg: str) -> str:
 
 
 # Export the two sub-routers for inclusion in the main router.
-__all__ = ["_yt_conn", "_short_yt", "_yt_uploads", "init_youtube_service"]
+__all__ = ["_yt_conn", "_short_yt", "_yt_uploads", "_yt_schedules",
+           "init_youtube_service"]

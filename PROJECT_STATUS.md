@@ -1,11 +1,67 @@
 # Project Status
 
 ## Current Phase
-Phase 8 — YouTube OAuth + Upload (COMPLETE)
+Phase 9 — OpenShorts Integration + YouTube Scheduling (COMPLETE)
 
 ## Current Task
-None. Phase 8 finished and verified; Phase 9 NOT started — awaiting
-explicit instruction (per Phase 8 boundary: STOP before Phase 9).
+None. Phase 9 finished and verified; Phase 10 NOT started — awaiting
+explicit instruction (per Phase 9 boundary: STOP before Phase 10).
+
+## Phase 9 Summary (OpenShorts integration + YouTube scheduling)
+
+Phase 9 adds an OPTIONAL external clip-processing provider (OpenShorts) and
+time-based scheduled publication on top of Phase 8's upload path. Details:
+`PHASE_9_REPORT.md`, ADR-021.
+
+**OpenShorts (Part A)**: `external/` module — `OpenShortsClient` Protocol +
+`HttpOpenShortsClient` (stdlib urllib; contracts verified against
+`references/openshorts-main/app.py`: `/health`, `/api/process`,
+`/api/status/{job_id}`, `/videos/*` clip downloads) + `FakeOpenShortsClient`
+for every automated test. Optional hosted API key (`SecretStr`, never logged,
+never returned, never in job input). Path-confined transport: only `/api/*`
+and provider-returned `/videos/*` paths, traversal/absolute URLs rejected.
+Output validation BEFORE import (MP4 magic, codec, dimensions, duration,
+SHA-256, root-confined download dir) and registration via `SourceIngestor`.
+Watermarks/attribution preserved byte-identical; `needs_confirmation` never
+auto-forced. NO second queue: `external.process` jobs run on the existing
+durable queue with bounded retries; a duplicate request reuses the same
+`external_job` row + provider job id.
+
+**Scheduling (Part B)**: `youtube_schedule` table + publication state machine
+(`scheduled → processing → awaiting_publish → published`; `retry_wait`,
+`cancelled`, `failed`) separate from the upload lifecycle. Scheduling uploads
+`private` + `status.publishAt` (official YouTube semantics: YouTube flips the
+video public; we VERIFY via `videos.list`, verify-only — never publish
+locally). Version pinning: fingerprint over (short_id, version_number,
+checksum, metadata, UTC time, privacy) UNIQUE + partial unique index = one
+active schedule per exact approved version, replay returns the existing row.
+Server-side publishability gate re-checked at execution. Cancellation updates
+local state AND YouTube (`update_status` → private, publishAt cleared),
+preserves provenance, never deletes. Worker polling only — no external cron.
+
+**Schema v7**: `youtube_schedule` + `external_job` (both fingerprint-UNIQUE).
+No data migration.
+
+**API**: `POST/GET /shorts/{id}/youtube/schedule[s]`,
+`GET /youtube/schedules/{id}`, `POST /youtube/schedules/{id}/cancel`,
+`GET /openshorts/status`, `POST /openshorts/test-connection`,
+`POST /projects/{id}/openshorts/process`, `GET /projects/{id}/openshorts/jobs`,
+`GET /openshorts/jobs/{id}`.
+
+**UI**: review page shows Not uploaded / Uploaded / Scheduled / Published /
+Failed + state-gated actions (Upload Now / Schedule / Cancel Schedule /
+Retry Thumbnail); scheduling dialog shows local + UTC + browser-local time
+(no silent conversion — server recomputes authoritatively). Settings gains an
+OpenShorts card (Enabled / Base URL / Test Connection; API key never shown).
+
+**Test suite**: 78 new automated tests (43 units + 6 migration + 20 API +
+9 E2E); pytest total **704 passed, 2 skipped**; ruff + mypy strict (95 files)
++ tsc clean. One production bug found + fixed via honest fake exercising
+(fast provider completing before "processing" was observed → illegal
+external-job transition).
+
+**Limits**: no OpenShorts job UI beyond status/test-connection (API-driven),
+no offline-AI, no batch, no analytics.
 
 ## Phase 8 Summary (YouTube OAuth + upload)
 
@@ -235,6 +291,6 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 9 (scheduling + OpenShorts, per DEVELOPMENT_PLAN). Later: 10 Offline
-AI, 11 Batch optimization, 12 VLM semantics, 13 New AI models, 14 Renderer
-redesign. Do not start without explicit instruction.
+Phase 10 (Offline AI, per DEVELOPMENT_PLAN). Later: 11 Batch optimization,
+12 VLM semantics, 13 New AI models, 14 Renderer redesign. Do not start
+without explicit instruction.

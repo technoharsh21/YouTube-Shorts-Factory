@@ -64,7 +64,7 @@ def test_fresh_db_is_v5(tmp_path) -> None:
     db = Database(tmp_path / "db" / "fresh.db")
     assert db.migrate() == LATEST_SCHEMA_VERSION
     # v6 (YouTube tables) is additive — the v5 rebuild behaviour is unchanged.
-    assert LATEST_SCHEMA_VERSION == 6
+    assert LATEST_SCHEMA_VERSION == 7
     assert db.is_healthy()
 
 
@@ -111,7 +111,7 @@ def test_v4_to_v5_preserves_rows(tmp_path) -> None:
 
     # Migrate the rest of the way (v5 then v6, additive YouTube tables).
     assert db.migrate() == LATEST_SCHEMA_VERSION
-    assert LATEST_SCHEMA_VERSION == 6
+    assert LATEST_SCHEMA_VERSION == 7
 
     with db.connect() as conn:
         run = conn.execute(

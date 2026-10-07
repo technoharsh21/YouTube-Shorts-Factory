@@ -347,6 +347,91 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX ix_youtube_uploads_short ON youtube_upload(short_id);
     """,
+    7: """
+    -- Phase 9: YouTube scheduling + external (OpenShorts) jobs (ADR-021).
+
+    -- youtube_schedule: a PUBLISH PLAN pinned to one exact approved short
+    -- version. Deliberately separate from youtube_upload (upload lifecycle)
+    -- — the schedule owns the PUBLICATION lifecycle and references an upload
+    -- once one is bound. Version pinning (short_id + version_number +
+    -- checksum) means a later version can never silently replace what was
+    -- scheduled.
+    CREATE TABLE youtube_schedule (
+        id                 TEXT PRIMARY KEY,
+        short_id           TEXT NOT NULL REFERENCES shorts(id),
+        version_number     INTEGER NOT NULL CHECK (version_number >= 1),
+        -- Bound upload record (created lazily when the schedule is worked).
+        upload_id          TEXT REFERENCES youtube_upload(id),
+        youtube_video_id   TEXT,
+        -- Deterministic fingerprint over immutable inputs only:
+        -- (short_id, version_number, video checksum, frozen metadata,
+        --  scheduled_at_utc, desired privacy). Tokens structurally excluded.
+        fingerprint        TEXT NOT NULL UNIQUE,
+        -- Publication state machine (ADR-021 §Schedule state machine):
+        -- scheduled → processing → awaiting_publish → published
+        --           | (any pre-published state) → cancelled | failed
+        --           processing → retry_wait → processing (retryable errors)
+        state              TEXT NOT NULL DEFAULT 'scheduled'
+                           CHECK (state IN ('scheduled','processing',
+                                            'retry_wait','awaiting_publish',
+                                            'published','cancelled','failed')),
+        scheduled_at_utc   TEXT NOT NULL,           -- canonical UTC ISO-8601 Z
+        timezone           TEXT NOT NULL,           -- IANA name the user chose
+        privacy_status     TEXT NOT NULL DEFAULT 'public'
+                           CHECK (privacy_status IN ('public','unlisted',
+                                                     'private')),
+        title              TEXT NOT NULL,
+        description        TEXT NOT NULL,
+        tags_json          TEXT NOT NULL DEFAULT '[]',
+        category_id        TEXT NOT NULL DEFAULT '22',
+        self_declared_made_for_kids INTEGER,
+        video_checksum_sha256 TEXT NOT NULL,
+        verify_attempts    INTEGER NOT NULL DEFAULT 0,
+        failure_reason     TEXT,
+        error_kind         TEXT,
+        published_at       TEXT,   -- verified time YouTube reported public
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+    );
+    CREATE INDEX ix_youtube_schedules_state
+        ON youtube_schedule(state, scheduled_at_utc);
+    CREATE INDEX ix_youtube_schedules_short ON youtube_schedule(short_id);
+    -- At most one ACTIVE schedule per exact short version.
+    CREATE UNIQUE INDEX ux_youtube_schedules_active_version
+        ON youtube_schedule(short_id, version_number)
+        WHERE state IN ('scheduled','processing','retry_wait',
+                        'awaiting_publish');
+
+    -- external_job: one row per externally-processed job (provider surface
+    -- is an OPTIONAL source of clips; the local queue stays the ONLY queue).
+    CREATE TABLE external_job (
+        id               TEXT PRIMARY KEY,
+        provider         TEXT NOT NULL CHECK (provider IN ('openshorts')),
+        project_id       TEXT REFERENCES projects(id) ON DELETE SET NULL,
+        external_job_id  TEXT,                    -- provider-side id
+        -- sha256 over (provider, source checksum or normalized url,
+        -- normalized options). Same request → same row → no duplicate
+        -- external job.
+        fingerprint      TEXT NOT NULL UNIQUE,
+        status           TEXT NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending','submitted','processing',
+                                           'importing','completed','failed',
+                                           'cancelled')),
+        -- Sanitized request summary ONLY (source ref, options). Never an
+        -- API key, never an Authorization value.
+        request_json     TEXT NOT NULL DEFAULT '{}',
+        result_json      TEXT NOT NULL DEFAULT '{}',   -- clip summaries
+        imported_source_ids_json TEXT NOT NULL DEFAULT '[]',
+        failure_reason   TEXT,
+        error_kind       TEXT,
+        created_at       TEXT NOT NULL,
+        updated_at       TEXT NOT NULL,
+        submitted_at     TEXT,
+        completed_at     TEXT
+    );
+    CREATE INDEX ix_external_job_project ON external_job(project_id);
+    CREATE INDEX ix_external_job_status ON external_job(status);
+    """,
 }
 
 LATEST_SCHEMA_VERSION = max(MIGRATIONS)
