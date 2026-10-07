@@ -1145,6 +1145,7 @@ router.include_router(_shorts)
 
 # YouTube OAuth + upload (Phase 8)
 from . import (  # noqa: F401, E402
+    batch_routes,  # noqa: F401, E402
     offline_routes,  # noqa: F401, E402
     openshorts_routes,
     youtube_routes,
@@ -1159,3 +1160,4 @@ router.include_router(openshorts_routes._os_jobs)
 router.include_router(openshorts_routes._os_projects)
 router.include_router(offline_routes._offline_projects)
 router.include_router(offline_routes._offline_pkgs)
+router.include_router(batch_routes.router)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -497,3 +497,135 @@ class OfflinePackageInspectResponse(BaseModel):
     source_package_sha256: str = ""
     archive_valid: bool = False
     error: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Phase 11: Batch optimization / multi-Short generation
+# ---------------------------------------------------------------------------
+
+
+class BatchRequirementsSchema(BaseModel):
+    """Requirements applied to all shorts in a batch."""
+
+    min_duration_s: float = Field(default=15.0, gt=0, le=600)
+    max_duration_s: float = Field(default=60.0, gt=0, le=600)
+    content_type: str = Field(default="interesting")
+    language: str = Field(default="en", min_length=2, max_length=10)
+    custom_instruction: str = Field(default="")
+    narration_preference: Literal["any", "narrated", "original_audio"] = "any"
+    tone: str = Field(default="")
+    exclude: list[str] = Field(default_factory=list)
+
+
+class BatchSelectionConfigSchema(BaseModel):
+    """Override for the diversity-aware selection algorithm."""
+
+    iou_threshold: float = Field(default=0.6, gt=0, le=1)
+    containment_threshold: float = Field(default=0.85, gt=0, le=1)
+    scene_reuse_penalty: float = Field(default=0.15, ge=0, le=1)
+    max_per_scene: int = Field(default=3, ge=1, le=10)
+    prefer_content_diversity: bool = Field(default=True)
+    prefer_duration_diversity: bool = Field(default=False)
+
+
+class BatchCreate(BaseModel):
+    """Request a batch of Shorts from one source using existing candidates."""
+
+    source_id: str = Field(min_length=1, description="Source video ID")
+    run_id: str = Field(min_length=1, description="Candidate run ID to draw from")
+    count: int = Field(ge=1, le=50, description="Requested number of Shorts")
+    requirements: BatchRequirementsSchema = Field(
+        default_factory=BatchRequirementsSchema,
+        description="Content requirements for all Shorts in the batch",
+    )
+    selection_config: BatchSelectionConfigSchema | None = Field(
+        default=None,
+        description="Override selection algorithm config",
+    )
+
+
+class BatchSelectionConfigSchema(BaseModel):
+    """Override for the diversity-aware selection algorithm."""
+
+    iou_threshold: float = Field(default=0.6, gt=0, le=1)
+    containment_threshold: float = Field(default=0.85, gt=0, le=1)
+    scene_reuse_penalty: float = Field(default=0.15, ge=0, le=1)
+    max_per_scene: int = Field(default=3, ge=1, le=10)
+    prefer_content_diversity: bool = Field(default=True)
+    prefer_duration_diversity: bool = Field(default=False)
+
+
+class BatchProgressSchema(BaseModel):
+    """Progress derived from batch_items rows."""
+
+    requested: int = 0
+    selected: int = 0
+    narrating: int = 0
+    tts: int = 0
+    rendering: int = 0
+    completed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    pending: int = 0
+
+    @property
+    def processing(self) -> int:
+        return self.narrating + self.tts + self.rendering
+
+    @property
+    def total(self) -> int:
+        return self.requested
+
+
+class BatchItemSchema(BaseModel):
+    """One candidate in the batch (selected or rejected)."""
+
+    id: str
+    candidate_id: str
+    short_id: str | None = None
+    status: str
+    error: str | None = None
+    base_score: float | None = None
+    diversity_bonus: float = 0.0
+    overlap_penalty: float = 0.0
+    scene_penalty: float = 0.0
+    selection_score: float = 0.0
+    selection_reason: str = ""
+    rejection_reason: str = ""
+    start_s: float = 0.0
+    end_s: float = 0.0
+    duration_s: float = 0.0
+    scene_ids: list[str] = Field(default_factory=list)
+
+
+class BatchResponse(BaseModel):
+    """Full batch record with progress."""
+
+    id: str
+    project_id: str
+    source_id: str
+    run_id: str
+    requested_count: int
+    requirements: dict[str, Any]
+    requirements_fingerprint: str
+    selection_config: dict[str, Any]
+    status: str
+    error: str | None = None
+    progress: BatchProgressSchema
+    provenance: dict[str, Any]
+    created_at: str
+    updated_at: str
+    completed_at: str | None = None
+
+
+class BatchStartResponse(BaseModel):
+    """Response when a batch is created."""
+
+    batch: BatchResponse
+    job_id: str
+
+
+class BatchListResponse(BaseModel):
+    """List of batches for a project."""
+
+    batches: list[BatchResponse]

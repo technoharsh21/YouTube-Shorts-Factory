@@ -37,6 +37,7 @@ from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.ingest import SourceIngestor
 from ..models import Job
+from ..batch import BatchDeps, BatchRunner
 from ..offline import OfflineRunner
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,
@@ -136,7 +137,8 @@ class CompositeRunner(PipelineRunner):
     (``generate/deduplicate/evaluate/score/rank``) to the Phase 3
     CandidateRunner, short stages
     (``narrate/time/tts/compose/render/validate``) to the Phase 4
-    ShortRunner."""
+    ShortRunner, batch stages (``batch.select``) to the Phase 11
+    BatchRunner."""
 
     def __init__(
         self,
@@ -147,6 +149,7 @@ class CompositeRunner(PipelineRunner):
         upload_runner: UploadRunner | None = None,
         external_runner: ExternalRunner | None = None,
         offline_runner: OfflineRunner | None = None,
+        batch_runner: BatchRunner | None = None,
     ) -> None:
         self._test = test_runner
         self._stages = stage_runner
@@ -155,6 +158,7 @@ class CompositeRunner(PipelineRunner):
         self._uploads = upload_runner
         self._external = external_runner
         self._offline = offline_runner
+        self._batch = batch_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
@@ -169,6 +173,8 @@ class CompositeRunner(PipelineRunner):
             await self._external.run(job, queue)
         elif job.type in ("ai.export", "ai.import") and self._offline is not None:
             await self._offline.run(job, queue)
+        elif job.type in {"batch.select", "batch.short"} and self._batch is not None:
+            await self._batch.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -226,7 +232,7 @@ async def amain(settings: Settings) -> None:
         return CompositeRunner(
             TestRunner(), StageRunner(deps),
             CandidateRunner(candidate_deps), ShortRunner(short_deps),
-            upload_runner, external_runner, offline_runner)
+            upload_runner, external_runner, offline_runner, batch_runner)
 
     queue = JobQueue(db, settings, make_runner=make_runner)
     upload_service = YouTubeUploadService(
@@ -256,6 +262,9 @@ async def amain(settings: Settings) -> None:
     external_runner = ExternalRunner(ExternalDeps(service=external_service))
 
     offline_runner = OfflineRunner(db=db, storage=storage)
+
+    batch_deps = BatchDeps(db=db, settings=settings)
+    batch_runner = BatchRunner(batch_deps)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

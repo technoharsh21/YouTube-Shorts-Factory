@@ -393,6 +393,76 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX ix_offline_job_run   ON offline_job(run_id);
     CREATE INDEX ix_offline_job_status ON offline_job(status);
     """,
+    9: """
+    -- Phase 11: batch optimization / multi-Short generation.
+    -- One batch coordinates N Shorts from one source using existing candidates.
+    -- Batches are NOT a separate queue — individual shorts use the existing queue.
+    -- short_batch: batch metadata and selection provenance.
+    CREATE TABLE short_batch (
+        id                           TEXT PRIMARY KEY,
+        project_id                  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id                   TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        run_id                      TEXT NOT NULL,
+        -- Deterministic fingerprint over immutable inputs for idempotency.
+        fingerprint                 TEXT NOT NULL UNIQUE,
+        requested_count             INTEGER NOT NULL CHECK (requested_count > 0),
+        requirements_json           TEXT NOT NULL DEFAULT '{}',
+        -- Fingerprint of requirements (for reuse decisions).
+        requirements_fingerprint     TEXT NOT NULL,
+        -- JSON-serialised BatchSelectionConfig.
+        selection_config_json       TEXT NOT NULL DEFAULT '{}',
+        status                      TEXT NOT NULL DEFAULT 'created'
+                                   CHECK (status IN ('created','selecting','generating',
+                                                     'rendering','reviewing','completed',
+                                                     'failed','cancelled','partial')),
+        error                      TEXT,
+        -- Provenance: selection algorithm, AI provider/model, reasons per candidate.
+        provenance_json             TEXT NOT NULL DEFAULT '{}',
+        created_at                 TEXT NOT NULL,
+        updated_at                 TEXT NOT NULL,
+        completed_at               TEXT
+    );
+    CREATE INDEX ix_short_batch_project  ON short_batch(project_id);
+    CREATE INDEX ix_short_batch_source   ON short_batch(source_id);
+    CREATE INDEX ix_short_batch_status   ON short_batch(status);
+
+    -- short_batch_item: one row per candidate selected (or rejected) by the batch.
+    -- short_id is NULL until a short row is created for this item.
+    CREATE TABLE short_batch_item (
+        id                       TEXT PRIMARY KEY,
+        batch_id                TEXT NOT NULL REFERENCES short_batch(id) ON DELETE CASCADE,
+        candidate_id            TEXT NOT NULL,
+        short_id               TEXT,
+        status                  TEXT NOT NULL DEFAULT 'pending'
+                                 CHECK (status IN ('pending','selecting',
+                                                   'narrating','timing','tts',
+                                                   'composing','rendering','validating',
+                                                   'completed','failed','cancelled')),
+        error                  TEXT,
+        -- Selection scores
+        base_score              REAL,
+        diversity_bonus         REAL NOT NULL DEFAULT 0,
+        overlap_penalty         REAL NOT NULL DEFAULT 0,
+        scene_penalty          REAL NOT NULL DEFAULT 0,
+        selection_score         REAL NOT NULL DEFAULT 0,
+        -- Human-readable selection reason (stored, not computed)
+        selection_reason        TEXT NOT NULL DEFAULT '',
+        rejection_reason        TEXT NOT NULL DEFAULT '',
+        scene_ids_json         TEXT NOT NULL DEFAULT '[]',
+        -- Temporal info (denormalised for overlap checks without JOIN)
+        start_s                REAL NOT NULL DEFAULT 0,
+        end_s                  REAL NOT NULL DEFAULT 0,
+        duration_s             REAL NOT NULL DEFAULT 0,
+        content_type_score     REAL,
+        -- Full selection metadata as JSON (persists all fields)
+        selection_meta_json     TEXT NOT NULL DEFAULT '{}',
+        created_at             TEXT NOT NULL,
+        updated_at             TEXT NOT NULL
+    );
+    CREATE INDEX ix_short_batch_item_batch   ON short_batch_item(batch_id);
+    CREATE INDEX ix_short_batch_item_short   ON short_batch_item(short_id);
+    CREATE INDEX ix_short_batch_item_status  ON short_batch_item(status);
+    """,
     7: """
     -- Phase 9: YouTube scheduling + external (OpenShorts) jobs (ADR-021).
 
@@ -480,7 +550,7 @@ MIGRATIONS: dict[int, str] = {
     """,
 }
 
-LATEST_SCHEMA_VERSION = max(MIGRATIONS)
+LATEST_SCHEMA_VERSION = 9  # Phase 11
 
 
 @dataclass
