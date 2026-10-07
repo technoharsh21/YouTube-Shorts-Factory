@@ -1,13 +1,114 @@
 # Project Status
 
 ## Current Phase
-Phase 9 — OpenShorts Integration + YouTube Scheduling (COMPLETE)
+Phase 10 — Offline AI Computer Workflow (COMPLETE)
 
 ## Current Task
-None. Phase 9 finished and verified; Phase 10 NOT started — awaiting
-explicit instruction (per Phase 9 boundary: STOP before Phase 10).
+None. Phase 10 finished and verified; awaiting explicit instruction.
 
-## Phase 9 Summary (OpenShorts integration + YouTube scheduling)
+## Phase 9 Summary (OpenShorts integration + YouTube scheduling) — COMPLETE
+
+Phase 9 adds an OPTIONAL external clip-processing provider (OpenShorts) and
+time-based scheduled publication on top of Phase 8's upload path. Details:
+`PHASE_9_REPORT.md`, ADR-021.
+
+**OpenShorts (Part A)**: `external/` module — `OpenShortsClient` Protocol +
+`HttpOpenShortsClient` (stdlib urllib; contracts verified against
+`references/openshorts-main/app.py`: `/health`, `/api/process`,
+`/api/status/{job_id}`, `/videos/*` clip downloads) + `FakeOpenShortsClient`
+for every automated test. Optional hosted API key (`SecretStr`, never logged,
+never returned, never in job input). Path-confined transport: only `/api/*`
+and provider-returned `/videos/*` paths, traversal/absolute URLs rejected.
+Output validation BEFORE import (MP4 magic, codec, dimensions, duration,
+SHA-256, root-confined download dir) and registration via `SourceIngestor`.
+Watermarks/attribution preserved byte-identical; `needs_confirmation` never
+auto-forced. NO second queue: `external.process` jobs run on the existing
+durable queue with bounded retries; a duplicate request reuses the same
+`external_job` row + provider job id.
+
+**Scheduling (Part B)**: `youtube_schedule` table + publication state machine
+(`scheduled → processing → awaiting_publish → published`; `retry_wait`,
+`cancelled`, `failed`) separate from the upload lifecycle. Scheduling uploads
+`private` + `status.publishAt` (official YouTube semantics: YouTube flips the
+video public; we VERIFY via `videos.list`, verify-only — never publish
+locally). Version pinning: fingerprint over (short_id, version_number,
+checksum, metadata, UTC time, privacy) UNIQUE + partial unique index = one
+active schedule per exact approved version, replay returns the existing row.
+Server-side publishability gate re-checked at execution. Cancellation updates
+local state AND YouTube (`update_status` → private, publishAt cleared),
+preserves provenance, never deletes. Worker polling only — no external cron.
+
+**Schema v7**: `youtube_schedule` + `external_job` (both fingerprint-UNIQUE).
+No data migration.
+
+**API**: `POST/GET /shorts/{id}/youtube/schedule[s]`,
+`GET /youtube/schedules/{id}`, `POST /youtube/schedules/{id}/cancel`,
+`GET /openshorts/status`, `POST /openshorts/test-connection`,
+`POST /projects/{id}/openshorts/process`, `GET /projects/{id}/openshorts/jobs`,
+`GET /openshorts/jobs/{id}`.
+
+**UI**: review page shows Not uploaded / Uploaded / Scheduled / Published /
+Failed + state-gated actions (Upload Now / Schedule / Cancel Schedule /
+Retry Thumbnail); scheduling dialog shows local + UTC + browser-local time
+(no silent conversion — server recomputes authoritatively). Settings gains an
+OpenShorts card (Enabled / Base URL / Test Connection; API key never shown).
+
+**Test suite**: 78 new automated tests (43 units + 6 migration + 20 API +
+9 E2E); pytest total **704 passed, 2 skipped**; ruff + mypy strict (95 files)
++ tsc clean. One production bug found + fixed via honest fake exercising
+(fast provider completing before "processing" was observed → illegal
+external-job transition).
+
+**Limits**: no OpenShorts job UI beyond status/test-connection (API-driven),
+no offline-AI, no batch, no analytics.
+
+## Phase 10 Summary (Offline AI Computer Workflow) — COMPLETE
+
+Phase 10 enables fully offline AI evaluation across two air-gapped computers.
+Details: `PHASE_10_REPORT.md`, ADR-022.
+
+**Threat model**: source media never leaves Computer A; API keys and OAuth
+tokens never on removable media; results bound to source fingerprint.
+
+**Package workflow**: deterministic ZIP packages (`ai_job` / `ai_result`).
+`ai_job` never contains source video — only metadata, transcript, scenes,
+candidates, and optional frame images (50 frames × 1920px × 2 MB = 100 MB max).
+`ai_result` contains evaluations and narration scripts, no credentials.
+
+**18 security defenses**: ZIP structure validation, absolute path rejection,
+`../` traversal rejection, symlink rejection (Unix mode check), duplicate path
+rejection, executable extension rejection, script MIME rejection, archive bomb
+detection (depth > 3, ratio > 10×, zip bomb signatures), post-extraction
+root confinement, per-file SHA-256 verification, manifest source fingerprint,
+prompt version verification, capability declarations, result type validation,
+source fingerprint mismatch rejection, duplicate candidate detection,
+required field enforcement, transactional import (validate before mutate).
+
+**Source fingerprint**: SHA-256 of (source_sha256 | run_id | project_id |
+prompt_id | prompt_version | job_type). Result for Computer A rejected on Computer B.
+
+**State machine**: `created → exported → processing → result_ready → imported`
+with `failed` terminal state.
+
+**No new queue**: `ai.export` and `ai.import` job types on the existing
+`JobQueue`. `OfflineRunner` registered in `CompositeRunner`. Both single-attempt
+jobs (crash recovery via queue's stale-job mechanism).
+
+**Standalone CLI** (`ssf-ai-worker`): runs on Computer B without the main DB.
+Commands: `inspect`, `validate`, `process`, `status`. Reuses existing
+`LLMProvider` abstraction with local credentials. Exit codes 0-6.
+
+**API** (Computer A): `POST /projects/{id}/offline/export`,
+`POST /projects/{id}/offline/import`, `GET /projects/{id}/offline/jobs`,
+`GET /projects/{id}/offline/jobs/{id}`, `GET /offline/packages/inspect`.
+
+**Schema v8**: `offline_job` table with fingerprint UNIQUE. Sanitized JSON
+columns. No credentials ever stored.
+
+**Test suite**: 705 passed, 2 skipped; ruff + mypy strict (102 files) + tsc clean.
+
+**Limits**: manual ZIP file transfer between computers, 100 MB frame cap,
+prompt version must match between computers.
 
 Phase 9 adds an OPTIONAL external clip-processing provider (OpenShorts) and
 time-based scheduled publication on top of Phase 8's upload path. Details:
@@ -219,6 +320,8 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 5 — Visual Intelligence + Smart Reframing
 - Phase 6 — Subtitles, Thumbnails & Captioned Rendering
 - Phase 7 — Review, Approval & Short Editing Workflow
+- Phase 9 — OpenShorts Integration + YouTube Scheduling
+- Phase 10 — Offline AI Computer Workflow
 
 ## Phase 4 Summary
 
@@ -291,6 +394,5 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 10 (Offline AI, per DEVELOPMENT_PLAN). Later: 11 Batch optimization,
-12 VLM semantics, 13 New AI models, 14 Renderer redesign. Do not start
-without explicit instruction.
+Phase 11 Batch optimization. Later: 12 VLM semantics, 13 New AI models,
+14 Renderer redesign. Do not start without explicit instruction.

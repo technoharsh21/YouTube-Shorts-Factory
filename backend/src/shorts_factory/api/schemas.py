@@ -408,3 +408,92 @@ class OpenShortsProcessResponse(BaseModel):
     external_job: ExternalJobResponse
     created: bool
     retried: bool
+
+
+# ---------------------------------------------------------------------------
+# Phase 10: Offline AI workflow
+# ---------------------------------------------------------------------------
+
+class OfflineExportRequest(BaseModel):
+    run_id: str = Field(min_length=1)
+    job_type: str = Field(min_length=1, max_length=50,
+                          description="evaluate | narrate")
+    provider: str = Field(default="", max_length=50)
+    model: str = Field(default="", max_length=200)
+    capabilities: list[str] = Field(
+        default_factory=lambda: ["text_only", "structured_json"])
+    base_url: str = Field(default="", max_length=500)
+
+
+class OfflineExportResponse(BaseModel):
+    offline_job_id: str
+    package_id: str
+    package_path: str
+    package_sha256: str
+    package_size: int
+    candidate_count: int
+    manifest: dict[str, Any]
+
+
+class OfflineJobResponse(BaseModel):
+    id: str
+    project_id: str
+    run_id: str
+    source_sha256: str
+    job_type: str
+    prompt_id: str
+    prompt_version: int
+    provider: str
+    model: str
+    candidate_ids: list[str]
+    status: str
+    request_summary: dict[str, Any]
+    result: dict[str, Any] | None = None
+    provenance: dict[str, Any] | None = None
+    package_path: str | None = None
+    package_sha256: str | None = None
+    result_package_path: str | None = None
+    result_package_sha256: str | None = None
+    failure_reason: str | None = None
+    error_kind: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class OfflineImportRequest(BaseModel):
+    offline_job_id: str = Field(min_length=1)
+    result_package_path: str = Field(min_length=1,
+                                     description="absolute path to the result ZIP")
+
+
+class OfflineImportResponse(BaseModel):
+    success: bool
+    offline_job_id: str
+    package_id: str
+    candidates_updated: int
+    narration_scripts_created: int
+    provenance: dict[str, Any]
+    validation_errors: list[str]
+    warnings: list[str]
+
+
+class OfflinePackageInspectResponse(BaseModel):
+    package_type: str
+    schema_version: int
+    package_id: str
+    job_id: str
+    project_id: str
+    source_sha256: str
+    created_at: str
+    app_version: str
+    required_pipeline_stage: str
+    prompt_id: str
+    prompt_version: int
+    provider: dict[str, Any] | None = None
+    file_count: int
+    total_size: int
+    files: list[dict[str, Any]]
+    source_job_id: str = ""
+    source_package_sha256: str = ""
+    archive_valid: bool = False
+    error: str | None = None

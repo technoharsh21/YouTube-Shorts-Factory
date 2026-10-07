@@ -338,7 +338,9 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
   thumbnail JPEG are written to `renders/` alongside the MP4. SQLite stores
   only metadata + artifact references.
 
-Not yet built: analytics, offline-AI export/import, batch processing.
+Not yet built: analytics, batch processing. (Built in Phase 10: offline AI computer
+workflow (ADR-022) — air-gapped two-computer ZIP package workflow, 18 security
+defences, source fingerprint binding, `ssf-ai-worker` standalone CLI.)
 (Built in Phase 9: OpenShorts integration + YouTube scheduling (ADR-021) —
 optional external processing behind a typed `OpenShortsClient` Protocol with
 path-confined transport and validate-before-import (MP4 magic/codec/dims/

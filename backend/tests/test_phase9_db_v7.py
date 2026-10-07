@@ -1,10 +1,11 @@
-"""Phase 9 schema v7: youtube_schedule + external_job (ADR-021).
+"""Phase 9 schema v7 + Phase 10 schema v8: youtube_schedule + external_job + offline_job (ADR-021/ADR-022).
 
 Proves:
-* a fresh DB lands on v7 with both tables + constraints;
-* a v6 DB migrates to v7 additively — existing rows preserved;
+* a fresh DB lands on v8 with all tables + constraints;
+* a v6 DB migrates to v8 additively — existing rows preserved;
 * state CHECKs, fingerprint UNIQUE, and the partial
-  "one active schedule per short version" index behave.
+  "one active schedule per short version" index behave;
+* v7→v8 migration (offline_job table) is additive.
 """
 
 from __future__ import annotations
@@ -91,7 +92,8 @@ def _table_names(db: Database) -> set[str]:
 def test_fresh_db_is_v7(tmp_path) -> None:
     db = Database(tmp_path / "db" / "fresh.db")
     assert db.migrate() == LATEST_SCHEMA_VERSION
-    assert LATEST_SCHEMA_VERSION == 7
+    # v8 (offline_job) is additive — the v7 rebuild behaviour is unchanged.
+    assert LATEST_SCHEMA_VERSION == 8
     assert db.is_healthy()
     tables = _table_names(db)
     assert {"youtube_schedule", "external_job"} <= tables
@@ -109,6 +111,25 @@ def test_v6_to_v7_preserves_rows(tmp_path) -> None:
         short = conn.execute(
             "SELECT id FROM shorts WHERE id='sh1'").fetchone()
     assert short is not None
+
+
+def test_v7_to_v8_preserves_rows(tmp_path) -> None:
+    """v8 is additive: v7 rows survive untouched."""
+    db = Database(tmp_path / "db" / "v7.db")
+    _apply_upto(db, 7)
+    assert db.schema_version() == 7
+    with db.connect() as conn:
+        _seed_short(conn)
+    assert db.migrate() == LATEST_SCHEMA_VERSION
+    with db.connect() as conn:
+        short = conn.execute(
+            "SELECT id FROM shorts WHERE id='sh1'").fetchone()
+    assert short is not None
+    # offline_job table exists
+    with db.connect() as conn2:
+        tables = {r[0] for r in conn2.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "offline_job" in tables
 
 
 def test_schedule_state_check(tmp_path) -> None:

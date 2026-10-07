@@ -17,6 +17,7 @@ from ..jobs.queue import JobQueue
 from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..storage.layout import StorageLayout
+from .offline_routes import init_offline_service
 from .routes import router, set_state
 
 if TYPE_CHECKING:
@@ -50,6 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .youtube_routes import init_youtube_service
         init_youtube_service(db, queue, settings)
         init_openshorts_service(db, queue, settings, storage)
+        init_offline_service(db, queue, storage, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})

@@ -263,3 +263,21 @@ partial unique index for one active schedule per exact version) means a newer
 version can never silently replace what was scheduled. Cancellation updates
 local state AND YouTube (privacy→private, publishAt cleared) and never deletes.
 Wall-clock parts + IANA zone travel to the server; the server alone computes UTC.
+
+## ADR-022 — Offline AI computer workflow
+Status: Accepted (Phase 10, 2026-10-07)
+
+See `docs/adr/ADR-022-offline-ai-package-workflow.md`.
+
+Air-gapped two-computer workflow: Computer A (GPU/media, full pipeline) exports a
+deterministic `ai_job` ZIP package to removable media; Computer B (LLM workstation,
+`ssf-ai-worker` standalone CLI) processes it with local AI credentials and writes
+an `ai_result` ZIP; Computer A imports and applies it. Source video NEVER leaves
+Computer A. API keys and OAuth tokens never on removable media. 18 security
+defences prevent supply-chain attacks. Source fingerprint (SHA-256 of
+source_sha256|run_id|project_id|prompt_id|prompt_version|job_type) binds
+results to their source: a result for source A is rejected if imported on source B.
+No new queue: `ai.export`/`ai.import` on the existing `JobQueue` with
+single-attempt bounded jobs. Idempotent export (fingerprint UNIQUE) and import
+(status=`imported` check). Schema v8 `offline_job` table with fingerprint UNIQUE,
+sanitized JSON columns, no credentials ever stored.

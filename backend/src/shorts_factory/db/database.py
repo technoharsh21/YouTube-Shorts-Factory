@@ -347,6 +347,52 @@ MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX ix_youtube_uploads_short ON youtube_upload(short_id);
     """,
+    8: """
+    -- Phase 10: offline AI computer workflow (ADR-022).
+    -- One row per offline AI job. Follows the external_job pattern:
+    -- fingerprint UNIQUE, sanitized request/result JSON, validated state machine.
+    -- NEVER stores: API keys, tokens, secrets, source video bytes.
+    CREATE TABLE offline_job (
+        id               TEXT PRIMARY KEY,
+        project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        run_id           TEXT NOT NULL,
+        source_sha256    TEXT NOT NULL,
+        job_type         TEXT NOT NULL CHECK (job_type IN ('evaluate','narrate')),
+        prompt_id        TEXT NOT NULL,
+        prompt_version   INTEGER NOT NULL,
+        provider         TEXT NOT NULL DEFAULT 'none',
+        model            TEXT NOT NULL DEFAULT '',
+        candidate_ids_json TEXT NOT NULL,
+        status           TEXT NOT NULL DEFAULT 'created'
+                         CHECK (status IN ('created','exported','processing',
+                                           'result_ready','imported','failed')),
+        request_summary_json TEXT NOT NULL DEFAULT '{}',
+        -- Sanitized request summary: project/job ids, requirements fingerprint,
+        -- candidate count. Never: credentials, absolute paths, video bytes.
+        result_json       TEXT NOT NULL DEFAULT '{}',
+        -- Evaluations JSON + selected moments + narration scripts (validated
+        -- before import, never stored unvalidated).
+        provenance_json   TEXT NOT NULL DEFAULT '{}',
+        -- Offline provenance: package checksums, provider/model, prompt
+        -- version, exported_at, imported_at, processing status. NEVER: API
+        -- keys, OAuth tokens, Computer B absolute paths.
+        package_path     TEXT,
+        package_sha256   TEXT,
+        result_package_path  TEXT,
+        result_package_sha256 TEXT,
+        failure_reason   TEXT,
+        error_kind       TEXT,
+        -- Deterministic fingerprint: sha256(project_id, run_id, source_sha256,
+        -- job_type, prompt_id, prompt_version). Same inputs → same row,
+        -- no duplicate exports.
+        fingerprint      TEXT NOT NULL UNIQUE,
+        created_at      TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    );
+    CREATE INDEX ix_offline_job_project ON offline_job(project_id);
+    CREATE INDEX ix_offline_job_run   ON offline_job(run_id);
+    CREATE INDEX ix_offline_job_status ON offline_job(status);
+    """,
     7: """
     -- Phase 9: YouTube scheduling + external (OpenShorts) jobs (ADR-021).
 

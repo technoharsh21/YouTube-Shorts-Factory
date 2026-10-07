@@ -1,6 +1,35 @@
 # Changelog
 
 
+## Phase 10 — Offline AI Computer Workflow (2026-10-07)
+
+Added:
+- `offline/` module (ADR-022): `package.py` (ZIP creation, 18-defence validation,
+  extraction), `model.py` (schema v8 `offline_job` table, fingerprint UNIQUE,
+  repository), `service.py` (export, import, inspection logic),
+  `runner.py` (`ai.export`/`ai.import` handlers), `cli.py` (standalone
+  `ssf-ai-worker` for Computer B).
+- `ai_job` package: source metadata, transcript, scenes, candidates, optional
+  frames (50×1920px×2MB=100MB max). Source video NEVER included.
+- `ai_result` package: evaluations, narration scripts, provenance (no credentials).
+- 18 security defences: ZIP structure validation, absolute path/traversal/symlink
+  rejection, duplicate path rejection, executable/script rejection, archive bomb
+  detection (depth>3, ratio>10×, signatures), root confinement, per-file SHA-256,
+  manifest fingerprint, prompt version verification, capability declarations,
+  result type/fingerprint validation, duplicate candidate detection,
+  required field enforcement, transactional import.
+- Source fingerprint: SHA-256 of (source_sha256 | run_id | project_id |
+  prompt_id | prompt_version | job_type). Result for source A rejected on source B.
+- State machine: `created → exported → processing → result_ready → imported`
+  with `failed` terminal.
+- No new queue: `ai.export`/`ai.import` on existing `JobQueue`, single-attempt,
+  `OfflineRunner` in `CompositeRunner`.
+- `ssf-ai-worker` CLI: `inspect`, `validate`, `process`, `status`. Exit codes
+  0-6. Reuses `LLMProvider` abstraction with local credentials.
+- REST API: `POST/GET /projects/{id}/offline/export|import|jobs`,
+  `GET /offline/packages/inspect`. Schema v8 `offline_job` table.
+- Idempotent export (fingerprint check) and import (status=`imported` check).
+
 ## Phase 9 — OpenShorts Integration + YouTube Scheduling (2026-10-07)
 
 Added:

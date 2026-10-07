@@ -37,6 +37,7 @@ from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.ingest import SourceIngestor
 from ..models import Job
+from ..offline import OfflineRunner
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,
     SHORT_JOB_TYPES,
@@ -145,6 +146,7 @@ class CompositeRunner(PipelineRunner):
         short_runner: ShortRunner | None = None,
         upload_runner: UploadRunner | None = None,
         external_runner: ExternalRunner | None = None,
+        offline_runner: OfflineRunner | None = None,
     ) -> None:
         self._test = test_runner
         self._stages = stage_runner
@@ -152,6 +154,7 @@ class CompositeRunner(PipelineRunner):
         self._shorts = short_runner
         self._uploads = upload_runner
         self._external = external_runner
+        self._offline = offline_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
@@ -164,6 +167,8 @@ class CompositeRunner(PipelineRunner):
             await self._uploads.run(job, queue)
         elif job.type in EXTERNAL_JOB_TYPES and self._external is not None:
             await self._external.run(job, queue)
+        elif job.type in ("ai.export", "ai.import") and self._offline is not None:
+            await self._offline.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -221,7 +226,7 @@ async def amain(settings: Settings) -> None:
         return CompositeRunner(
             TestRunner(), StageRunner(deps),
             CandidateRunner(candidate_deps), ShortRunner(short_deps),
-            upload_runner, external_runner)
+            upload_runner, external_runner, offline_runner)
 
     queue = JobQueue(db, settings, make_runner=make_runner)
     upload_service = YouTubeUploadService(
@@ -249,6 +254,8 @@ async def amain(settings: Settings) -> None:
         storage=storage,
     )
     external_runner = ExternalRunner(ExternalDeps(service=external_service))
+
+    offline_runner = OfflineRunner(db=db, storage=storage)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

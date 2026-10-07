@@ -32,6 +32,7 @@ dev = [
 [project.scripts]
 ssf-api = "shorts_factory.api.main:run"
 ssf-worker = "shorts_factory.worker.main:run"
+ssf-ai-worker = "shorts_factory.offline.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/shorts_factory"]

@@ -108,12 +108,11 @@ Do not rewrite working code.
 - versions ✅ (one `shorts` row per version, `meta.version` lineage,
   `is_publishable()` computed)
 
-## Phase 12 — Offline AI
-- export AI job
-- manifest/checksums
-- import AI result
-- removable-media workflow
-- offline validation
+## Phase 12 — Offline AI ✅ DONE (executed as Phase 10, 2026-10-07, see PHASE_10_REPORT.md / ADR-022)
+- export AI job ✅ (ai_job ZIP, no source video, manifest + checksums)
+- removable-media workflow ✅ (two-computer air-gapped, ssf-ai-worker standalone)
+- import AI result ✅ (ai_result ZIP, 18 security defences, source fingerprint binding)
+- offline validation ✅ (prompt version check, capability declarations, idempotent)
 
 ## Phase 13 — OpenShorts Provider ✅ DONE (executed as Phase 9, 2026-10-07, see PHASE_9_REPORT.md / ADR-021)
 - optional provider ✅ (`SSF_OPENSHORTS_ENABLED=false` default; typed Protocol + fake)
