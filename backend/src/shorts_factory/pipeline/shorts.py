@@ -41,11 +41,7 @@ from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.hashing import sha256_file, stable_fingerprint
 from ..models import Job
-from ..narration.generate import (
-    NarrationOutcome,
-    disabled_narration,
-    generate_narration,
-)
+from ..narration.generate import disabled_narration, generate_narration
 from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
@@ -235,6 +231,11 @@ def _chain(
 
 
 def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
+    """Generate narration for a short.
+
+    Phase 13: Uses AIRouter for deterministic fallback chains when
+    ai_fallback_enabled=true.
+    """
     short = _short(job.input["short_id"], deps)
 
     # Reuse guard: outputs already exist.
@@ -271,14 +272,42 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             queue.complete(job.id, {"status": "failed"})
             return
 
-        outcome: NarrationOutcome = generate_narration(
-            candidate, reqs, provider,
-            provider_model=deps.settings.ai_model or provider.name,
-            max_retries=deps.settings.ai_max_retries,
-            words_per_minute=deps.settings.narration_words_per_minute,
-            max_words_per_minute=deps.settings.narration_max_words_per_minute,
-            segment_gap_s=deps.settings.narration_segment_gap_s,
-        )
+        # Phase 13: Try routed narration when fallback enabled
+        router = None
+        if deps.settings.ai_fallback_enabled:
+            with contextlib.suppress(Exception):
+                router = deps.settings.build_router()
+
+        if router is not None:
+            from ..ai.routed_narration import generate_narration_routed
+
+            try:
+                outcome = generate_narration_routed(
+                    candidate, reqs, router,
+                    max_retries=deps.settings.ai_max_retries,
+                    words_per_minute=deps.settings.narration_words_per_minute,
+                    max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                    segment_gap_s=deps.settings.narration_segment_gap_s,
+                )
+            except Exception:  # noqa: BLE001
+                # Router failed, fall back to direct generation
+                outcome = generate_narration(
+                    candidate, reqs, provider,
+                    provider_model=deps.settings.ai_model or provider.name,
+                    max_retries=deps.settings.ai_max_retries,
+                    words_per_minute=deps.settings.narration_words_per_minute,
+                    max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                    segment_gap_s=deps.settings.narration_segment_gap_s,
+                )
+        else:
+            outcome = generate_narration(
+                candidate, reqs, provider,
+                provider_model=deps.settings.ai_model or provider.name,
+                max_retries=deps.settings.ai_max_retries,
+                words_per_minute=deps.settings.narration_words_per_minute,
+                max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                segment_gap_s=deps.settings.narration_segment_gap_s,
+            )
         outcome_attempts = outcome.attempts
         if outcome.error or outcome.script is None:
             err = outcome.error or "narration produced no script"

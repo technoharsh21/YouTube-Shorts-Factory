@@ -12,6 +12,7 @@ Restarting the worker resumes from the first incomplete stage per run.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -387,7 +388,12 @@ def handle_deduplicate(
 def handle_evaluate(
     job: Job, queue: JobQueue, deps: CandidateDeps
 ) -> None:
-    """Batch AI evaluation of deduplicated candidates."""
+    """Batch AI evaluation of deduplicated candidates.
+
+    Phase 13: Uses AIRouter for deterministic fallback chains when
+    ai_fallback_enabled=true. Falls back to original behavior when
+    only one provider is configured or routing is disabled.
+    """
     from ..ai.evaluation import evaluate_batch
     from ..ai.providers import make_provider
 
@@ -416,6 +422,12 @@ def handle_evaluate(
                               job.input.get("pipeline", False), deps)
         queue.complete(job.id, {"run_id": run_id, "evaluated": 0})
         return
+
+    # Phase 13: Try router first, fall back to direct provider
+    router = None
+    if deps.settings.ai_fallback_enabled:
+        with contextlib.suppress(Exception):  # noqa: BLE001
+            router = deps.settings.build_router()
 
     provider = make_provider(
         deps.settings.ai_provider,
@@ -451,11 +463,31 @@ def handle_evaluate(
     total_prompt_chars = 0
     for i in range(0, len(cands), batch_size):
         batch = cands[i:i + batch_size]
-        outcome = evaluate_batch(
-            batch, req, provider,
-            provider_model=deps.settings.ai_model,
-            max_retries=deps.settings.ai_max_retries,
-        )
+
+        # Phase 13: Use routed evaluation when router available
+        # Both evaluate_batch and evaluate_batch_routed return compatible result types
+        if router is not None:
+            from ..ai.routed_evaluation import evaluate_batch_routed
+
+            try:
+                outcome = evaluate_batch_routed(
+                    batch, req, router,
+                    max_retries=deps.settings.ai_max_retries,
+                )
+            except Exception:  # noqa: BLE001
+                # Router failed, fall back to direct evaluation
+                outcome = evaluate_batch(
+                    batch, req, provider,
+                    provider_model=deps.settings.ai_model,
+                    max_retries=deps.settings.ai_max_retries,
+                )
+        else:
+            outcome = evaluate_batch(
+                batch, req, provider,
+                provider_model=deps.settings.ai_model,
+                max_retries=deps.settings.ai_max_retries,
+            )
+
         # Record AI job provenance
         ai_status = (
             "succeeded" if not outcome.failures

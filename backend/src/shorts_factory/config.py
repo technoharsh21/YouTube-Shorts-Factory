@@ -52,6 +52,23 @@ class Settings(BaseSettings):
     #: Max candidates sent in one evaluation call (context size control).
     ai_eval_batch_size: int = Field(default=8, ge=1, le=50)
 
+    # AI Routing (Phase 13) — explicit model selection + fallback chains
+    #: Enable deterministic fallback chains when primary provider fails
+    ai_fallback_enabled: bool = Field(default=True)
+    #: Base for retry backoff (1.0 = no backoff, 2.0 = exponential)
+    ai_retry_backoff_base: float = Field(default=1.0, ge=1.0, le=10.0)
+    #: Task-specific provider override (empty = use default routing)
+    ai_evaluation_provider: str = ""
+    ai_evaluation_model: str = ""
+    ai_narration_provider: str = ""
+    ai_narration_model: str = ""
+    ai_vision_provider: str = ""
+    ai_vision_model: str = ""
+    ai_requirement_provider: str = ""
+    ai_requirement_model: str = ""
+    #: Provider priority overrides (format: "provider:priority,provider:priority")
+    ai_provider_priorities: str = ""
+
     # Candidate engine (Phase 3) — window generation defaults documented in
     # candidates/windows.py; chunking in candidates/chunking.py.
     candidate_target_duration_s: float = Field(default=30.0, gt=0)
@@ -410,6 +427,97 @@ class Settings(BaseSettings):
 
     def resolved_temp_dir(self) -> Path:
         return self.temp_dir if self.temp_dir.is_absolute() else Path.cwd() / self.temp_dir
+
+    def build_router(self) -> "AIRouter":  # noqa: UP037,F821  # type: ignore[name-defined, unused-ignore]
+        """Build an AIRouter from settings.
+
+        Registers configured LLM and VLM providers with their profiles.
+        Returns a router configured with fallback chains and health tracking.
+        """
+        from .ai.providers import make_provider  # noqa: PLC0415
+        from .ai.router import AIRouter  # noqa: PLC0415
+        from .ai.routing import (  # noqa: PLC0415
+            AICapability,
+            AITask,
+            ModelProfile,
+        )
+        from .vlm.providers import make_vlm_provider  # noqa: PLC0415
+
+        router = AIRouter(
+            fallback_enabled=self.ai_fallback_enabled,
+            max_retries=self.ai_max_retries,
+            retry_backoff_base=self.ai_retry_backoff_base,
+        )
+
+        # Register LLM providers
+        if self.ai_provider and self.ai_provider not in ("none", ""):
+            provider = make_provider(
+                self.ai_provider,
+                model=self.ai_model,
+                base_url=self.ai_base_url,
+                api_key=self.ai_api_key.get_secret_value() if self.ai_api_key else None,
+            )
+            if provider is not None:
+                router.register_llm_provider(self.ai_provider, provider)
+                profile = ModelProfile(
+                    provider=self.ai_provider,
+                    model=self.ai_model,
+                    capabilities=(AICapability.TEXT, AICapability.STRUCTURED_JSON),
+                    priority=10,
+                    enabled=True,
+                )
+                router.register_profile(f"{self.ai_provider}:{self.ai_model}", profile)
+
+        # Register VLM providers
+        if self.vlm_enabled and self.vlm_provider and self.vlm_provider not in ("none", "mock"):
+            vlm_provider = make_vlm_provider(
+                self.vlm_provider,
+                model=self.vlm_model,
+                base_url=self.vlm_base_url,
+                api_key=self.vlm_api_key.get_secret_value() if self.vlm_api_key else None,
+                max_retries=self.vlm_max_retries,
+            )
+            router.register_vlm_provider(self.vlm_provider, vlm_provider)
+            profile = ModelProfile(
+                provider=f"vlm-{self.vlm_provider}",
+                model=self.vlm_model,
+                capabilities=(
+                    AICapability.TEXT,
+                    AICapability.STRUCTURED_JSON,
+                    AICapability.VISION,
+                ),
+                priority=10,
+                enabled=True,
+            )
+            router.register_profile(f"vlm:{self.vlm_provider}:{self.vlm_model}", profile)
+
+        # Set task overrides
+        if self.ai_evaluation_provider:
+            router.set_task_override(
+                AITask.TEXT_EVALUATION,
+                self.ai_evaluation_provider,
+                self.ai_evaluation_model,
+            )
+        if self.ai_narration_provider:
+            router.set_task_override(
+                AITask.NARRATION_GENERATION,
+                self.ai_narration_provider,
+                self.ai_narration_model,
+            )
+        if self.ai_vision_provider:
+            router.set_task_override(
+                AITask.VISION_SEMANTIC_ANALYSIS,
+                self.ai_vision_provider,
+                self.ai_vision_model,
+            )
+        if self.ai_requirement_provider:
+            router.set_task_override(
+                AITask.REQUIREMENT_MATCHING,
+                self.ai_requirement_provider,
+                self.ai_requirement_model,
+            )
+
+        return router
 
 
 @lru_cache
