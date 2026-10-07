@@ -215,8 +215,9 @@ class BatchItemRepository:
                 sel.content_type_score,
                 json.dumps(asdict(sel)),
                 now,
+                now,
             ))
-        placeholders = ", ".join("?" * 19)
+        placeholders = ", ".join("?" * 20)
         with self._db.connect() as conn:
             conn.executemany(
                 f"INSERT INTO short_batch_item (id, batch_id, candidate_id,"
@@ -224,7 +225,7 @@ class BatchItemRepository:
                 f" overlap_penalty, scene_penalty, selection_score,"
                 f" selection_reason, rejection_reason, scene_ids_json,"
                 f" start_s, end_s, duration_s, content_type_score,"
-                f" selection_meta_json, created_at)"
+                f" selection_meta_json, created_at, updated_at)"
                 f" VALUES ({placeholders})",
                 rows,
             )

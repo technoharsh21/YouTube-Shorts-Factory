@@ -281,3 +281,25 @@ No new queue: `ai.export`/`ai.import` on the existing `JobQueue` with
 single-attempt bounded jobs. Idempotent export (fingerprint UNIQUE) and import
 (status=`imported` check). Schema v8 `offline_job` table with fingerprint UNIQUE,
 sanitized JSON columns, no credentials ever stored.
+
+## ADR-023 — Typed render profiles, named presets, application-generated FFmpeg
+Status: Accepted (Phase 14, 2026-10-07)
+
+See `docs/adr/ADR-023-typed-render-profiles.md`.
+
+Rendering configuration became a first-class typed object: frozen, validated
+`RenderProfile` (canvas/codecs/layout/captions/audio/encoder-policy) with
+versioned named presets (`default_shorts`/`captioned_shorts`/`clean_shorts`,
+`RENDER_PROFILE_VERSION`). NO pass-through string field exists — every FFmpeg
+argument stays application-generated from validated values; the API accepts
+only preset NAMES from a closed registry. Preset identity joins the render
+fingerprint ONLY when a named preset is selected, so existing projects keep
+byte-identical fingerprints and cached artifacts (no data invalidation).
+Encoder policy `cpu`/`nvenc`/`auto` with honest GPU→CPU fallback (recorded
+note + actual encoder in provenance, never silent). Typed layouts map to
+deterministic filter graphs (centered == exact Phase 4 graph). Authoritative
+vertical safe zones scale with the canvas. Previews are non-authoritative
+look-checks cached under their own fingerprint, never validated, never
+publishable. Stage-meta key discipline: the render burn marker got its own
+key (`captions_burned`) after flat-merge overwriting of the caption stage's
+dict caused real crashes.

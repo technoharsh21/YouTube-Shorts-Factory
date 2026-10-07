@@ -1,81 +1,141 @@
-"use client";
+'use client';
 
-import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8750";
+import Link from 'next/link';
+import { useState } from 'react';
+import { api, fmtClock, useApi } from '@/lib/api';
+import {
+  ActionButton,
+  Badge,
+  Card,
+  EmptyState,
+  ErrorState,
+  Loading,
+  PageHeader,
+} from '@/components/ui';
 
 type Project = {
   id: string;
   name: string;
   status: string;
   storage_path: string;
+  settings: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
 };
 
 export default function ProjectsPage() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [name, setName] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, loading, refresh } = useApi<Project[]>('/projects/');
+  const [name, setName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    try {
-      const res = await fetch(`${API}/projects/`, { cache: "no-store" });
-      if (!res.ok) throw new Error(`API returned ${res.status}`);
-      setProjects((await res.json()) as Project[]);
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const projects = data ?? [];
+  const canCreate = name.trim().length > 0;
 
   async function create() {
-    setError(null);
+    setCreateError(null);
     try {
-      const res = await fetch(`${API}/projects/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+      // Backend ProjectCreate accepts only { name } (verified in routes.py /
+      // schemas.py); the server picks the storage path itself.
+      await api<Project>('/projects/', {
+        method: 'POST',
+        json: { name: name.trim() },
       });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(
-          `${res.status}: ${(body as { detail?: string }).detail ?? "failed"}`,
-        );
-      }
-      setName("");
+      setName('');
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setCreateError(e instanceof Error ? e.message : String(e));
     }
   }
 
   return (
     <>
-      <h1>Projects</h1>
-      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-        <input
-          placeholder="New project name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button onClick={() => void create()} disabled={!name}>
-          Create
-        </button>
+      <PageHeader
+        title="Projects"
+        subtitle="Each project holds its source videos, candidate runs, batches and shorts"
+      />
+
+      <Card title="New project">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (canCreate) void create();
+          }}
+        >
+          <div className="field">
+            <label htmlFor="project-name">Project name</label>
+            <input
+              id="project-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Podcast season 2"
+              maxLength={200}
+            />
+            <div className="hint">
+              1–200 characters. Storage layout is managed by the server under
+              its media root.
+            </div>
+          </div>
+          {createError ? <ErrorState error={{ message: createError }} /> : null}
+          <ActionButton
+            onClick={create}
+            disabled={!canCreate}
+            title={
+              canCreate
+                ? 'Create the project'
+                : 'Enter a project name first — the name is required.'
+            }
+          >
+            Create project
+          </ActionButton>
+        </form>
+      </Card>
+
+      <div className="section-gap">
+        {loading && data === null ? (
+          <Loading label="Loading projects…" />
+        ) : error && data === null ? (
+          <ErrorState error={error} onRetry={refresh} />
+        ) : (
+          <>
+            {error ? <ErrorState error={error} onRetry={refresh} /> : null}
+            {projects.length === 0 ? (
+              <EmptyState
+                title="No projects yet"
+                hint="Create a project above, then import a local video file into it."
+              />
+            ) : (
+              <div className="grid cols-2">
+                {projects.map((p) => (
+                  <Card key={p.id}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        alignItems: 'center',
+                      }}
+                    >
+                      <h2 style={{ margin: 0 }}>
+                        <Link href={`/projects/${p.id}`}>{p.name}</Link>
+                      </h2>
+                      <Badge status={p.status} />
+                    </div>
+                    <p className="muted" style={{ margin: '6px 0 10px', fontSize: 12 }}>
+                      Created {fmtClock(p.created_at)} · Storage:{' '}
+                      <span className="mono">{p.storage_path}</span>
+                    </p>
+                    <div className="btn-row">
+                      <Link className="btn" href={`/projects/${p.id}`}>
+                        Open workspace
+                      </Link>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
-      {error && <p style={{ color: "crimson" }}>{error}</p>}
-      {projects.length === 0 && <p>No projects yet.</p>}
-      <ul>
-        {projects.map((p) => (
-          <li key={p.id} style={{ marginBottom: 6 }}>
-            <Link href={`/projects/${p.id}`}>{p.name}</Link>{" "}
-            <span style={{ fontSize: 13, opacity: 0.7 }}>({p.status})</span>
-          </li>
-        ))}
-      </ul>
     </>
   );
 }

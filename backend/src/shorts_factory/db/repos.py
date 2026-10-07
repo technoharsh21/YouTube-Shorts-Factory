@@ -1198,7 +1198,12 @@ class VisionAnalysisRepository:
                  status, json.dumps(result_json), json.dumps(provenance_json),
                  frame_count, failure_reason, now, now),
             )
-        return self.get_by_fingerprint(fingerprint) or self.get_by_candidate(candidate_id)
+        record = (self.get_by_fingerprint(fingerprint)
+                    or self.get_by_candidate(candidate_id))
+        if record is None:  # pragma: no cover — row was just written
+            raise RuntimeError(
+                'vision_analysis upsert lost its row — database integrity')
+        return record
 
     def get_by_candidate(self, candidate_id: str) -> dict[str, Any] | None:
         with self._db.connect() as conn:

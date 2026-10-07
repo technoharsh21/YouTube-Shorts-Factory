@@ -271,3 +271,23 @@ NEVER in an external_job row or any log line: the API key, any
 `Authorization` value. Error messages carry only method + redacted path.
 Provider clips are imported byte-identical — watermarks and attribution
 survive by construction (no re-encode path exists).
+
+## Render profile + encoder (Phase 14)
+
+Render provenance extends: short meta records the ACTUAL `encoder`
+("cpu"/"nvenc") used, plus `gpu_fallback` (an explanatory note) whenever an
+`auto` policy downgraded, and `captions_burned` when the validated ASS
+sidecar was burned (the caption stage's own artifact dict — fingerprint,
+ass/srt paths, count, font — remains intact under `captions`). When a named
+preset is selected, its `identity_payload()` (name, `RENDER_PROFILE_VERSION`,
+layout, caption margins, audio mix) is part of the render fingerprint stored
+in `render_fingerprint` and mirrored in the render artifact meta — so a
+render can be traced to the EXACT preset version that produced it. Legacy
+per-knob projects carry no profile identity in the fingerprint (byte-identical
+to pre-Phase-14 renders; nothing was invalidated).
+
+Preview MP4s are deliberately OUTSIDE the provenance chain: never recorded
+as validated artifacts, never publishable, purely ephemeral look-checks.
+
+NEVER in render provenance: encoder-probe raw output beyond the single
+availability boolean, file system beyond the project root, any credential.

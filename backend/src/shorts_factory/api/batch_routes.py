@@ -9,12 +9,9 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import ValidationError
 
 from ..batch import (
-    BATCH_STATUS_TRANSITIONS,
     BatchItemRepository,
     BatchRepository,
     BatchRequirements,
-    BatchSelectionConfig,
-    VALID_BATCH_STATUSES,
     compute_batch_progress,
     enqueue_batch_select,
 )
@@ -22,7 +19,6 @@ from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.database import Database
 from ..db.repos import (
-    CandidateRepository,
     CandidateRunRepository,
     ShortRepository,
     SourceVideoRepository,
@@ -91,7 +87,7 @@ def _batch_response(batch: dict[str, Any]) -> BatchResponse:
         requested_count=batch["requested_count"],
         requirements=batch["requirements_json"],
         requirements_fingerprint=batch["requirements_fingerprint"],
-        selection_config=json.loads(batch.get("selection_config_json", "{}")),
+        selection_config=batch.get("selection_config_json") or {},
         status=batch["status"],
         error=batch["error"],
         progress=prog,
@@ -349,7 +345,7 @@ def retry_failed(batch_id: str) -> dict[str, Any]:
     retried = 0
 
     for item in failed_items:
-        short_id: str | None = item.get("short_id")  # type: ignore[assignment]
+        short_id: str | None = item.get("short_id")
         if not short_id:
             # No short created yet — create one and enqueue
             short = short_repo.create(
@@ -391,7 +387,7 @@ def get_batch_provenance(batch_id: str) -> dict[str, Any]:
     if batch is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                           detail="batch not found")
-    return batch.get("provenance_json", {})
+    return dict(batch.get("provenance_json", {}))
 
 
 router = _batch

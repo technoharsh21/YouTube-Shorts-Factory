@@ -1,10 +1,65 @@
 # Project Status
 
 ## Current Phase
-Phase 10 — Offline AI Computer Workflow (COMPLETE)
+Phase 14 — Full Product UI + Dashboard + Renderer Architecture (COMPLETE)
 
 ## Current Task
-None. Phase 10 finished and verified; awaiting explicit instruction.
+None. Phase 14 finished and verified; awaiting explicit instruction
+(expected next: PRODUCT COMPLETION AUDIT — do not start without it).
+
+## Phase 14 Summary (Full Product UI + Dashboard + Renderer Architecture) — COMPLETE
+
+Frontend reached backend level and the renderer became a typed architecture.
+Details: `PHASE_14_REPORT.md`, ADR-023.
+
+**Renderer**: frozen validated `RenderProfile` (`render/profile.py`) with
+versioned named presets (`default_shorts`/`captioned_shorts`/`clean_shorts`,
+`RENDER_PROFILE_VERSION=1`) — canvas/codecs/crf/layout/blur/caption
+margins/audio mix/encoder policy, NO pass-through string to FFmpeg (all args
+stay application-generated). Five typed layouts → deterministic filter graphs
+(centered == exact Phase 4 graph). Authoritative scaled vertical safe zones.
+Encoder policy cpu/nvenc/auto with honest GPU→CPU fallback (`gpu_fallback`
+note + actual encoder in provenance, nvenc hard-raise without `h264_nvenc`).
+Preset identity enters the render fingerprint ONLY for named presets —
+legacy fingerprints byte-identical, cached artifacts preserved (test-proven).
+Non-authoritative disk-cached preview endpoint (`GET /shorts/{id}/preview`).
+No DB migration.
+
+**Product API** (read-only): `GET /dashboard` (real counts + activity, no
+fabricated stats), `GET /render/profiles[/{name}]`, `GET /settings/render`
+(effective config + safe zones; secret fields structurally absent,
+test-enforced).
+
+**Frontend** (`apps/web`, Next.js, 14 routes): Dashboard, Projects + workflow
+checklist (Create→Upload→Analyze→Configure→Batch→Review→Publish, real
+✓/◉/○), Batches (+detail), candidate semantics (Observed/Inferred/Uncertain),
+Shorts review workspace (server-authoritative review preserved), Jobs
+(sanitized errors, backend-gated retry/cancel), YouTube, AI/Models (Phase 13
+read-only), Offline AI (A→USB→B→USB→A), Settings (grouped effective config,
+secrets never rendered). Loading/empty/error/disabled states everywhere,
+controlled polling, no raw DB IDs, no frontend authorization.
+
+**Security**: frontend never receives keys/tokens/auth headers/secrets;
+approval, publishability, upload, scheduling, transitions stay exclusively
+backend-enforced (test-enforced).
+
+**Bugs fixed (latent, production)** — the first-ever batch E2E + preview
+bench proved `batch.select` had never run since Phase 11: json.loads on
+already-decoded dicts (`batch/pipeline.py`, `api/batch_routes.py`), missing
+`updated_at` in `short_batch_item` INSERT (`batch/repo.py`), unscaled safe-
+zone margins on small canvases, render stage clobbering the caption stage's
+meta key (broke re-renders + `/shorts/{id}/captions` + preview → renamed
+`captions_burned`, legacy-safe readers), 13 pre-existing mypy --strict
+violations (Phases 9–13).
+
+**Verification**: 51 new tests (48 renderer + 3 full-flow E2E incl.
+import→…→approve→schedule→upload→published with real FFmpeg media, mock
+AI/TTS, fake YouTube); total **873 passed, 2 skipped**; ruff + mypy strict
+(130 files) + tsc + build clean. Measured: full flow 1.59 s, /dashboard
+median 7.1 ms (in-process), preview cold 0.33 s / warm 5 ms.
+
+**Limits**: NVENC output untested (no hardware), dashboard latency measured
+in-process, no analytics (next: product completion audit).
 
 ## Phase 9 Summary (OpenShorts integration + YouTube scheduling) — COMPLETE
 
@@ -322,6 +377,12 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 7 — Review, Approval & Short Editing Workflow
 - Phase 9 — OpenShorts Integration + YouTube Scheduling
 - Phase 10 — Offline AI Computer Workflow
+- Phase 11 — Batch Optimization / Multi-Short Generation (schema v9; first
+  worked end-to-end in Phase 14's E2E — see KNOWN_ISSUES)
+- Phase 12 — VLM Semantic Understanding (optional, OFF by default; schema v10)
+- Phase 13 — AI Model Routing, Fallback & Provider Optimization
+  (`PHASE_13_REPORT.md`)
+- Phase 14 — Full Product UI + Dashboard + Renderer Architecture (ADR-023)
 
 ## Phase 4 Summary
 
@@ -394,5 +455,7 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-Phase 11 Batch optimization. Later: 12 VLM semantics, 13 New AI models,
-14 Renderer redesign. Do not start without explicit instruction.
+PRODUCT COMPLETION AUDIT (verification of Phases 0–14 against
+PROJECT_SPEC.md — not a feature phase). Later: analytics, CLI/MCP, queue-
+hardening remainder, production hardening (plan Phases 15–18). Do not start
+without explicit instruction.

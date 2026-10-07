@@ -272,7 +272,6 @@ class _ProviderRegistry:
     max_retries: int = 2
     retry_backoff_base: float = 1.0
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class AIRouter:
@@ -428,7 +427,7 @@ class AIRouter:
             results.append((name, profile.model or name, profile))
 
         # Check VLM providers
-        for name, _provider in self._registry.vlm_providers.items():
+        for name, _vlm_provider in self._registry.vlm_providers.items():
             profile = self._registry.profiles.get(f"vlm:{name}") or ModelProfile(
                 provider=name,
                 model="",

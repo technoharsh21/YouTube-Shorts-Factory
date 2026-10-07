@@ -1,0 +1,355 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+
+import { Badge, Card, ErrorState, Loading, PageHeader, ProgressBar, Stat } from '@/components/ui';
+import { api, fmtAgo, fmtDuration } from '@/lib/api';
+
+/* ── shapes mirrored from batch_routes.py + schemas.py ────────────────── */
+
+type BatchProgress = {
+  requested: number;
+  selected: number;
+  narrating: number;
+  tts: number;
+  rendering: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  pending: number;
+};
+
+type Batch = {
+  id: string;
+  project_id: string;
+  source_id: string;
+  run_id: string;
+  requested_count: number;
+  requirements: Record<string, unknown>;
+  requirements_fingerprint: string;
+  status: string;
+  error: string | null;
+  progress: BatchProgress;
+  provenance: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+};
+
+type BatchItem = {
+  id: string;
+  candidate_id: string;
+  short_id: string | null;
+  status: string;
+  error: string | null;
+  base_score: number | null;
+  diversity_bonus: number;
+  overlap_penalty: number;
+  scene_penalty: number;
+  selection_score: number;
+  selection_reason: string;
+  rejection_reason: string;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  scene_ids: string[];
+};
+
+/** Item statuses that are still in progress (BATCH_ITEM_STATUSES minus terminal). */
+const NON_TERMINAL_ITEM = new Set([
+  'pending', 'selecting', 'narrating', 'timing', 'tts',
+  'composing', 'rendering', 'validating',
+]);
+
+const TERMINAL_BATCH = new Set(['completed', 'failed', 'cancelled', 'partial']);
+
+const ellipsis = (s: string, max = 260) => (
+  <span
+    style={{
+      maxWidth: max,
+      display: 'inline-block',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      verticalAlign: 'bottom',
+    }}
+    title={s}
+  >
+    {s}
+  </span>
+);
+
+export default function BatchDetailClient({ batchId }: { batchId: string }) {
+  const [batch, setBatch] = useState<Batch | null>(null);
+  const [items, setItems] = useState<BatchItem[]>([]);
+  const [error, setError] = useState<{ message: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [b, its] = await Promise.all([
+        api<Batch>(`/batches/${encodeURIComponent(batchId)}`),
+        api<BatchItem[]>(`/batches/${encodeURIComponent(batchId)}/items`),
+      ]);
+      setBatch(b);
+      setItems(its);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? { message: e.message } : { message: String(e) });
+    } finally {
+      setLoading(false);
+    }
+  }, [batchId]);
+
+  // Poll every 3s while the batch is active or any item is non-terminal.
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!batch && !loading) return;
+    const live =
+      (batch != null && !TERMINAL_BATCH.has(batch.status)) ||
+      items.some((i) => NON_TERMINAL_ITEM.has(i.status));
+    if (!live) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      if (document.visibilityState === 'visible') void refresh();
+      timer = setTimeout(tick, 3000);
+    };
+    timer = setTimeout(tick, 3000);
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [batch, items, loading, refresh]);
+
+  async function runAction(path: string) {
+    setActionError(null);
+    setActionBusy(true);
+    try {
+      await api(path, { method: 'POST' });
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const processing = batch
+    ? batch.progress.narrating + batch.progress.tts + batch.progress.rendering
+    : 0;
+  const canCancel = batch != null && !TERMINAL_BATCH.has(batch.status);
+  const canRetry = items.some((i) => i.status === 'failed');
+  const done = batch
+    ? batch.progress.completed + batch.progress.failed + batch.progress.cancelled
+    : 0;
+  const fraction =
+    batch && batch.progress.requested > 0
+      ? done / batch.progress.requested
+      : 0;
+
+  return (
+    <>
+      <PageHeader
+        title="Batch detail"
+        subtitle={
+          batch
+            ? `${batch.requested_count} Shorts requested · created ${fmtAgo(batch.created_at)}`
+            : `Loading batch ${batchId.slice(0, 8)}…`
+        }
+        actions={
+          <>
+            {batch && (
+              <Link className="btn secondary" href={`/candidates/${batch.run_id}`}>
+                Candidate run
+              </Link>
+            )}
+            <button className="secondary" disabled={loading} onClick={() => void refresh()}>
+              Refresh
+            </button>
+          </>
+        }
+      />
+
+      {error && <ErrorState error={error} onRetry={() => void refresh()} />}
+      {actionError && <ErrorState error={{ message: actionError }} />}
+      {loading && !batch && <Loading label="Loading batch…" />}
+
+      {batch && (
+        <>
+          <div className="grid stats">
+            <Stat value={batch.progress.requested} label="Requested" />
+            <Stat value={batch.progress.selected} label="Selected" />
+            <Stat value={batch.progress.pending} label="Pending" />
+            <Stat
+              value={processing}
+              label="Processing"
+              tone={processing > 0 ? 'warn' : undefined}
+            />
+            <Stat
+              value={batch.progress.completed}
+              label="Completed"
+              tone={batch.progress.completed > 0 ? 'ok' : undefined}
+            />
+            <Stat
+              value={batch.progress.failed}
+              label="Failed"
+              tone={batch.progress.failed > 0 ? 'err' : undefined}
+            />
+            <Stat value={batch.progress.cancelled} label="Cancelled" />
+          </div>
+
+          <div className="section-gap" />
+          <Card
+            title="Progress & actions"
+            actions={
+              <>
+                {canCancel ? (
+                  <button
+                    className="danger"
+                    disabled={actionBusy}
+                    onClick={() => void runAction(`/batches/${encodeURIComponent(batchId)}/cancel`)}
+                    title="Cancel the batch — stops new short creation; already-running shorts continue"
+                  >
+                    {actionBusy ? 'Working…' : 'Cancel batch'}
+                  </button>
+                ) : (
+                  <button
+                    className="danger"
+                    disabled
+                    title={`Batch is ${batch.status} — nothing left to cancel`}
+                  >
+                    Cancel batch
+                  </button>
+                )}
+                {canRetry ? (
+                  <button
+                    disabled={actionBusy}
+                    onClick={() => void runAction(`/batches/${encodeURIComponent(batchId)}/retry-failed`)}
+                    title="Retry failed shorts only — successful shorts are not re-run"
+                  >
+                    {actionBusy ? 'Working…' : 'Retry failed'}
+                  </button>
+                ) : (
+                  <button disabled title="No failed items to retry">
+                    Retry failed
+                  </button>
+                )}
+              </>
+            }
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <Badge status={batch.status} />
+              <span className="muted" style={{ fontSize: 12 }}>
+                {done}/{batch.requested_count} finished · updated {fmtAgo(batch.updated_at)}
+              </span>
+            </div>
+            <ProgressBar fraction={fraction} />
+            <div style={{ display: 'flex', gap: 14, marginTop: 8, flexWrap: 'wrap' }}>
+              {batch.progress.narrating > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.narrating} narrating</span>}
+              {batch.progress.tts > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.tts} tts</span>}
+              {batch.progress.rendering > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.rendering} rendering</span>}
+              {batch.error && <span style={{ color: 'var(--err)', fontSize: 12 }}>{ellipsis(batch.error, 480)}</span>}
+            </div>
+          </Card>
+
+          <div className="section-gap">
+            <h2>Items ({items.length})</h2>
+            {items.length === 0 && !loading ? (
+              <div className="empty">
+                <div className="title">No items yet</div>
+                <div>Candidate selection is still running — the list fills in as the batch selects.</div>
+              </div>
+            ) : items.length > 0 ? (
+              <div className="card">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Short</th>
+                      <th>Candidate</th>
+                      <th>Status</th>
+                      <th>Range</th>
+                      <th>Selection score</th>
+                      <th>Diversity / penalties</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          {item.short_id ? (
+                            <Link href={`/shorts/${item.short_id}`} title={item.short_id}>
+                              {item.short_id.slice(0, 8)}…
+                            </Link>
+                          ) : (
+                            <span className="muted">not created</span>
+                          )}
+                          {item.error && (
+                            <div style={{ fontSize: 12, color: 'var(--err)' }} title={item.error}>
+                              {ellipsis(item.error, 200)}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <Link href={`/candidates/${batch.run_id}`} className="mono" title={item.candidate_id}>
+                            {item.candidate_id.slice(0, 8)}…
+                          </Link>
+                        </td>
+                        <td><Badge status={item.status} /></td>
+                        <td className="mono">
+                          {fmtDuration(item.start_s)} – {fmtDuration(item.end_s)}
+                          <span className="muted"> ({fmtDuration(item.duration_s)})</span>
+                        </td>
+                        <td>
+                          {item.selection_score ? item.selection_score.toFixed(3) : '—'}
+                          {item.base_score != null && (
+                            <span className="muted" title="base score"> ({item.base_score.toFixed(3)})</span>
+                          )}
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          {item.diversity_bonus > 0 && (
+                            <span style={{ color: 'var(--ok)' }} title="diversity bonus">+{item.diversity_bonus.toFixed(3)} </span>
+                          )}
+                          {item.overlap_penalty > 0 && (
+                            <span style={{ color: 'var(--err)' }} title="overlap penalty">−{item.overlap_penalty.toFixed(3)} </span>
+                          )}
+                          {item.scene_penalty > 0 && (
+                            <span style={{ color: 'var(--warn)' }} title="scene reuse penalty">−{item.scene_penalty.toFixed(3)} </span>
+                          )}
+                          {item.scene_ids.length > 0 && (
+                            <span className="muted" title={`scenes: ${item.scene_ids.join(', ')}`}>
+                              · {item.scene_ids.length} scene{item.scene_ids.length > 1 ? 's' : ''}
+                            </span>
+                          )}
+                          {!item.diversity_bonus && !item.overlap_penalty && !item.scene_penalty && item.scene_ids.length === 0 && (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          {item.rejection_reason ? (
+                            <span style={{ color: 'var(--err)' }} title={item.rejection_reason}>
+                              Rejected: {ellipsis(item.rejection_reason, 220)}
+                            </span>
+                          ) : item.selection_reason ? (
+                            ellipsis(item.selection_reason, 220)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
+    </>
+  );
+}

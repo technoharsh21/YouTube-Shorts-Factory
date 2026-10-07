@@ -19,7 +19,6 @@ All decisions are explainable and stored.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, cast
 from typing import Any
 
 from ..candidates.dedup import temporal_iou as dedup_iou
@@ -148,7 +147,7 @@ def select_diverse_candidates(
     # Sort: highest score first, then earliest start, then deterministic id
     def _sort_key(c: Candidate) -> tuple[float, float, str]:
         score = c.final_score if c.final_score is not None else -999999.0
-        return (cast(float, -score), c.start_s, c.candidate_id)
+        return (-score, c.start_s, c.candidate_id)
 
     sorted_cands = sorted(scoreable, key=_sort_key)
 

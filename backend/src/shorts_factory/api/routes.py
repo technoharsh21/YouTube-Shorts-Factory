@@ -790,7 +790,10 @@ def short_captions(short_id: str) -> dict[str, Any]:
     if short is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="short not found")
-    cap = dict((short.get("meta") or {}).get("captions") or {})
+    cap_raw = (short.get("meta") or {}).get("captions")
+    # Legacy rows may hold a bare "burned" string (pre-Phase-14 render
+    # overwrite); dict("burned") used to raise a 500 here.
+    cap = dict(cap_raw) if isinstance(cap_raw, dict) else {}
     if cap.get("ass_path"):
         from ..subtitles.model import CaptionDocument
         from ..subtitles.service import doc_path

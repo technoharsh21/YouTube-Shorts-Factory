@@ -17,7 +17,6 @@ are handled uniformly. Short stages are normal SHORT_JOB_TYPES.
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -122,7 +121,8 @@ def handle_batch_select(
         return
 
     # Build selection config from batch
-    sel_cfg_dict = json.loads(batch.get("selection_config_json", "{}"))
+    # _row_to_batch already decodes the *_json columns.
+    sel_cfg_dict = batch.get("selection_config_json") or {}
     cfg = BatchSelectionConfig(
         iou_threshold=sel_cfg_dict.get("iou_threshold", 0.6),
         containment_threshold=sel_cfg_dict.get("containment_threshold", 0.85),
@@ -138,7 +138,7 @@ def handle_batch_select(
     result = select_diverse_candidates(cands, requested, cfg)
 
     # Build provenance
-    provenance: dict[str, Any] = json.loads(batch.get("provenance_json", "{}"))
+    provenance: dict[str, Any] = batch.get("provenance_json") or {}
     provenance.update({
         "selection_algorithm": "diversity_greedy_v1",
         "selection_config": cfg.fingerprint(),

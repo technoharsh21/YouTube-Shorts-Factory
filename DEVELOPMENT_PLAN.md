@@ -13,7 +13,14 @@ Work strictly in phases. Stop after each phase and wait for the next instruction
 > (review + versioning) → executed **Phase 7**. Executed **Phase 8** = plan
 > Phase 14 (YouTube) — DONE as Phase 8; the numbers between are re-sequenced by
 > the project owner. Details in `CHANGELOG.md` and the `PHASE_*_REPORT.md`
-> files.
+> files. Continuing the executed numbering: **Phase 9** = OpenShorts +
+> scheduling (ADR-021), **Phase 10** = offline AI workflow (plan Phase 12,
+> ADR-022), **Phase 11** = batch multi-Short generation (plan Phase 15
+> partial), **Phase 12** = VLM semantic understanding (inserted), **Phase 13**
+> = AI routing/fallback (inserted), **Phase 14** = full product UI +
+> dashboard + renderer architecture (ADR-023; the plan's renderer-redesign and
+> dashboard/UI work, executed together). Remaining plan phases: 15 (queue
+> hardening remainder), 16 CLI/MCP, 17 analytics, 18 production hardening.
 
 ## Phase 0 — Repository Inspection
 Inspect current project/environment and reference repositories.

@@ -45,7 +45,6 @@ from ..narration.generate import disabled_narration, generate_narration
 from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
-    RenderConfig,
     RenderError,
     render_vertical,
     validate_render,
@@ -197,7 +196,13 @@ def _after_time(deps: ShortDeps) -> str | None:
     """Sidecar that sits INSIDE the chain after ``time`` when enabled:
     captions need the timed narration (and the transcript), and must exist
     before ``render`` burns them. TTS inputs are untouched either way."""
-    return "caption" if deps.settings.captions_enabled else None
+    # Profile-aware: a named preset (captioned_shorts) chains the caption
+    # sidecar even when the legacy captions_enabled flag is off.
+    from ..render.profile import profile_from_settings
+
+    return ("caption"
+            if profile_from_settings(deps.settings).caption_profile.enabled
+            else None)
 
 
 def _chain(
@@ -630,7 +635,9 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     """
     short = _short(job.input["short_id"], deps)
     s = deps.settings
-    if not s.captions_enabled:
+    from ..render.profile import profile_from_settings
+
+    if not profile_from_settings(deps.settings).caption_profile.enabled:
         queue.complete(job.id, {"short_id": short["id"],
                                "skipped": "captions disabled"})
         _chain(queue, short, "caption", next_stage="tts")
@@ -877,20 +884,33 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short["source_id"], ARTIFACT_KIND["compose"], deps,
             fingerprint=short["audio_fingerprint"])
 
-    render_cfg = RenderConfig(
-        width=deps.settings.render_width,
-        height=deps.settings.render_height,
-        fps=deps.settings.render_fps,
-        encoder=deps.settings.render_encoder,
-        crf=deps.settings.render_crf,
-        preset=deps.settings.render_preset,
-        audio_bitrate=deps.settings.render_audio_bitrate,
-        gblur_sigma=deps.settings.render_gblur_sigma,
+    # Phase 14: the RenderProfile is the single source of composition truth.
+    # With no named preset it reproduces the legacy per-knob config exactly
+    # (byte-identical fingerprints — no artifact churn).
+    from ..render.profile import (
+        LayoutName,
+        RenderProfileError,
+        profile_from_settings,
+        resolve_encoder,
     )
-    # Phase 5: smart framing (opt-in). Any problem falls back to centered.
+
+    profile = profile_from_settings(deps.settings)
+    try:
+        encoder, gpu_fallback = resolve_encoder(
+            profile.encoder_policy, deps.media)
+    except RenderProfileError as exc:
+        deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
+        queue.complete(job.id, {"status": "failed", "error": str(exc)})
+        return
+    render_cfg = profile.to_render_config(encoder)
+    encoder_meta: dict[str, Any] = {"encoder": render_cfg.encoder}
+    if gpu_fallback:
+        encoder_meta["gpu_fallback"] = gpu_fallback
+    # Phase 5: smart framing (opt-in, now expressed as a layout). Any
+    # problem falls back to centered.
     plan: ReframingPlan | None = None
     framing_meta: dict[str, Any] = {}
-    if deps.settings.render_framing == "smart":
+    if profile.layout is LayoutName.SMART:
         plan, framing_meta = _smart_plan(job, short, candidate, source, deps)
 
     # Phase 6: burned captions (opt-in). When enabled the ASS sidecar MUST
@@ -899,8 +919,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     caption_ass: Path | None = None
     caption_fp: str | None = None
     caption_meta_info: dict[str, Any] = {}
-    if deps.settings.captions_enabled:
-        cap_meta = (short.get("meta") or {}).get("captions") or {}
+    if profile.caption_profile.enabled:
+        cap_raw = (short.get("meta") or {}).get("captions")
+        # Defensive: pre-Phase-14 renders wrote a bare "burned" string over
+        # the caption stage's dict; only a mapping carries artifact paths.
+        cap_meta: dict[str, Any] = cap_raw if isinstance(cap_raw, dict) else {}
         ass = cap_meta.get("ass_path")
         if not ass or not Path(ass).is_file():
             deps.shorts.set_status(
@@ -912,7 +935,10 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         caption_ass = Path(ass)
         caption_fp = str(cap_meta.get("fingerprint") or "")
         caption_meta_info = {
-            "captions": "burned",
+            # NOT "captions": that key belongs to the caption stage's
+            # artifact dict (ass_path/srt_path); overwriting it broke
+            # re-renders, /shorts/{id}/captions and the preview endpoint.
+            "captions_burned": "burned",
             "captions_fingerprint": caption_fp,
             "caption_count": cap_meta.get("caption_count"),
             "caption_font": cap_meta.get("resolved_font"),
@@ -935,6 +961,12 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # cached artifact) — the same promise Phase 5 makes for vision-off.
     if caption_fp:
         fp_payload["captions"] = caption_fp
+    # Phase 14: an explicitly selected named preset (name + version +
+    # layout/margins/audio) joins the fingerprint, so switching presets
+    # re-renders and identical (preset + inputs) renders reuse. Unselected
+    # (legacy per-knob) projects keep byte-identical fingerprints.
+    if deps.settings.render_profile:
+        fp_payload["profile"] = profile.identity_payload()
     fp = stable_fingerprint(fp_payload)
 
     # Reuse: check artifact meta fingerprint matches.
@@ -946,7 +978,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short["id"], render_fingerprint=fp,
             output_path=str(existing_art),
             meta={"reused_path": str(existing_art), **framing_meta,
-                  **caption_meta_info})
+                  **caption_meta_info, **encoder_meta})
         deps.shorts.set_status(short["id"], "rendering")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
@@ -967,6 +999,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             plan=plan,
             subtitle_ass_path=caption_ass,
             subtitle_font_dir=deps.settings.caption_font_dir or None,
+            layout=profile.layout,
         )
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
@@ -983,12 +1016,12 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
         meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta,
-              **caption_meta_info},
+              **caption_meta_info, **encoder_meta},
     )
     deps.shorts.set_stage_output(
         short["id"], render_fingerprint=fp, output_path=str(out_path),
         meta={"checksum": checksum[:12], **framing_meta,
-              **caption_meta_info})
+              **caption_meta_info, **encoder_meta})
     deps.shorts.set_status(short["id"], "rendering")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(out_path)})
@@ -1025,16 +1058,12 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         queue.complete(job.id, {"status": "failed"})
         return
 
-    render_cfg = RenderConfig(
-        width=deps.settings.render_width,
-        height=deps.settings.render_height,
-        fps=deps.settings.render_fps,
-        encoder=deps.settings.render_encoder,
-        crf=deps.settings.render_crf,
-        preset=deps.settings.render_preset,
-        audio_bitrate=deps.settings.render_audio_bitrate,
-        gblur_sigma=deps.settings.render_gblur_sigma,
-    )
+    # Validation targets the EFFECTIVE profile geometry (dims/fps); the
+    # encoder recorded in this cfg is irrelevant to validate_render —
+    # provenance already carries the real one.
+    from ..render.profile import profile_from_settings
+
+    render_cfg = profile_from_settings(deps.settings).to_render_config("cpu")
     # expect_audio when an audio mix artifact exists; NULL audio_fingerprint
     # (silent branch) means no audio track was produced.
     meta = short.get("meta") or {}

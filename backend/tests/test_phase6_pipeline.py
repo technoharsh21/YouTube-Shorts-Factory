@@ -455,8 +455,12 @@ class TestRenderWithCaptions:
         out_meta = deps.shorts.get(s["id"])
         path = Path(out_meta["output_path"])
         assert path.is_file()
-        # Render meta carries caption info.
-        assert out_meta["meta"].get("captions") == "burned"
+        # Render meta carries caption info. The burn flag lives under its
+        # own key so the caption stage's artifact dict ("captions") stays
+        # readable after render (re-renders, /captions and preview all
+        # depend on it).
+        assert out_meta["meta"].get("captions_burned") == "burned"
+        assert isinstance(out_meta["meta"].get("captions"), dict)
         assert out_meta["meta"].get("captions_fingerprint")
 
 

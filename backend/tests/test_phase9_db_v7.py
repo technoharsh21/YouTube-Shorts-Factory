@@ -1,4 +1,4 @@
-"""Phase 9 schema v7 + Phase 10 schema v8: youtube_schedule + external_job + offline_job (ADR-021/ADR-022).
+"""Phase 9 schema v7 + Phase 10 schema v8: schedule + external + offline jobs.
 
 Proves:
 * a fresh DB lands on v8 with all tables + constraints;

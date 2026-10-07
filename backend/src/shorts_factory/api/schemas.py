@@ -544,17 +544,6 @@ class BatchCreate(BaseModel):
     )
 
 
-class BatchSelectionConfigSchema(BaseModel):
-    """Override for the diversity-aware selection algorithm."""
-
-    iou_threshold: float = Field(default=0.6, gt=0, le=1)
-    containment_threshold: float = Field(default=0.85, gt=0, le=1)
-    scene_reuse_penalty: float = Field(default=0.15, ge=0, le=1)
-    max_per_scene: int = Field(default=3, ge=1, le=10)
-    prefer_content_diversity: bool = Field(default=True)
-    prefer_duration_diversity: bool = Field(default=False)
-
-
 class BatchProgressSchema(BaseModel):
     """Progress derived from batch_items rows."""
 

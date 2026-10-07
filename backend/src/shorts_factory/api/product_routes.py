@@ -1,0 +1,413 @@
+"""Product-facing aggregation routes (Phase 14).
+
+Dashboard aggregation, render-profile introspection and short previews.
+Everything is derived from existing repositories/queue — no new tables,
+no writes, no secrets. The dashboard NEVER invents numbers: absent data
+renders as zero/empty, never fabricated.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from ..db.database import Database
+from ..db.repos import (
+    ProjectRepository,
+    ShortRepository,
+    SourceVideoRepository,
+    YouTubeUploadRepository,
+)
+from ..jobs.queue import JobQueue
+from ..logging_setup import get_logger
+from ..render.profile import (
+    PRESETS,
+    RenderProfileError,
+    get_preset,
+    profile_from_settings,
+)
+from ..storage.layout import StorageLayout
+
+if TYPE_CHECKING:
+    from ..config import Settings
+
+log = get_logger("api.product")
+
+router = APIRouter(tags=["product"])
+
+_db: Database | None = None
+_queue: JobQueue | None = None
+_storage: StorageLayout | None = None
+_settings: Settings | None = None
+
+
+def init_product_routes(
+    db: Database,
+    queue: JobQueue,
+    storage: StorageLayout,
+    settings: Settings | None = None,
+) -> None:
+    global _db, _queue, _storage, _settings
+    _db = db
+    _queue = queue
+    _storage = storage
+    _settings = settings
+
+
+def _require_db() -> Database:
+    if _db is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                           "database not ready")
+    return _db
+
+
+# ─── Dashboard ───────────────────────────────────────────────────────────────
+
+_ACTIVE_JOB_STATES = {"PENDING", "RUNNING", "RETRYING"}
+_TERMINAL_JOB_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
+#: Review states that mean "a human owes this short attention".
+_NEEDS_REVIEW_STATES = {"ready_for_review", "reviewing", "needs_changes"}
+
+
+class DashboardResponse(BaseModel):
+    counts: dict[str, int]
+    active_jobs: list[dict[str, Any]]
+    recent_shorts: list[dict[str, Any]]
+    recent_activity: list[dict[str, Any]]
+    ai_health: list[dict[str, Any]]
+
+
+def _review_status(short: dict[str, Any]) -> str | None:
+    review = (short.get("meta") or {}).get("review") or {}
+    status_value = review.get("status")
+    return str(status_value) if status_value else None
+
+
+def _youtube_state(short_id: str,
+                   uploads: YouTubeUploadRepository) -> str | None:
+    """Coarse per-short YouTube state: published > scheduled > uploaded >
+    failed > pending. Derived, never stored — honest about what exists."""
+    from ..youtube.schedule import ScheduleRepository
+
+    schedules = ScheduleRepository(_db).list_for_short(short_id) if _db else []
+    states = {str(s.get("state")) for s in schedules}
+    if "published" in states:
+        return "published"
+    if states & {"scheduled", "processing", "retry_wait", "awaiting_publish"}:
+        return "scheduled"
+    uploads_rows = uploads.list_for_short(short_id)
+    if any(u.get("status") == "uploaded" for u in uploads_rows):
+        return "uploaded"
+    if any(u.get("status") == "failed" for u in uploads_rows):
+        return "failed"
+    if uploads_rows:
+        return "pending"
+    return None
+
+
+@router.get("/dashboard", response_model=DashboardResponse)
+def dashboard() -> DashboardResponse:
+    """Aggregate product overview (counts, active work, recents, AI health)."""
+    db = _require_db()
+    projs = ProjectRepository(db)
+    sources = SourceVideoRepository(db)
+    shorts_repo = ShortRepository(db)
+    uploads = YouTubeUploadRepository(db)
+
+    all_projects = projs.list()
+    project_names = {p.id: p.name for p in all_projects}
+    video_count = sum(len(sources.list_for_project(p.id))
+                      for p in all_projects)
+    all_shorts: list[dict[str, Any]] = []
+    for p in all_projects:
+        all_shorts.extend(shorts_repo.list_for_project(p.id))
+
+    review_statuses = [(_s, _review_status(_s)) for _s in all_shorts]
+    yt_states = {s["id"]: _youtube_state(s["id"], uploads)
+                 for s in all_shorts}
+    counts = {
+        "projects": len(all_projects),
+        "videos": video_count,
+        "shorts": len(all_shorts),
+        "needs_review": sum(1 for _, st in review_statuses
+                            if st in _NEEDS_REVIEW_STATES),
+        "approved": sum(1 for _, st in review_statuses if st == "approved"),
+        "scheduled": sum(1 for st in yt_states.values()
+                         if st in ("scheduled",)),
+        "published": sum(1 for st in yt_states.values() if st == "published"),
+        "failed": sum(1 for s in all_shorts if s.get("status") == "failed"),
+    }
+
+    # ── active jobs ──────────────────────────────────────────────────────
+    active_jobs: list[dict[str, Any]] = []
+    if _queue is not None:
+        now = datetime.now(UTC)
+        for j in _queue.list_jobs(limit=100):
+            s = j.status.value
+            if s not in _ACTIVE_JOB_STATES:
+                continue
+            elapsed = (max(0.0, (now - j.started_at).total_seconds())
+                       if j.started_at else None)
+            active_jobs.append({
+                "id": j.id,
+                "type": j.type,
+                "project_name": project_names.get(j.project_id or ""),
+                "status": s,
+                "progress": j.progress,
+                "stage": j.type,
+                "started_at": (j.started_at.isoformat()
+                               if j.started_at else None),
+                "elapsed_s": elapsed,
+            })
+        active_jobs.sort(
+            key=lambda x: (0 if x["status"] == "RUNNING" else 1,
+                           x["started_at"] or ""),
+            reverse=False)
+        active_jobs = active_jobs[:10]
+
+    # ── recent shorts ────────────────────────────────────────────────────
+    recent_shorts: list[dict[str, Any]] = []
+    for short in sorted(all_shorts, key=lambda x: x.get("updated_at") or "",
+                        reverse=True)[:10]:
+        meta = short.get("meta") or {}
+        thumb = meta.get("thumbnail") or {}
+        recent_shorts.append({
+            "id": short["id"],
+            "title": (short.get("requirements") or {}).get("title")
+                     or f"Short {short['id'][:8]}",
+            "status": short.get("status", "unknown"),
+            "review_status": _review_status(short),
+            "thumbnail_available": bool(thumb.get("path")),
+            "project_name": project_names.get(short.get("project_id") or ""),
+            "created_at": short.get("created_at"),
+            "youtube_state": yt_states.get(short["id"]),
+        })
+
+    # ── recent activity (derived: completed/failed jobs + review stamps) ──
+    activity: list[dict[str, Any]] = []
+    if _queue is not None:
+        for j in _queue.list_jobs(limit=30):
+            if j.status.value not in _TERMINAL_JOB_STATES:
+                continue
+            label = j.type.replace("_", " ").capitalize()
+            proj_name = project_names.get(j.project_id or "")
+            if proj_name:
+                label = f"{label} · {proj_name}"
+            detail = j.status.value.lower()
+            if j.status.value == "FAILED" and j.error:
+                detail = j.error[:120]
+            activity.append({
+                "kind": "job",
+                "label": label,
+                "detail": detail,
+                "at": (j.finished_at or j.updated_at).isoformat()
+                      if (j.finished_at or j.updated_at) else None,
+            })
+    activity.sort(key=lambda x: x.get("at") or "", reverse=True)
+    activity = activity[:15]
+
+    # ── AI provider health (sanitized names only, no credentials) ────────
+    ai_health: list[dict[str, Any]] = []
+    try:
+        from ..ai.router import get_health_tracker
+
+        health_map = get_health_tracker().get_all_health()
+        model_by_provider: dict[str, str] = {}
+        if _settings is not None:
+            if _settings.ai_provider and _settings.ai_model:
+                model_by_provider[_settings.ai_provider] = _settings.ai_model
+            if _settings.vlm_provider and _settings.vlm_model:
+                model_by_provider.setdefault(
+                    f"vision:{_settings.vlm_provider}",
+                    _settings.vlm_model)
+        for provider, health in sorted(health_map.items()):
+            ai_health.append({
+                "provider": provider,
+                "model": model_by_provider.get(provider),
+                "health": health.value,
+                "error": None,
+            })
+    except Exception as exc:  # pragma: no cover — health is best-effort
+        log.debug("ai health unavailable", extra={"context": {
+            "error": str(exc)[:120]}})
+
+    return DashboardResponse(
+        counts=counts,
+        active_jobs=active_jobs,
+        recent_shorts=recent_shorts,
+        recent_activity=activity,
+        ai_health=ai_health,
+    )
+
+
+# ─── Render profiles ─────────────────────────────────────────────────────────
+
+class RenderProfileSchema(BaseModel):
+    name: str
+    version: int
+    layout: str
+    caption_enabled: bool
+    bottom_margin_px: int
+    top_margin_px: int
+    canvas_width: int
+    canvas_height: int
+    fps: int
+    crf: int
+    preset: str
+    encoder_policy: str
+    effective: bool
+
+
+def _to_schema(p: Any, settings: Settings | None) -> RenderProfileSchema:
+    effective_name = (settings.render_profile if settings else "")
+    return RenderProfileSchema(
+        name=p.name,
+        version=p.version,
+        layout=p.layout.value,
+        caption_enabled=p.caption_profile.enabled,
+        bottom_margin_px=p.caption_profile.bottom_margin_px,
+        top_margin_px=p.caption_profile.top_margin_px,
+        canvas_width=p.width,
+        canvas_height=p.height,
+        fps=p.fps,
+        crf=p.crf,
+        preset=p.preset,
+        encoder_policy=p.encoder_policy.value,
+        effective=(effective_name == p.name),
+    )
+
+
+@router.get("/render/profiles", response_model=list[RenderProfileSchema])
+def render_profiles() -> list[RenderProfileSchema]:
+    """Named render presets (versioned) + which one is effective."""
+    return [_to_schema(p, _settings) for p in PRESETS.values()]
+
+
+@router.get("/render/profiles/{name}", response_model=RenderProfileSchema)
+def render_profile(name: str) -> RenderProfileSchema:
+    try:
+        p = get_preset(name)
+    except RenderProfileError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    return _to_schema(p, _settings)
+
+
+@router.get("/settings/render")
+def effective_render_settings() -> dict[str, Any]:
+    """The EFFECTIVE render configuration (no secrets, ever)."""
+    if _settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                           "settings not ready")
+    profile = profile_from_settings(_settings)
+    from ..render.safe_zones import safe_zones_for
+
+    return {
+        "profile_name": profile.name,
+        "profile_version": profile.version,
+        "named_preset_selected": bool(_settings.render_profile),
+        "layout": profile.layout.value,
+        "canvas": f"{profile.width}x{profile.height}",
+        "fps": profile.fps,
+        "video_codec": profile.video_codec,
+        "audio_codec": profile.audio_codec,
+        "crf": profile.crf,
+        "preset": profile.preset,
+        "encoder_policy": profile.encoder_policy.value,
+        "captions": profile.caption_profile.enabled,
+        "audio_mix": {
+            "source_volume": profile.audio_mix.source_volume,
+            "narration_volume": profile.audio_mix.narration_volume,
+        },
+        "safe_zones": safe_zones_for(profile).as_dict(),
+    }
+
+
+# ─── Preview (NON-authoritative) ─────────────────────────────────────────────
+
+@router.get("/shorts/{short_id}/preview")
+def short_preview(short_id: str) -> FileResponse:
+    """Fast low-resolution preview of a short. NOT a pipeline artifact:
+    never validated, never reusable as the real render, purely a look-check.
+    Cached on disk per (source, range, profile) fingerprint.
+    """
+    from pathlib import Path
+
+    from ..db.repos import ArtifactRepository, CandidateRepository
+    from ..media.ffmpeg import FFmpegService
+    from ..media.hashing import stable_fingerprint
+    from ..render.preview import render_preview
+    from ..render.vertical import RenderError
+
+    db = _require_db()
+    if _settings is None or _storage is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                           "not ready")
+    short = ShortRepository(db).get(short_id)
+    if short is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "short not found")
+    candidate = CandidateRepository(db).get(short["candidate_id"])
+    source = SourceVideoRepository(db).get(short["source_id"])
+    if candidate is None or source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND,
+                           "candidate/source missing")
+    source_path = Path(source.storage_path or "")
+    if not source_path.is_file():
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                           "source video is not imported yet — import it "
+                           "before previewing")
+
+    profile = profile_from_settings(_settings)
+    # Captions only if they already exist (preview never triggers generation)
+    cap_raw = (short.get("meta") or {}).get("captions")
+    # Legacy rows may hold a bare "burned" string here (pre-Phase-14 render
+    # overwrite); only a mapping carries the ASS sidecar path.
+    cap_meta: dict[str, object] = cap_raw if isinstance(cap_raw, dict) else {}
+    ass_path: Path | None = None
+    ass_val = cap_meta.get("ass_path")
+    if profile.caption_profile.enabled and isinstance(ass_val, str) and ass_val:
+        p = Path(ass_val)
+        ass_path = p if p.is_file() else None
+    # Audio mix only if already composed (preview never runs pipeline stages)
+    mix_path: Path | None = None
+    if short.get("audio_fingerprint"):
+        art = ArtifactRepository(db).latest_for_source(
+            short["source_id"], "audio-mix")
+        if (art and art.meta.get("fingerprint")
+                == short["audio_fingerprint"] and art.storage_path
+                and Path(art.storage_path).is_file()):
+            mix_path = Path(art.storage_path)
+
+    preview_fp = stable_fingerprint({
+        "source_sha256": source.sha256,
+        "range": [candidate.start_s, candidate.end_s],
+        "profile": profile.identity_payload(),
+        "captions": cap_meta.get("fingerprint") if ass_path else None,
+        "audio": "mix" if mix_path else "none",
+    })
+    paths = _storage.project_paths(short["project_id"])
+    out = paths.renders / f"short_{short_id}_preview.mp4"
+    fp_sidecar = out.with_name(out.name + ".fp")
+    if (out.is_file() and fp_sidecar.is_file()
+            and fp_sidecar.read_text().strip() == preview_fp):
+        return FileResponse(out, media_type="video/mp4")
+
+    try:
+        render_preview(
+            FFmpegService.from_settings(_settings),
+            profile=profile,
+            source_path=source_path,
+            start_s=candidate.start_s,
+            end_s=candidate.end_s,
+            audio_wav=mix_path,
+            out_path=out,
+            subtitle_ass_path=ass_path,
+            subtitle_font_dir=_settings.caption_font_dir or None)
+    except RenderError as exc:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
+                           f"preview failed: {exc}") from exc
+    fp_sidecar.write_text(preview_fp)
+    return FileResponse(out, media_type="video/mp4")

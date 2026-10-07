@@ -394,8 +394,9 @@ def handle_evaluate(
     ai_fallback_enabled=true. Falls back to original behavior when
     only one provider is configured or routing is disabled.
     """
-    from ..ai.evaluation import evaluate_batch
+    from ..ai.evaluation import EvalOutcome, evaluate_batch
     from ..ai.providers import make_provider
+    from ..ai.routed_evaluation import RoutedEvalOutcome
 
     run_id = job.input.get("run_id", "")
     if not run_id:
@@ -466,6 +467,7 @@ def handle_evaluate(
 
         # Phase 13: Use routed evaluation when router available
         # Both evaluate_batch and evaluate_batch_routed return compatible result types
+        outcome: EvalOutcome | RoutedEvalOutcome
         if router is not None:
             from ..ai.routed_evaluation import evaluate_batch_routed
 

@@ -22,11 +22,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegError, FFmpegService, MediaInfo
 from ..media.hashing import stable_fingerprint
 from ..vision.model import ReframingPlan
+
+if TYPE_CHECKING:
+    from .profile import LayoutName
 
 log = get_logger("render.vertical")
 
@@ -164,6 +168,7 @@ def render_vertical(
     plan: ReframingPlan | None = None,
     subtitle_ass_path: Path | None = None,
     subtitle_font_dir: str | None = None,
+    layout: LayoutName | None = None,
 ) -> Path:
     """Render the selected candidate window as a 9:16 H.264/AAC MP4.
 
@@ -221,8 +226,13 @@ def render_vertical(
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
 
+    from .layouts import build_filter_graph
+    from .profile import LayoutName
+
+    graph = build_filter_graph(
+        cfg, layout or LayoutName.CENTERED, crop_filters, subtitle_filter)
     args += [
-        "-filter_complex", _filter_graph(cfg, crop_filters, subtitle_filter),
+        "-filter_complex", graph,
         "-map", "[v]",
         "-r", str(cfg.fps),
         *cfg.video_args(),

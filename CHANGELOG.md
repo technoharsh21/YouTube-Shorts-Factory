@@ -1,6 +1,129 @@
 # Changelog
 
 
+## Phase 14 — Full Product UI + Dashboard + Renderer Architecture (2026-10-07)
+
+Added:
+- **Typed render profiles** (`render/profile.py`, ADR-023): frozen validated
+  `RenderProfile` (canvas, fps, codecs, CRF/preset, layout, blur, caption
+  margins, audio mix, encoder policy). Named presets
+  `default_shorts`/`captioned_shorts`/`clean_shorts`, versioned via
+  `RENDER_PROFILE_VERSION = 1`. NO path exists by which an arbitrary FFmpeg
+  argument string, user text, or model output reaches the render command —
+  every argument stays application-generated. Preset identity (name+version+
+  composition) enters the render fingerprint ONLY when a named preset is
+  selected, so legacy projects keep byte-identical fingerprints and cached
+  artifacts. `SSF_RENDER_PROFILE` empty = exact pre-Phase-14 behavior.
+- **Typed layouts** (`render/layouts.py`): `centered`, `smart`, `full_bleed`,
+  `blurred_background`, `top_bottom` → deterministic filter graphs
+  (centered is byte-identical to the Phase 4 graph).
+- **Vertical safe zones** (`render/safe_zones.py`): authoritative YouTube
+  chrome bands at 1080x1920 (top 144 / bottom 480 / right 140 / left 40),
+  scaled to any canvas, honoring caption margins; degenerate canvases raise.
+- **Encoder policy** (`resolve_encoder` + `SSF_RENDER_ENCODER`):
+  `cpu` (no probe) / `nvenc` (hard raise when ffmpeg lacks `h264_nvenc`) /
+  `auto` (NVENC when present, else CPU with a recorded `gpu_fallback` note —
+  never a silent downgrade). Actual encoder recorded in short meta + render
+  provenance.
+- **Preview endpoint** (`GET /shorts/{id}/preview`): fast low-res look-check,
+  NON-authoritative (never validated, never reusable as the real render),
+  disk-cached per (source, range, profile, captions, audio) fingerprint.
+- **Product API** (`api/product_routes.py`): `GET /dashboard` (real counts +
+  activity feed — no fabricated stats), `GET /render/profiles[/{name}]`,
+  `GET /settings/render` (effective config + safe zones; secret-named fields
+  structurally absent, test-enforced).
+- **Full product frontend** (`apps/web`, Next.js, 14 routes): Dashboard,
+  Projects (per-project workflow checklist Create→Upload→Analyze→Configure→
+  Batch→Review→Publish with real ✓/◉/○ state), Batches (+detail), Candidate
+  run detail (semantics tagged Observed/Inferred/Uncertain), Shorts (+review
+  workspace), Jobs (sanitized errors, state-gated retry/cancel), YouTube,
+  AI/Models (Phase 13 routing via read-only endpoints), Offline AI (A→USB→B→
+  USB→A explainer + export/import/jobs), Settings (grouped effective config,
+  secret fields never rendered). Every page has loading/empty/error/disabled
+  states; controlled polling (stops on terminal state / hidden tab). No raw
+  DB IDs exposed; no frontend-side authorization.
+- **First true full-product E2E** (`tests/test_phase14_e2e.py`, 3 tests,
+  real FFmpeg media + renders, mock AI/TTS/transcriber, fake YouTube):
+  import → analyze → candidates → evaluate → batch → shorts (narrate/TTS/
+  captions/thumbnail/render/validate) → review → approve → publishability →
+  fake-OAuth connect → schedule → upload → verify → published. Plus preset
+  fingerprint-change test and product-route API tests.
+- 51 new tests (48 renderer + 3 E2E); suite **873 passed, 2 skipped**.
+
+Fixed (latent bugs the first-ever batch E2E exposed — batch.select had
+never run end-to-end since Phase 11):
+- `batch/pipeline.py` + `api/batch_routes.py`: `json.loads()` on
+  already-decoded dict columns (`_row_to_batch` decodes `*_json`) → TypeError.
+- `batch/repo.py`: `short_batch_item` INSERT omitted `updated_at` →
+  `IntegrityError: NOT NULL constraint failed` on every batch short creation.
+- `render/safe_zones.py`: caption margins unscaled → degenerate safe zones on
+  small canvases ("no usable area"); now proportional (1080x1920 unchanged).
+- Render stage wrote `"captions": "burned"` FLAT into short meta, clobbering
+  the caption stage's artifact dict → re-render crash, `GET
+  /shorts/{id}/captions` 500 (`dict("burned")`), preview 500, UI caption
+  badge loss. Burn marker moved to its own key `captions_burned`; all three
+  readers defensively guard legacy string values.
+- 13 pre-existing mypy --strict violations (Phases 9–13, previously never
+  type-checked) fixed; `product_routes` variable shadowing fixed.
+
+No DB migration. No data touched — schema and all existing rows untouched.
+
+## Phase 13 — AI Model Routing, Fallback & Provider Optimization (2026-10-07)
+
+Added:
+- `ai/routing.py` + `ai/router.py`: deterministic `AIRouter` — explicit task
+  override → highest-priority compatible enabled `ModelProfile` → ordered
+  fallback chain. Capability gating (TEXT/STRUCTURED_JSON/VISION/STREAMING),
+  thread-safe provider health (HEALTHY/DEGRADED/UNAVAILABLE, windowed
+  auto-recovery), typed failure categories (transient retries + falls back;
+  permanent fail fast), `sanitize_error()` (redacts api_key/bearer/sk-
+  tokens/credential URLs), request fingerprints, cost estimate.
+- `ai/routed_evaluation.py`, `ai/routed_narration.py`,
+  `vlm/routed_service.py`: routed execution preserving every existing
+  validation semantic; graceful degradation to the direct-provider path on
+  any router failure.
+- `GET /ai/providers|models|health|config|tasks` (read-only; never exposes
+  credentials). Config: `ai_fallback_enabled` (false = legacy path byte-
+  identical), per-task provider/model overrides, `Settings.build_router()`.
+- Telemetry: `AIExecutionRecord` (task, provider/model actually used,
+  attempts, fallback level, sanitized error) stored in result metadata.
+- 49 new tests; bugs fixed in hardening (health deadlock, missing registry
+  lock, profile-key mismatch, `enabled=False` ignored, sanitizer gaps).
+  Details: `PHASE_13_REPORT.md`.
+
+## Phase 12 — VLM Semantic Understanding (2026-10-07)
+
+Added:
+- `vlm/` module (optional, OFF by default — bit-identical to Phase 11 when
+  disabled): strict pydantic semantic schemas (subjects, action/object/
+  setting/relationship claims, tone, uncertainty notes, evidence), provider
+  protocol + OpenAI-compatible/Gemini/Mock providers, deterministic frame
+  sampling with image validation, versioned prompt
+  `vision-semantic/analyze-v1`, requirement matching, semantic scoring
+  signals injected into candidate scoring, semantic diversity bonus for
+  batch selection.
+- `GET /vision/candidates/{id}`, `/vision/sources/{id}`, `/vision/status`.
+- Schema v10: `vision_analysis` table (deterministic fingerprint). Config:
+  `vlm_enabled` + 13 tuning keys. Candidate field `visual_semantics`
+  (Observed/Inferred/Uncertain classification carried in the evidence model).
+- 68 new tests (773 total at the time).
+
+## Phase 11 — Batch Optimization: Multi-Short Generation (2026-10-07)
+
+Added:
+- `batch/` module: "analyze once, generate many." Diversity-aware greedy
+  selection (temporal IoU overlap rejection, scene-reuse soft penalties,
+  content-type/duration diversity bonuses, deterministic stable sort, every
+  decision stored and explainable), `BatchRunner` handling `batch.select` /
+  `batch.short` on the existing durable queue, partial-success support,
+  progress tracking.
+- Schema v9: `short_batch` + `short_batch_item` (fingerprint UNIQUE =
+  idempotent batch creation).
+- API: batch create/list/detail + per-item shorts; UI batch pages.
+- (Note: `batch.select` never actually ran end-to-end until the Phase 14
+  E2E — three latent crashes fixed there, see Phase 14 Fixed.)
+
+
 ## Phase 10 — Offline AI Computer Workflow (2026-10-07)
 
 Added:

@@ -1,17 +1,40 @@
-"use client";
+'use client';
 
-import { useCallback, useEffect, useState } from "react";
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { api, fmtClock, useApi } from '@/lib/api';
+import {
+  ActionButton,
+  Badge,
+  Card,
+  EmptyState,
+  ErrorState,
+  Loading,
+  PageHeader,
+  ProgressBar,
+  Steps,
+  humanize,
+} from '@/components/ui';
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8750";
+/** "source.validate" → "Source Validate" */
+function fmtStage(stage: string): string {
+  return humanize(stage.replace(/[._]+/g, ' '));
+}
+
+/* ── API types (mirroring live API responses) ──────────────────────────── */
 
 type Source = {
   id: string;
+  project_id: string;
   filename: string;
+  storage_path: string;
   sha256: string | null;
   size_bytes: number | null;
   duration_s: number | null;
   status: string;
   media_info: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
 };
 
 type Stage = {
@@ -53,334 +76,732 @@ type Candidate = {
   rejection_reason: string | null;
 };
 
-const RUN_DONE = ["completed", "failed", "cancelled"];
+type BatchProgress = {
+  requested: number;
+  selected: number;
+  narrating: number;
+  tts: number;
+  rendering: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  pending: number;
+};
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API}${path}`, init);
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(
-      `${res.status}: ${(body as { detail?: string }).detail ?? "request failed"}`,
-    );
+type Batch = {
+  id: string;
+  project_id: string;
+  source_id: string;
+  run_id: string;
+  requested_count: number;
+  requirements: Record<string, unknown>;
+  status: string;
+  error: string | null;
+  progress: BatchProgress;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+};
+
+/* ── Constants ─────────────────────────────────────────────────────────── */
+
+const RUN_DONE = new Set(['completed', 'failed', 'cancelled']);
+const SELECTABLE = new Set(['selected', 'ranked']);
+
+/* ── Workflow steps ─────────────────────────────────────────────────────── */
+
+type StepState = 'done' | 'current' | 'todo';
+
+function deriveSteps(
+  sources: Source[],
+  analysisDone: boolean,
+  analysisRunning: boolean,
+  hasCandidates: boolean,
+): { label: string; state: StepState; detail?: string }[] {
+  const hasSources = sources.length > 0;
+
+  const importState: StepState = hasSources ? 'done' : 'todo';
+
+  let analyzeState: StepState = 'todo';
+  let analyzeDetail: string | undefined;
+  if (!hasSources) {
+    analyzeState = 'todo';
+    analyzeDetail = 'Import a video first';
+  } else if (analysisRunning) {
+    analyzeState = 'current';
+    analyzeDetail = 'Analysis in progress…';
+  } else if (analysisDone) {
+    analyzeState = 'done';
+  } else {
+    analyzeState = 'current';
+    analyzeDetail = 'Run analysis on your imported video';
   }
-  return body as T;
+
+  let momentsState: StepState = 'todo';
+  let momentsDetail: string | undefined;
+  if (!hasSources) {
+    momentsDetail = 'Import a video first';
+  } else if (!analysisDone) {
+    momentsDetail = 'Complete analysis first';
+  } else if (hasCandidates) {
+    momentsState = 'done';
+  } else {
+    momentsState = 'current';
+    momentsDetail = 'Run "Find moments" on your analyzed source';
+  }
+
+  // Batches, review and publish are aspirational for now
+  const batchState: StepState = 'todo';
+  const reviewState: StepState = 'todo';
+  const publishState: StepState = 'todo';
+
+  return [
+    { label: 'Import', state: importState },
+    { label: 'Analyze', state: analyzeState, detail: analyzeDetail },
+    { label: 'Find moments', state: momentsState, detail: momentsDetail },
+    { label: 'Batch', state: batchState },
+    { label: 'Review', state: reviewState },
+    { label: 'Publish', state: publishState },
+  ];
 }
 
+/* ── Main component ────────────────────────────────────────────────────── */
+
 export default function ProjectDetailClient({ projectId }: { projectId: string }) {
-  const [sources, setSources] = useState<Source[]>([]);
-  const [path, setPath] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { data: sources, error, loading, refresh } =
+    useApi<Source[]>(`/sources/project/${projectId}`);
+
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
   const [runs, setRuns] = useState<Record<string, CandidateRun[]>>({});
-  const [runCandidates, setRunCandidates] = useState<
-    Record<string, Candidate[]>
-  >({});
+  const [candidates, setCandidates] = useState<Record<string, Candidate[]>>({});
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [path, setPath] = useState('');
 
-  const refresh = useCallback(async () => {
-    try {
-      const list = await api<Source[]>(`/sources/project/${projectId}`);
-      setSources(list);
-      const entries = await Promise.all(
-        list.map(async (s) => [
-          s.id,
-          await api<Analysis>(`/sources/${s.id}/analysis`),
-        ] as const),
-      );
-      setAnalyses(Object.fromEntries(entries));
-      const runEntries = await Promise.all(
-        list.map(async (s) => [
-          s.id,
-          await api<CandidateRun[]>(`/sources/${s.id}/candidate-runs`),
-        ] as const),
-      );
-      const runsMap = Object.fromEntries(runEntries);
-      setRuns(runsMap);
-      // Load ranked candidates for each source's latest finished run.
-      const need = Object.values(runsMap)
-        .map((rs) => rs.find((r) => RUN_DONE.includes(r.status)))
-        .filter((r): r is CandidateRun =>
-          Boolean(r && !runCandidates[r.id]),
-        );
-      if (need.length > 0) {
-        const cEntries = await Promise.all(
-          need.map(async (r) => [
-            r.id,
-            await api<Candidate[]>(`/candidate-runs/${r.id}/candidates`),
-          ] as const),
-        );
-        setRunCandidates((prev) => ({ ...prev, ...Object.fromEntries(cEntries) }));
-      }
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, [projectId, runCandidates]);
-
+  /* Load analysis + runs + candidates whenever sources change */
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (!sources) return;
+    void (async () => {
+      const [aRes, rRes] = await Promise.all([
+        Promise.allSettled(
+          sources.map((s) =>
+            api<Analysis>(`/sources/${s.id}/analysis`).then((a) => [s.id, a] as const),
+          ),
+        ),
+        Promise.allSettled(
+          sources.map((s) =>
+            api<CandidateRun[]>(`/sources/${s.id}/candidate-runs`).then((r) => [s.id, r] as const),
+          ),
+        ),
+      ]);
 
-  // Poll while any analysis stage or candidate run is active
+      const aMap: Record<string, Analysis> = {};
+      for (const e of aRes) {
+        if (e.status === 'fulfilled') aMap[e.value[0]] = e.value[1];
+      }
+      setAnalyses(aMap);
+
+      const rMap: Record<string, CandidateRun[]> = {};
+      for (const e of rRes) {
+        if (e.status === 'fulfilled') rMap[e.value[0]] = e.value[1];
+      }
+      setRuns(rMap);
+
+      // Load ranked candidates for completed runs
+      const completed = Object.values(rMap)
+        .flat()
+        .filter((r) => r.status === 'completed');
+
+      const cEntries = await Promise.allSettled(
+        completed.map((r) =>
+          api<Candidate[]>(`/candidate-runs/${r.id}/candidates`).then(
+            (c) => [r.id, c] as const,
+          ),
+        ),
+      );
+      const cMap: Record<string, Candidate[]> = {};
+      for (const e of cEntries) {
+        if (e.status === 'fulfilled') cMap[e.value[0]] = e.value[1];
+      }
+      setCandidates(cMap);
+    })();
+  }, [sources]);
+
+  /* Load batches once */
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await api<{ batches: Batch[] }>(`/batches/project/${projectId}`);
+        setBatches(data.batches ?? []);
+      } catch {
+        setBatches([]);
+      }
+    })();
+  }, [projectId]);
+
+  /* 2-second polling while any analysis stage or candidate run is active.
+     refresh() re-fetches sources; the [sources] effect above then reloads
+     analyses / runs / candidates. Stops when everything is terminal. */
   useEffect(() => {
     const active =
       Object.values(analyses).some((a) =>
-        a.stages.some((s) => s.status === "PENDING" || s.status === "RUNNING"),
+        a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING'),
       ) ||
-      Object.values(runs).some((rs) =>
-        rs.some((r) => !RUN_DONE.includes(r.status)),
-      );
+      Object.values(runs).some((rs) => rs.some((r) => !RUN_DONE.has(r.status)));
     if (!active) return;
     const t = setInterval(() => void refresh(), 2000);
     return () => clearInterval(t);
   }, [analyses, runs, refresh]);
 
+  /* ── Actions ─────────────────────────────────────────────────────────── */
+
   async function importSource() {
-    setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
-      await api("/sources/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project_id: projectId, source_path: path }),
+      await api('/sources/import', {
+        method: 'POST',
+        json: { project_id: projectId, source_path: path },
       });
-      setPath("");
+      setPath('');
       await refresh();
     } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
+      setActionError(e instanceof Error ? e.message : String(e));
     }
   }
 
   async function analyze(id: string) {
-    setError(null);
+    setActionError(null);
     try {
-      await api(`/sources/${id}/analyze`, { method: "POST" });
+      await api(`/sources/${id}/analyze`, { method: 'POST' });
       await refresh();
     } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function renderShort(candidateId: string) {
-    setError(null);
-    try {
-      await api("/shorts/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidate_id: candidateId }),
-      });
-      await refresh();
-    } catch (e) {
-      setError(String(e));
+      setActionError(e instanceof Error ? e.message : String(e));
     }
   }
 
   async function findMoments(id: string) {
-    setError(null);
+    setActionError(null);
     try {
-      await api("/candidate-runs/", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          source_id: id,
-          requirements: { count: 5 },
-        }),
+      await api('/candidate-runs/', {
+        method: 'POST',
+        json: { source_id: id, requirements: { count: 5 } },
       });
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setActionError(e instanceof Error ? e.message : String(e));
     }
   }
 
+  async function renderShort(candidateId: string) {
+    setActionError(null);
+    try {
+      await api('/shorts/', {
+        method: 'POST',
+        json: { candidate_id: candidateId },
+      });
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function createBatch(sourceId: string, runId: string) {
+    setBatchError(null);
+    try {
+      await api('/batches/', {
+        method: 'POST',
+        json: { source_id: sourceId, run_id: runId, count: 5 },
+      });
+      const data = await api<{ batches: Batch[] }>(`/batches/project/${projectId}`);
+      setBatches(data.batches ?? []);
+    } catch (e) {
+      setBatchError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /* ── Derived state ───────────────────────────────────────────────────── */
+
+  const allSources = sources ?? [];
+  const allRuns = Object.values(runs).flat();
+  const completedRuns = allRuns.filter((r) => r.status === 'completed');
+  const allCandidates = Object.values(candidates).flat();
+  const selectableCandidates = allCandidates.filter((c) => SELECTABLE.has(c.status));
+
+  const analysisDone =
+    allSources.length > 0 &&
+    allSources.every((s) => {
+      const a = analyses[s.id];
+      if (!a) return false;
+      return a.stages.every(
+        (st) => st.status === 'COMPLETED' || st.status === 'not_started',
+      );
+    });
+
+  const analysisRunning = allSources.some((s) => {
+    const a = analyses[s.id];
+    return a?.stages.some((st) => st.status === 'RUNNING' || st.status === 'PENDING');
+  });
+
+  const steps = deriveSteps(
+    allSources,
+    analysisDone,
+    analysisRunning,
+    completedRuns.length > 0,
+  );
+
+  const latestRun = completedRuns[0];
+  const canBatch =
+    latestRun != null &&
+    allSources.length > 0 &&
+    allSources.every((s) => analyses[s.id] != null) &&
+    selectableCandidates.length > 0;
+
+  const analyzeActive = (s: Source) =>
+    analyses[s.id]?.stages.some(
+      (st) => st.status === 'PENDING' || st.status === 'RUNNING',
+    ) ?? false;
+
+  const analysisComplete = (s: Source) => {
+    const a = analyses[s.id];
+    if (!a) return false;
+    return a.stages.every(
+      (st) => st.status === 'COMPLETED' || st.status === 'not_started',
+    );
+  };
+
+  /* ── Render ──────────────────────────────────────────────────────────── */
+
+  if (loading && !sources) return <Loading label="Loading workspace…" />;
+  if (error && !sources) return <ErrorState error={error} onRetry={refresh} />;
+
   return (
-    <div>
-      <h2>Sources</h2>
-      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-        <input
-          style={{ flex: 1 }}
-          placeholder="Absolute path to a local video file (e.g. /path/to/video.mp4)"
-          value={path}
-          onChange={(e) => setPath(e.target.value)}
-        />
-        <button onClick={() => void importSource()} disabled={busy || !path}>
-          {busy ? "Importing…" : "Import video"}
-        </button>
-        <button onClick={() => void refresh()}>Refresh</button>
-      </div>
-      {error && <p style={{ color: "crimson" }}>{error}</p>}
+    <>
+      <PageHeader
+        title="Project workspace"
+        subtitle={
+          allSources.length === 0
+            ? 'No sources yet'
+            : `${allSources.length} source${allSources.length !== 1 ? 's' : ''} · ${completedRuns.length} moment run${completedRuns.length !== 1 ? 's' : ''} · ${selectableCandidates.length} ready`
+        }
+        actions={
+          <button className="secondary" onClick={() => void refresh()}>
+            Refresh
+          </button>
+        }
+      />
 
-      {sources.length === 0 && <p>No sources imported yet.</p>}
-      {sources.map((s) => {
-        const a = analyses[s.id];
-        return (
-          <div
-            key={s.id}
-            style={{
-              border: "1px solid #ccc",
-              padding: 12,
-              marginBottom: 12,
-              borderRadius: 6,
-            }}
-          >
-            <h3 style={{ margin: "0 0 4px" }}>{s.filename}</h3>
-            <p style={{ fontSize: 13, opacity: 0.8 }}>
-              sha256 {s.sha256?.slice(0, 16)}… · {s.size_bytes ?? "?"} bytes ·
-              duration {s.duration_s ?? "—"}s · status <b>{s.status}</b>
-            </p>
-            {s.media_info && Object.keys(s.media_info).length > 0 && (
-              <p style={{ fontSize: 13 }}>
-                Media:{" "}
-                {(s.media_info as { video?: { width?: number; height?: number; codec?: string } }).video
-                  ? `${(s.media_info as { video: { codec: string; width: number; height: number } }).video.codec} ${(s.media_info as { video: { width: number } }).video.width}x${(s.media_info as { video: { height: number } }).video.height}`
-                  : "no video stream"}
-                {" · "}
-                audio: {String(
-                  (s.media_info as { has_audio?: boolean }).has_audio ?? "?",
-                )}
-              </p>
-            )}
-            <button
-              onClick={() => void analyze(s.id)}
-              disabled={a?.stages.some(
-                (st) => st.status === "PENDING" || st.status === "RUNNING",
-              )}
+      {/* Workflow checklist */}
+      <Card title="Workflow">
+        <Steps items={steps} />
+      </Card>
+
+      {/* Import form */}
+      <div className="section-gap">
+        <Card title="Import video">
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              style={{ flex: 1 }}
+              placeholder="Absolute path to a local video file (e.g. /path/to/video.mp4)"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && path.trim()) void importSource();
+              }}
+            />
+            <ActionButton
+              onClick={importSource}
+              disabled={!path.trim()}
+              title={
+                path.trim()
+                  ? 'Import this video into the project'
+                  : 'Enter a file path above, then click Import'
+              }
             >
-              Start analysis
-            </button>
+              Import
+            </ActionButton>
+          </div>
+          <div className="hint" style={{ marginTop: 6 }}>
+            Absolute path on the server machine. File is hashed, deduplicated
+            and copied into the project storage.
+          </div>
+        </Card>
+      </div>
 
-            {a && (
-              <table style={{ marginTop: 8, fontSize: 13, width: "100%" }}>
-                <thead>
-                  <tr>
-                    <th align="left">Stage</th>
-                    <th align="left">Status</th>
-                    <th align="left">Progress</th>
-                    <th align="left">Result</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {a.stages.map((st) => (
-                    <tr key={st.stage}>
-                      <td>{st.stage}</td>
-                      <td>{st.status ?? "not_started"}</td>
-                      <td>
-                        {st.status === "RUNNING"
-                          ? `${Math.round(st.progress * 100)}%`
-                          : ""}
-                      </td>
-                      <td>
-                        {st.error
-                          ? `error: ${st.error}`
-                          : st.output && Object.keys(st.output).length > 0
-                            ? JSON.stringify(st.output)
-                            : ""}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            {a && a.artifacts.length > 0 && (
-              <p style={{ fontSize: 13, opacity: 0.8 }}>
-                Artifacts: {a.artifacts.map((ar) => ar.kind).join(", ")}
-              </p>
-            )}
+      {actionError ? (
+        <ErrorState
+          error={{ message: actionError }}
+          onRetry={() => setActionError(null)}
+        />
+      ) : null}
 
-            {/* Phase 3: candidate moments (no review/approval UI) */}
-            <div style={{ marginTop: 10 }}>
-              <button onClick={() => void findMoments(s.id)}>
-                Find moments
-              </button>
-              {(runs[s.id] ?? []).map((run) => {
-                const cands = runCandidates[run.id];
-                const counts = run.counts
-                  ? Object.entries(run.counts)
-                      .map(([k, v]) => `${k}=${v}`)
-                      .join(" · ")
-                  : "";
-                return (
+      {/* Sources card */}
+      <div className="section-gap">
+        <Card title="Sources">
+          {allSources.length === 0 ? (
+            <EmptyState
+              title="No sources imported yet"
+              hint="Paste an absolute path above and click Import to get started."
+            />
+          ) : (
+            allSources.map((s) => {
+              const a = analyses[s.id];
+              const srcRuns = runs[s.id] ?? [];
+              const mediaInfo = s.media_info as {
+                video?: { width?: number; height?: number; codec?: string };
+                has_audio?: boolean;
+              } | null;
+
+              return (
+                <div
+                  key={s.id}
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius)',
+                    padding: 14,
+                    marginBottom: 14,
+                  }}
+                >
+                  {/* Source header */}
                   <div
-                    key={run.id}
                     style={{
-                      marginTop: 8,
-                      borderTop: "1px dashed #bbb",
-                      paddingTop: 8,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 6,
                     }}
                   >
-                    <p style={{ fontSize: 13, margin: "0 0 6px" }}>
-                      Run <b>{run.status}</b>
-                      {counts ? ` · ${counts}` : ""}
-                      {run.error ? ` · error: ${run.error}` : ""}
-                    </p>
-                    {cands && cands.length > 0 && (
-                      <table style={{ fontSize: 13, width: "100%" }}>
-                        <thead>
-                          <tr>
-                            <th align="left">#</th>
-                            <th align="left">Score</th>
-                            <th align="left">Range</th>
-                            <th align="left">Status</th>
-                            <th align="left">Transcript</th>
-                            <th align="left">Reasoning</th>
-                            <th align="left">Short</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {cands.map((c) => {
-                            const ev = c.ai_evaluation as
-                              | { reasoning?: string; recommendation?: string }
-                              | null;
-                            return (
-                              <tr key={c.id}>
-                                <td>{c.rank ?? "—"}</td>
-                                <td>
-                                  {c.final_score != null
-                                    ? c.final_score.toFixed(3)
-                                    : "—"}
-                                </td>
-                                <td>
-                                  {c.start_s.toFixed(1)}–{c.end_s.toFixed(1)}s
-                                  {" ("}
-                                  {c.duration_s.toFixed(1)}s)
-                                </td>
-                                <td>{c.status}</td>
-                                <td style={{ maxWidth: 320 }}>
-                                  {c.text.slice(0, 120)}
-                                  {c.text.length > 120 ? "…" : ""}
-                                </td>
-                                <td style={{ maxWidth: 320 }}>
-                                  {c.rejection_reason
-                                    ? `rejected: ${c.rejection_reason}`
-                                    : ev?.reasoning ?? ""}
-                                  {ev?.recommendation
-                                    ? ` [${ev.recommendation}]`
-                                    : ""}
-                                </td>
-                                <td>
-                                  {(c.status === "selected" ||
-                                    c.status === "ranked") && (
-                                    <button
-                                      onClick={() => void renderShort(c.id)}
-                                    >
-                                      Render short
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
+                    <h2 style={{ margin: 0 }}>{s.filename}</h2>
+                    <Badge status={s.status} />
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-    </div>
+
+                  <p className="muted" style={{ fontSize: 12, margin: '0 0 6px' }}>
+                    {s.sha256 ? `sha256 ${s.sha256.slice(0, 16)}…` : 'No hash yet'} ·{' '}
+                    {s.size_bytes != null
+                      ? `${(s.size_bytes / 1024 / 1024).toFixed(1)} MB`
+                      : '? bytes'}{' '}
+                    · {s.duration_s != null ? `${s.duration_s.toFixed(0)}s` : '—'} ·{' '}
+                    imported {fmtClock(s.created_at)}
+                  </p>
+
+                  {mediaInfo?.video && (
+                    <p className="muted" style={{ fontSize: 12, margin: '0 0 10px' }}>
+                      {mediaInfo.video.codec} {mediaInfo.video.width}x
+                      {mediaInfo.video.height} · audio:{' '}
+                      {String(mediaInfo.has_audio ?? '?')}
+                    </p>
+                  )}
+
+                  <div className="btn-row" style={{ marginBottom: 12 }}>
+                    <ActionButton
+                      onClick={() => void analyze(s.id)}
+                      disabled={analyzeActive(s)}
+                      title={
+                        analyzeActive(s)
+                          ? 'Analysis already in progress for this source'
+                          : 'Run transcription, scene detection and metadata extraction'
+                      }
+                    >
+                      {analyzeActive(s) ? 'Analyzing…' : 'Analyze'}
+                    </ActionButton>
+
+                    <ActionButton
+                      onClick={() => void findMoments(s.id)}
+                      disabled={!analysisComplete(s)}
+                      title={
+                        analysisComplete(s)
+                          ? 'Use AI to find the best candidate moments'
+                          : 'Analysis must complete before finding moments'
+                      }
+                    >
+                      Find moments
+                    </ActionButton>
+                  </div>
+
+                  {/* Stages table */}
+                  {a && (
+                    <table style={{ fontSize: 12, width: '100%' }}>
+                      <thead>
+                        <tr>
+                          <th>Stage</th>
+                          <th>Status</th>
+                          <th>Progress</th>
+                          <th>Output / Error</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {a.stages.map((st) => (
+                          <tr key={st.stage}>
+                            <td title={st.stage}>{fmtStage(st.stage)}</td>
+                            <td>
+                              <Badge status={st.status ?? 'not_started'} />
+                            </td>
+                            <td style={{ minWidth: 90 }}>
+                              {st.status === 'RUNNING' ? (
+                                <ProgressBar fraction={st.progress} />
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                            </td>
+                            <td className="muted">
+                              {st.error ? (
+                                <span style={{ color: 'var(--err)' }}>
+                                  {st.error.split('\n')[0].slice(0, 120)}
+                                </span>
+                              ) : st.output && Object.keys(st.output).length > 0 ? (
+                                JSON.stringify(st.output).slice(0, 120)
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+
+                  {/* Candidate runs */}
+                  {srcRuns.map((run) => {
+                    const cands = candidates[run.id] ?? [];
+                    const counts = run.counts
+                      ? Object.entries(run.counts)
+                          .map(([k, v]) => `${k}=${v}`)
+                          .join(' · ')
+                      : '';
+                    const hasSelectable = cands.some((c) =>
+                      SELECTABLE.has(c.status),
+                    );
+
+                    return (
+                      <div
+                        key={run.id}
+                        style={{
+                          marginTop: 14,
+                          borderTop: '1px dashed var(--border)',
+                          paddingTop: 12,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginBottom: 6,
+                          }}
+                        >
+                          <span style={{ fontSize: 13, fontWeight: 600 }}>
+                            Moment run · <Badge status={run.status} />
+                          </span>
+                          {hasSelectable && (
+                            <Link className="btn secondary" href={`/candidates/${run.id}`}>
+                              All candidates
+                            </Link>
+                          )}
+                        </div>
+
+                        <p className="muted" style={{ fontSize: 12, margin: '0 0 8px' }}>
+                          {fmtClock(run.created_at)}
+                          {counts ? ` · ${counts}` : ''}
+                          {run.error ? (
+                            <span style={{ color: 'var(--err)' }}>
+                              {' '}
+                              · {run.error.split('\n')[0].slice(0, 80)}
+                            </span>
+                          ) : null}
+                        </p>
+
+                        {cands.length > 0 && (
+                          <table style={{ fontSize: 12, width: '100%' }}>
+                            <thead>
+                              <tr>
+                                <th>#</th>
+                                <th>Score</th>
+                                <th>Range</th>
+                                <th>Status</th>
+                                <th>Transcript</th>
+                                <th>Reasoning</th>
+                                <th>Short</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {cands.map((c) => {
+                                const ev = c.ai_evaluation as {
+                                  reasoning?: string;
+                                  recommendation?: string;
+                                } | null;
+                                return (
+                                  <tr key={c.id}>
+                                    <td>{c.rank ?? '—'}</td>
+                                    <td className="mono">
+                                      {c.final_score != null
+                                        ? c.final_score.toFixed(3)
+                                        : '—'}
+                                    </td>
+                                    <td className="mono">
+                                      {c.start_s.toFixed(1)}–{c.end_s.toFixed(1)}s
+                                      <span className="muted">
+                                        {' '}
+                                        ({c.duration_s.toFixed(1)}s)
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <Badge status={c.status} />
+                                    </td>
+                                    <td
+                                      style={{
+                                        maxWidth: 220,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {c.text.slice(0, 100)}
+                                      {c.text.length > 100 ? '…' : ''}
+                                    </td>
+                                    <td
+                                      style={{
+                                        maxWidth: 180,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {c.rejection_reason
+                                        ? `rejected: ${c.rejection_reason}`
+                                        : ev?.reasoning ?? ''}
+                                    </td>
+                                    <td>
+                                      {SELECTABLE.has(c.status) && (
+                                        <ActionButton
+                                          onClick={() => void renderShort(c.id)}
+                                          title="Render this candidate into a Short"
+                                        >
+                                          Render short
+                                        </ActionButton>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
+        </Card>
+      </div>
+
+      {/* Candidates summary */}
+      {allCandidates.length > 0 && (
+        <div className="section-gap">
+          <Card title="Candidates summary">
+            <p style={{ margin: '0 0 10px' }}>
+              {selectableCandidates.length} ready · {allCandidates.length} total
+            </p>
+            {latestRun && (
+              <Link className="btn" href={`/candidates/${latestRun.id}`}>
+                View all candidates for run {latestRun.id.slice(0, 8)}…
+              </Link>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* Batches */}
+      <div className="section-gap">
+        <Card
+          title="Batches"
+          actions={
+            <ActionButton
+              onClick={async () => {
+                if (latestRun) await createBatch(latestRun.source_id, latestRun.id);
+              }}
+              disabled={!canBatch}
+              title={
+                !latestRun
+                  ? 'Complete a moments run first'
+                  : !canBatch
+                  ? 'All analysis must complete and at least one candidate must be ranked before batching'
+                  : `Create a batch drawing ${selectableCandidates.length} ranked candidates from the latest run`
+              }
+            >
+              Generate Shorts (Batch)
+            </ActionButton>
+          }
+        >
+          {batchError ? (
+            <ErrorState
+              error={{ message: batchError }}
+              onRetry={() => setBatchError(null)}
+            />
+          ) : null}
+
+          {batches.length === 0 ? (
+            <EmptyState
+              title="No batches yet"
+              hint={
+                latestRun
+                  ? `${selectableCandidates.length} candidate${selectableCandidates.length !== 1 ? 's are' : ' is'} ranked and ready. Click "Generate Shorts (Batch)" above.`
+                  : 'Find moments on an analyzed source, then create a batch.'
+              }
+            />
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Status</th>
+                  <th>Progress</th>
+                  <th>Created</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {batches.map((b) => (
+                  <tr key={b.id}>
+                    <td className="mono" title={b.id}>
+                      {b.id.slice(0, 8)}…
+                    </td>
+                    <td>
+                      <Badge status={b.status} />
+                    </td>
+                    <td style={{ minWidth: 140 }}>
+                      <ProgressBar
+                        fraction={
+                          b.progress.requested > 0
+                            ? b.progress.completed / b.progress.requested
+                            : 0
+                        }
+                      />
+                      <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
+                        {b.progress.completed}/{b.progress.requested} done ·{' '}
+                        {b.progress.failed > 0 ? (
+                          <span style={{ color: 'var(--err)' }}>
+                            {b.progress.failed} failed
+                          </span>
+                        ) : (
+                          `${b.progress.pending} pending`
+                        )}
+                      </div>
+                    </td>
+                    <td className="muted">{fmtClock(b.created_at)}</td>
+                    <td>
+                      <Link className="btn secondary" href={`/batches/${b.id}`}>
+                        Open batch
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      </div>
+    </>
   );
 }

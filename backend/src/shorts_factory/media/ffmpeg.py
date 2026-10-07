@@ -154,6 +154,26 @@ class FFmpegService:
         log.info("media tools validated", extra={"context": versions})
         return versions
 
+    def encoder_available(self, encoder: str) -> bool:
+        """True iff the local ffmpeg build lists this encoder.
+
+        Used to resolve ``gpu_mode=auto`` honestly: NVENC is chosen only
+        when this build actually offers ``h264_nvenc`` — otherwise the
+        renderer falls back to CPU and records that it did.
+        """
+        try:
+            result = self.run(
+                self.ffmpeg_path,
+                ["-hide_banner", "-encoders"], 15.0)
+        except FFmpegError:
+            return False
+        # -encoders lists one encoder per line as "<flags> <name> <desc>".
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[1] == encoder:
+                return True
+        return False
+
     # -- raw execution ----------------------------------------------------
 
     def run(self, exe: str, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:

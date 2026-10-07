@@ -20,9 +20,12 @@ remain pending. Retry-failed replans only the failed items.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+if TYPE_CHECKING:
+    from ..candidates.model import Candidate
 
 BatchStatus = Literal[
     "created", "selecting", "generating", "rendering",
@@ -200,8 +203,8 @@ def compute_batch_progress(
 class BatchSelectionResult:
     """Result of diversity-aware candidate selection."""
 
-    selected: list
-    rejected: list
+    selected: list[Candidate]
+    rejected: list[BatchItemSelection]
     requested_count: int
     available_count: int
     shortage: int

@@ -154,7 +154,7 @@ This creates a traceable chain:
 
 Source → Candidate → AI Decision → Script → TTS → Render → Review → Publish
 
-## Implementation status (through Phase 8, 2026-10-07)
+## Implementation status (through Phase 14, 2026-10-07)
 
 Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
 
@@ -367,3 +367,36 @@ with persisted session URI/offset (crash recovery), fingerprint idempotency
 (one video ID per approved version), independent thumbnail upload,
 `FakeYouTubeClient` behind the client Protocol for every automated test,
 schema v6.)
+Built in Phase 11: batch generation (ADR not raised) — `batch/` module,
+diversity-aware greedy selection (temporal IoU, scene-reuse penalties,
+content-type diversity), `batch.select`/`batch.short` job types on the one
+durable queue, schema v9 (`short_batch` + `short_batch_item`, fingerprint
+UNIQUE). Built in Phase 12: optional VLM semantic understanding (OFF by
+default) — typed claim/evidence schemas (Observed/Inferred/Uncertain),
+deterministic frame sampling, requirement matching, semantic scoring signals
++ batch diversity bonus, schema v10 `vision_analysis`. Built in Phase 13:
+deterministic `AIRouter` (task override → capability-gated priority →
+ordered fallback), provider health, typed failure categories, sanitized
+telemetry, `ai_fallback_enabled=false` keeps the legacy path intact.
+Built in Phase 14: typed render architecture (ADR-023) — frozen
+`RenderProfile` + versioned presets (`default_shorts`/`captioned_shorts`/
+`clean_shorts`), five typed layouts → deterministic filter graphs,
+authoritative scaled safe zones, honest encoder policy (cpu/nvenc/auto with
+recorded fallback + actual encoder in provenance), non-authoritative cached
+preview endpoint; product API (`/dashboard`, `/render/profiles`,
+`/settings/render` — secret fields structurally absent); full product
+frontend (Next.js, 14 routes: dashboard, projects + workflow checklist,
+batches, candidate semantics, shorts review workspace, jobs, youtube,
+AI/models, offline AI, settings — controlled polling, loading/empty/error/
+disabled states, no raw DB IDs, no frontend authorization).
+
+## Product read layer (Phase 14)
+
+`api/product_routes.py` is a READ-ONLY companion to the domain routers: the
+frontend reads product views (`/dashboard` counts + activity, `/settings/
+render` effective config + safe zones, `/render/profiles`) and mutates only
+through the existing authoritative endpoints (review, publish, schedule,
+job retry/cancel). Nothing here stores state; authorization and workflow
+transitions remain exclusively in the backend services. The settings/render
+payload is constructed field-by-field — secret-named config is never
+serialized (test-enforced).

@@ -126,6 +126,75 @@
 - status: by design (content-rights gate must stay human-gated).
 - discovered: 2026-10-07.
 
+## Batch feature was non-functional end-to-end until Phase 14 (RESOLVED)
+
+- description: `batch.select` had never completed once since Phase 11 shipped.
+  Three latent crashes: (1) `batch/pipeline.py` and `api/batch_routes.py`
+  called `json.loads()` on `selection_config_json`/`provenance_json` that
+  `BatchRepository._row_to_batch` already decoded to dicts → TypeError;
+  (2) `BatchRepository.create_many` INSERT omitted `updated_at` →
+  `IntegrityError: NOT NULL constraint failed: short_batch_item.updated_at`.
+- impact: every batch request failed at runtime; unit tests never drove the
+  handler + repository together, so CI stayed green.
+- workaround: none existed.
+- **resolved (Phase 14, 2026-10-07)**: consumers read the decoded dicts
+  directly; INSERT includes `updated_at`. Proven by the first true batch E2E
+  (`tests/test_phase14_e2e.py`): batch creation → selection → 3 shorts →
+  renders on real FFmpeg media.
+- discovered: 2026-10-07 (Phase 14 E2E authoring).
+- status: RESOLVED (Phase 14).
+
+## Render stage overwrote the caption stage's meta key (RESOLVED)
+
+- description: the render handler merged `{"captions": "burned", ...}` FLAT
+  into `shorts.meta_json`, destroying the caption stage's artifact dict under
+  the same key. Consequences: a second render of a burned short crashed on
+  `"burned".get("ass_path")`; `GET /shorts/{id}/captions` 500ed
+  (`dict("burned")` → ValueError); `GET /shorts/{id}/preview` 500ed; the
+  Shorts UI caption badge degraded to "0 caps".
+- impact: any captions-enabled short became un-renderable and its captions
+  endpoint broken after the first successful burn. Discovered by the Phase 14
+  preview benchmark, not by tests — the flow never revisited these endpoints
+  post-render before Phase 14.
+- **resolved (Phase 14, 2026-10-07)**: burn marker moved to its own key
+  (`captions_burned`); the three readers (re-render, captions endpoint,
+  preview) guard legacy string values defensively (pre-existing rows keep
+  working; nothing migrated). `test_phase6_pipeline.py` updated to assert the
+  caption dict SURVIVES render.
+- discovered: 2026-10-07 (Phase 14 performance bench).
+- status: RESOLVED (Phase 14).
+
+## Safe zones degenerate on small render canvases (RESOLVED)
+
+- description: `safe_zones_for` compared 1080x1920-authored caption margins
+  (top 144 / bottom 480) against the raw canvas height, so a small test
+  canvas (270x480) demanded bottom=480 on a 480px frame → "safe zones leave
+  no usable area".
+- impact: only sub-reference canvases (tests, low-res experiments); the
+  production 1080x1920 path was never affected.
+- **resolved (Phase 14, 2026-10-07)**: margins scale proportionally
+  (`* height // 1920`); 1080x1920 results byte-identical.
+- discovered: 2026-10-07.
+- status: RESOLVED (Phase 14).
+
+## NVENC encoder path untested on this host (Phase 14)
+
+- description: policy resolution (`cpu`/`nvenc`/`auto`, fallback notes) is
+  covered with a fake ffmpeg-probe unit test, but this machine has no NVENC
+  hardware/capable build — real GPU-encoded OUTPUT has never been produced.
+- impact: first NVENC render on real hardware is unproven territory; encoder
+  parity (quality/bitstream) between cpu and nvenc is assumed, not measured.
+- workaround: keep `render_encoder=cpu` default; `auto`/`nvenc` operators
+  accept first-contact risk; the actual encoder is always recorded in provenance.
+- status: open, documented 2026-10-07.
+
+## /dashboard latency measured in-process only (Phase 14)
+
+- description: measured latency (median ~7 ms seeded) comes from TestClient
+  in-process; network + browser rendering overhead not measured.
+- impact: real-world dashboard responsiveness should be similar on loopback
+  but is not externally verified.
+- status: open, documented 2026-10-07.
 For every discovered issue record:
 - description
 - impact

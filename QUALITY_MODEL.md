@@ -183,3 +183,21 @@ approved version.
   registered through `SourceIngestor` (content-hash dedupe) — an external
   clip can never bypass the ingestion quality bar. Validation rejection is
   recorded per clip; local data is never corrupted by a bad provider.
+
+## Render profile gates (Phase 14)
+
+- **The profile is validated at construction.** Canvas bounds, codec set,
+  CRF range, blur sigma and audio levels are rejected before any FFmpeg
+  process starts — configuration errors surface as actionable messages, not
+  corrupt video.
+- **Presets are versioned, and the version is load-bearing.** A preset edit
+  without a `RENDER_PROFILE_VERSION` bump is a process violation: fingerprints
+  must change when effective rendering behavior changes, or cached MP4s
+  silently misrepresent what "the same config" produces.
+- **GPU is an optimization, never a silent variable.** `auto` falling back to
+  CPU is quality-equivalent output by contract, but the downgrade is
+  RECORDED (`gpu_fallback`) so a reviewer knows which encoder produced which
+  file. `nvenc` requested without NVENC fails loudly.
+- **Previews never count as quality evidence.** The preview endpoint is a
+  low-resolution look-check: not ffprobe-validated, not an artifact, not
+  publishable. Quality decisions attach only to validated render artifacts.

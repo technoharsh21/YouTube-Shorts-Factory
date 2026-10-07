@@ -22,6 +22,8 @@ if TYPE_CHECKING:
         CaptionStyle,
     )
 
+    from .ai.router import AIRouter
+
 
 class Settings(BaseSettings):
     """Application settings. Environment variables win over .env defaults."""
@@ -127,7 +129,13 @@ class Settings(BaseSettings):
     narration_audio_volume: float = Field(default=1.0, ge=0, le=2)
 
     # Render (Phase 4) — 9:16 output; encoder settings configurable.
-    render_encoder: str = "cpu"  # cpu | nvenc (NVENC via config, never assumed)
+    #: cpu | nvenc | auto (NVENC only when explicitly configured or proven
+    #: available; auto falls back to CPU with the fallback recorded).
+    render_encoder: Literal["cpu", "nvenc", "auto"] = "cpu"
+    #: Phase 14 named render preset (default_shorts | captioned_shorts |
+    #: clean_shorts). EMPTY = derive the profile field-by-field from the
+    #: legacy per-knob render settings below (byte-compatible behavior).
+    render_profile: str = ""
     render_width: int = Field(default=1080, gt=0)
     render_height: int = Field(default=1920, gt=0)
     render_fps: int = Field(default=30, gt=0, le=120)
@@ -428,7 +436,7 @@ class Settings(BaseSettings):
     def resolved_temp_dir(self) -> Path:
         return self.temp_dir if self.temp_dir.is_absolute() else Path.cwd() / self.temp_dir
 
-    def build_router(self) -> "AIRouter":  # noqa: UP037,F821  # type: ignore[name-defined, unused-ignore]
+    def build_router(self) -> AIRouter:
         """Build an AIRouter from settings.
 
         Registers configured LLM and VLM providers with their profiles.

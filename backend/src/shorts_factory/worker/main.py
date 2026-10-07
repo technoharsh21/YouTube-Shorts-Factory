@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import signal
 
+from ..batch import BatchDeps, BatchRunner
 from ..config import Settings, get_settings
 from ..db.database import Database
 from ..db.repos import (
@@ -37,7 +38,6 @@ from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.ingest import SourceIngestor
 from ..models import Job
-from ..batch import BatchDeps, BatchRunner
 from ..offline import OfflineRunner
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,

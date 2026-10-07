@@ -257,3 +257,32 @@ Update persistent documentation.
 If context may be compressed, save state before continuing.
 
 Never rely only on conversation history.
+
+Full product UI + renderer architecture (Phase 14, ADR-023):
+- `render/profile.py`: frozen `RenderProfile` + versioned presets
+  (`default_shorts`/`captioned_shorts`/`clean_shorts`), `RENDER_PROFILE_VERSION`.
+  No FFmpeg pass-through string anywhere — args stay application-generated.
+- `SSF_RENDER_PROFILE` empty ⇒ legacy per-knob path, byte-identical fingerprints
+  and cached artifacts. Named preset ⇒ identity (name+version+composition)
+  enters the render fingerprint (preset change re-renders by design).
+- `render/layouts.py` (5 typed layouts → deterministic graphs; centered ==
+  Phase 4 graph), `render/safe_zones.py` (scaled YouTube chrome bands),
+  `render/preview.py` + `GET /shorts/{id}/preview` (NON-authoritative,
+  fingerprint-cached, never validated/publishable).
+- `SSF_RENDER_ENCODER` = cpu|nvenc|auto; `resolve_encoder` never silently
+  downgrades (auto records `gpu_fallback`; nvenc hard-raises without
+  `h264_nvenc`). Actual encoder lands in short meta + provenance.
+- Product API `api/product_routes.py`: `/dashboard`, `/render/profiles[/{name}]`,
+  `/settings/render` — read-only, secret fields structurally absent.
+- Frontend `apps/web` (Next.js, 14 routes): dashboard, projects + workflow
+  checklist, batches(+detail), candidate run semantics (Observed/Inferred/
+  Uncertain), shorts review workspace, jobs, youtube, AI/models, offline AI,
+  settings. Controlled polling; loading/empty/error/disabled states; no raw
+  DB IDs; NO frontend authorization (backend owns approval/publish/transitions).
+- Stage-meta key discipline: render burn marker is `captions_burned` —
+  overwriting the caption stage's `captions` dict broke re-renders/captions
+  endpoint/preview (fixed; readers guard legacy values).
+- First true full-product E2E: `tests/test_phase14_e2e.py` (real FFmpeg
+  media+renders, mock AI/TTS/transcriber, fake YouTube; import→…→published).
+  It exposed + fixed three latent Phase 11 batch bugs (json.loads on decoded
+  dicts ×2, missing updated_at in item INSERT) and the safe-zone scaling bug.
