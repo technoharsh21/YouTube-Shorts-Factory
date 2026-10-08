@@ -78,7 +78,7 @@ def test_import_duplicate_409(client: TestClient, project_id: str,
     assert r1.status_code == 201
     r2 = client.post("/sources/import", json=body)
     assert r2.status_code == 409
-    assert "duplicate" in r2.json()["detail"].lower()
+    assert "already imported" in r2.json()["detail"].lower()
 
 
 def test_analyze_starts_pipeline(client: TestClient, project_id: str,

@@ -1218,3 +1218,76 @@ nav.sidebar {
   }
 }
 
+
+/* ── Project & source management (phase: project/source UX) ────────────── */
+
+.dropzone {
+  border: 1.5px dashed var(--border-2);
+  border-radius: var(--radius, 10px);
+  background: var(--panel-2);
+  padding: 26px 16px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.dropzone:hover,
+.dropzone:focus-within {
+  border-color: var(--accent, #6c8cff);
+}
+.dropzone.dragover {
+  border-color: var(--accent, #6c8cff);
+  background: var(--panel-3);
+}
+
+.toolbar-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.toolbar-row input[type='search'] {
+  flex: 1;
+  min-width: 180px;
+}
+.toolbar-row select {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.count-line {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  margin: 10px 0 12px;
+}
+
+/* Destructive confirmation dialog */
+dialog.confirm-dialog {
+  border: 1px solid var(--border-2);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 22px;
+  max-width: 460px;
+  width: calc(100vw - 40px);
+}
+dialog.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+.confirm-dialog h3 {
+  margin: 0 0 10px;
+  font-size: var(--text-lg, 16px);
+}
+.confirm-dialog ul {
+  margin: 10px 0 16px;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--muted, #9aa3b2);
+}
+.confirm-dialog .btn-row {
+  justify-content: flex-end;
+}

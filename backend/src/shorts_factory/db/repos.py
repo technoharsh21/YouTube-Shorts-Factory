@@ -6,6 +6,7 @@ transitions are validated there.
 
 from __future__ import annotations
 
+import builtins
 import json
 import uuid
 from datetime import UTC, datetime
@@ -75,9 +76,113 @@ class ProjectRepository:
     def list(self) -> list[Project]:
         with self._db.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM projects ORDER BY created_at DESC"
+                "SELECT * FROM projects ORDER BY updated_at DESC"
             ).fetchall()
         return [_row_to_project(r) for r in rows]
+
+    def list_sorted(
+        self,
+        *,
+        sort: str = "updated",
+        search: str | None = None,
+        limit: int = 200,
+    ) -> builtins.list[Project]:
+        """Sorted and optionally filtered project list.
+
+        sort: ``updated`` (default), ``created``, ``name``
+        search: case-insensitive substring match on project name.
+        """
+        order = {
+            "updated": "updated_at DESC",
+            "created": "created_at DESC",
+            "name": "name COLLATE NOCASE ASC",
+        }.get(sort, "updated_at DESC")
+        if search:
+            sql = (
+                "SELECT * FROM projects WHERE name LIKE ?"
+                f" ORDER BY {order} LIMIT ?"
+            )
+            params: tuple[Any, ...] = (f"%{search}%", limit)
+        else:
+            sql = f"SELECT * FROM projects ORDER BY {order} LIMIT ?"
+            params = (limit,)
+        with self._db.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_row_to_project(r) for r in rows]
+
+    def rename(self, project_id: str, new_name: str) -> Project:
+        """Rename a project. Returns the updated project."""
+        if not new_name or not new_name.strip():
+            raise ValueError("project name must not be empty")
+        new_name = new_name.strip()
+        if len(new_name) > 200:
+            raise ValueError("project name must be at most 200 characters")
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE projects SET name=?, updated_at=? WHERE id=?",
+                (new_name, _utcnow_iso(), project_id),
+            )
+            if cur.rowcount != 1:
+                raise ValueError(f"unknown project_id: {project_id}")
+        proj = self.get(project_id)
+        assert proj is not None
+        return proj
+
+    def delete(self, project_id: str) -> None:
+        """Delete a project row. CASCADE handles all child rows."""
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM projects WHERE id = ?", (project_id,)
+            )
+            if cur.rowcount != 1:
+                raise ValueError(f"unknown project_id: {project_id}")
+
+    def yt_published_count(self, project_id: str) -> int:
+        """Count shorts with published YouTube videos in this project."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM shorts s"
+                " JOIN youtube_upload u ON u.short_id = s.id"
+                " WHERE s.project_id = ? AND u.status = 'uploaded'",
+                (project_id,),
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def yt_scheduled_count(self, project_id: str) -> int:
+        """Count shorts with active YouTube schedules in this project."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM youtube_schedule ys"
+                " JOIN shorts s ON s.id = ys.short_id"
+                " WHERE s.project_id = ?"
+                " AND ys.state IN"
+                " ('scheduled','processing','retry_wait','awaiting_publish')",
+                (project_id,),
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def source_count(self, project_id: str) -> int:
+        """Number of sources in this project."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM source_videos"
+                " WHERE project_id = ? AND status != 'failed'",
+                (project_id,),
+            ).fetchone()
+        return int(row["c"]) if row else 0
+
+    def short_counts(self, project_id: str) -> dict[str, int]:
+        """Short status counts for a project (for project-card stats)."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS c FROM shorts"
+                " WHERE project_id = ? GROUP BY status",
+                (project_id,),
+            ).fetchall()
+        counts: dict[str, int] = {}
+        for r in rows:
+            counts[str(r["status"])] = int(r["c"])
+        return counts
 
 
 def _row_to_source(row: Any) -> SourceVideo:
@@ -153,9 +258,28 @@ class SourceVideoRepository:
             ).fetchone()
         return _row_to_source(row) if row else None
 
+    def find_in_project(self, sha256: str, project_id: str) -> SourceVideo | None:
+        """Project-scoped duplicate detection: same SHA-256 within one project.
+
+        Returns the existing source if the same content already exists in this
+        project. This is the authoritative duplicate gate — cross-project reuse
+        of the same physical file is intentional and allowed.
+        """
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM source_videos WHERE project_id = ? AND sha256 = ?"
+                " AND status != 'failed' ORDER BY created_at LIMIT 1",
+                (project_id, sha256),
+            ).fetchone()
+        return _row_to_source(row) if row else None
+
     def find_by_sha256(self, sha256: str) -> SourceVideo | None:
-        """Content-identity lookup (duplicate detection). Failed sources do
-        not count as duplicates of a future good import."""
+        """Global content-identity lookup (used for informational/reporting only).
+
+        For duplicate detection during import, use :meth:`find_in_project`
+        instead — it respects project boundaries. This method may return a
+        source from a different project when the same file is reused.
+        """
         with self._db.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM source_videos WHERE sha256 = ? AND status != 'failed'"

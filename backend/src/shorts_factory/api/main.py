@@ -6,8 +6,9 @@ them — execution belongs to the worker process (``ssf-worker``).
 
 from __future__ import annotations
 
+import inspect
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,9 +37,10 @@ class PrivateNetworkAccessMiddleware:
     Chrome sends ``Access-Control-Request-Private-Network: true`` on
     localhost→127.0.0.1 preflights and blocks the request unless the response
     echoes ``Access-Control-Allow-Private-Network: true``. This Starlette pin's
-    ``CORSMiddleware`` has no ``allow_private_network`` option (passing one is
-    a TypeError at startup), so the header is added here, outside the CORS
-    middleware that answers the preflight.
+    ``CORSMiddleware`` may not support ``allow_private_network`` (older pins), so
+    the header is echoed here, outside the CORS middleware that answers the
+    preflight. Newer Starlette allows it natively (see ``create_app``); this
+    stays as a harmless belt-and-braces echo.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -112,14 +114,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # itself is unauthenticated and stays bound to 127.0.0.1 by default.
     origins = settings.cors_origins()
     if origins:
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=origins,
-            allow_methods=["*"],
-            allow_headers=["*"],
+        cors_kwargs: dict[str, Any] = {
+            "allow_origins": origins,
+            "allow_methods": ["*"],
+            "allow_headers": ["*"],
             # fetch() reads the filename from this header on downloads
-            expose_headers=["Content-Disposition", "Content-Length"],
-        )
+            "expose_headers": ["Content-Disposition", "Content-Length"],
+        }
+        # Newer Starlette (>=1.x) REJECTS private-network preflights unless
+        # allow_private_network=True is passed; older pins raise a TypeError on
+        # the kwarg and rely on PrivateNetworkAccessMiddleware below instead.
+        if "allow_private_network" in inspect.signature(
+            CORSMiddleware.__init__
+        ).parameters:
+            cors_kwargs["allow_private_network"] = True
+        app.add_middleware(CORSMiddleware, **cors_kwargs)
         # Added LAST so it wraps CORSMiddleware (which answers preflights)
         # and can echo the PNA header on its response.
         app.add_middleware(PrivateNetworkAccessMiddleware)

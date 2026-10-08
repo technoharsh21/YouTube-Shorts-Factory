@@ -11,15 +11,11 @@ from ..candidates.scoring import ScoringWeights
 from ..review.model import ReviewChecklist, ReviewNote
 
 
-class HealthResponse(BaseModel):
-    ok: bool
-    version: str
-    schema_version: int
-    storage_writable: bool
-    ffmpeg_available: bool | None = None
-
-
 class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class ProjectRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
@@ -27,10 +23,33 @@ class ProjectResponse(BaseModel):
     id: str
     name: str
     status: str
-    storage_path: str
     settings: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+    #: Internal storage path — present only for backward compatibility with
+    #: existing tests; the frontend never displays it (hidden from UI per spec).
+    storage_path: str = ""
+
+
+class ProjectSummary(BaseModel):
+    """Project card data: real counts from the database, never fabricated."""
+
+    id: str
+    name: str
+    status: str
+    source_count: int = 0
+    short_total: int = 0
+    short_completed: int = 0
+    short_awaiting_review: int = 0
+    yt_scheduled: int = 0
+    yt_published: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectListResponse(BaseModel):
+    projects: list[ProjectSummary]
+    total: int
 
 
 class JobCreate(BaseModel):
@@ -89,6 +108,30 @@ class SourceVideoResponse(BaseModel):
 class SourceImportRequest(BaseModel):
     project_id: str = Field(min_length=1)
     source_path: str = Field(min_length=1)
+
+
+class SourceUploadResponse(BaseModel):
+    """Response after a successful browser-file upload."""
+
+    id: str
+    project_id: str
+    filename: str
+    sha256: str
+    duration_s: float | None
+    size_bytes: int | None
+    media_info: dict[str, Any]
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class HealthResponse(BaseModel):
+    ok: bool
+    version: str
+    schema_version: int
+    storage_writable: bool
+    ffmpeg_available: bool | None = None
+    max_upload_bytes: int | None = None  # null = unlimited
 
 
 class StageStatusResponse(BaseModel):

@@ -635,11 +635,21 @@ def _build_migrations() -> dict[int, str]:
 
     PRAGMA foreign_keys=ON;
     """,
+    12: """
+    -- Phase Project: project-scoped duplicate detection.
+    -- Same SHA-256 is allowed in DIFFERENT projects (source reuse).
+    -- Same SHA-256 in the SAME project is a duplicate (partial unique index).
+    -- Rows with NULL sha256 (imports-in-progress) are excluded.
+    -- Failed imports are excluded (they are not valid duplicates).
+    CREATE UNIQUE INDEX IF NOT EXISTS ix_source_videos_project_sha256
+        ON source_videos(project_id, sha256)
+        WHERE sha256 IS NOT NULL AND status != 'failed';
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 11  # Phase AI Director
+LATEST_SCHEMA_VERSION = 12  # Phase Project
 
 
 @dataclass

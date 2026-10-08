@@ -1,8 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { Fragment, useCallback, useEffect, useState } from 'react';
-import { api, fmtClock, useApi } from '@/lib/api';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  api,
+  fmtBytes,
+  fmtClock,
+  uploadErrorMessage,
+  uploadWithProgress,
+  useApi,
+} from '@/lib/api';
 import {
   ActionButton,
   Badge,
@@ -245,7 +252,19 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   const [publishableIds, setPublishableIds] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
-  const [path, setPath] = useState('');
+  const [picked, setPicked] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{
+    sent: number;
+    total: number;
+  } | null>(null);
+  const [uploadStage, setUploadStage] = useState<
+    'idle' | 'uploading' | 'processing'
+  >('idle');
+  const [dragOver, setDragOver] = useState(false);
+  const maxUploadBytes = useApi<{ max_upload_bytes?: number } | null>(
+    '/health',
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   /* Load analysis + runs + candidates whenever sources change */
   useEffect(() => {
@@ -354,18 +373,37 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
 
   /* ── Actions ─────────────────────────────────────────────────────────── */
 
-  async function importSource() {
+  async function uploadPicked() {
+    if (!picked) return;
     setActionError(null);
+    setUploadStage('uploading');
+    setUploadProgress({ sent: 0, total: picked.size });
+    const form = new FormData();
+    form.append('project_id', projectId);
+    form.append('file', picked, picked.name);
     try {
-      await api('/sources/import', {
-        method: 'POST',
-        json: { project_id: projectId, source_path: path },
-      });
-      setPath('');
+      await uploadWithProgress('/sources/upload', form, (sent, total) =>
+        setUploadProgress({ sent, total }),
+      );
+      setUploadStage('processing');
+      setPicked(null);
+      setUploadProgress(null);
       await refresh();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
+      setUploadStage('idle');
+      setUploadProgress(null);
+      setActionError(
+        uploadErrorMessage(e, maxUploadBytes.data?.max_upload_bytes ?? null),
+      );
+    } finally {
+      setUploadStage('idle');
     }
+  }
+
+  function acceptFile(f: File | undefined | null) {
+    if (!f) return;
+    setActionError(null);
+    setPicked(f);
   }
 
   async function analyze(id: string) {
@@ -524,31 +562,119 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
       {/* Import form */}
       <div className="section-gap">
         <Card title="Import video">
-          <div style={{ display: 'flex', gap: 8 }}>
+          {/* Drop zone: click anywhere or keyboard-focus the button to open
+              the native picker; drag-drop as a convenience. */}
+          <div
+            className={`dropzone${dragOver ? ' dragover' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              acceptFile(e.dataTransfer.files?.[0]);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            role="button"
+            tabIndex={0}
+            aria-label="Choose a video file to upload"
+          >
             <input
-              style={{ flex: 1 }}
-              placeholder="Absolute path to a local video file (e.g. /path/to/video.mp4)"
-              value={path}
-              onChange={(e) => setPath(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && path.trim()) void importSource();
-              }}
+              ref={fileInputRef}
+              type="file"
+              accept="video/*,.mkv,.mov,.webm,.avi,.m4v,.mpg,.mpeg,.ts,.flv,.wmv,.ogv"
+              style={{ display: 'none' }}
+              onChange={(e) => acceptFile(e.target.files?.[0])}
             />
+            {picked ? (
+              <div style={{ textAlign: 'center' }}>
+                <div style={{ fontWeight: 600 }}>{picked.name}</div>
+                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  {fmtBytes(picked.size)} · click to choose a different file
+                </div>
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center' }} className="muted">
+                <div style={{ fontWeight: 600, color: 'var(--text)' }}>
+                  Choose a video file
+                </div>
+                <div style={{ fontSize: 12, marginTop: 4 }}>
+                  or drag &amp; drop it here — MP4, MOV, MKV, WebM and other
+                  common video formats
+                </div>
+              </div>
+            )}
+          </div>
+          <div
+            className="btn-row"
+            style={{ marginTop: 10, alignItems: 'center', gap: 12 }}
+          >
             <ActionButton
-              onClick={importSource}
-              disabled={!path.trim()}
+              onClick={uploadPicked}
+              disabled={!picked || uploadStage !== 'idle'}
               title={
-                path.trim()
-                  ? 'Import this video into the project'
-                  : 'Enter a file path above, then click Import'
+                picked
+                  ? 'Upload this video into the project'
+                  : 'Choose a video file first'
               }
             >
-              Import
+              {uploadStage === 'uploading'
+                ? 'Uploading…'
+                : uploadStage === 'processing'
+                  ? 'Verifying…'
+                  : 'Upload video'}
             </ActionButton>
+            {picked ? (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setPicked(null);
+                  setActionError(null);
+                }}
+                disabled={uploadStage !== 'idle'}
+              >
+                Clear
+              </button>
+            ) : null}
           </div>
+          {/* Honest progress: real bytes sent only; server-side verify is a
+              distinct stage, never a fake percentage. */}
+          {uploadStage === 'uploading' && uploadProgress ? (
+            <div style={{ marginTop: 10 }}>
+              <ProgressBar
+                fraction={
+                  uploadProgress.total > 0
+                    ? uploadProgress.sent / uploadProgress.total
+                    : 0
+                }
+              />
+              <div className="hint" style={{ marginTop: 4 }}>
+                Uploading {fmtBytes(uploadProgress.sent)} of{' '}
+                {fmtBytes(uploadProgress.total)} (
+                {uploadProgress.total > 0
+                  ? Math.floor((uploadProgress.sent / uploadProgress.total) * 100)
+                  : 0}
+                %)
+              </div>
+            </div>
+          ) : null}
+          {uploadStage === 'processing' ? (
+            <div className="hint" style={{ marginTop: 10 }}>
+              Upload finished — server is hashing and verifying the video…
+            </div>
+          ) : null}
           <div className="hint" style={{ marginTop: 6 }}>
-            Absolute path on the server machine. File is hashed, deduplicated
-            and copied into the project storage.
+            The file is uploaded from your computer, hashed, deduplicated
+            within this project, and stored on the server.
           </div>
         </Card>
       </div>
@@ -566,7 +692,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
           {allSources.length === 0 ? (
             <EmptyState
               title="No sources imported yet"
-              hint="Paste an absolute path above and click Import to get started."
+              hint="Upload a video above to get started."
             />
           ) : (
             allSources.map((s) => {

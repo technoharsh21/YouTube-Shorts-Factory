@@ -22,6 +22,8 @@ dependencies = [
   "av==14.2.0",
   "scenedetect>=0.6.4",
   "opencv-python-headless>=4.10",
+  # Required by FastAPI for multipart/form-data (browser file uploads).
+  "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

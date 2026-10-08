@@ -138,6 +138,80 @@ export function usePolling<T>(
   return { data, error, loading, refresh, setData } as const;
 }
 
+/**
+ * Multipart upload with REAL byte-level progress (XHR — fetch cannot report
+ * upload progress). `onProgress(sent, total)` fires only with bytes actually
+ * transferred; total is the file size, so percentages are honest.
+ */
+export function uploadWithProgress(
+  path: string,
+  form: FormData,
+  onProgress?: (sent: number, total: number) => void,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_URL}${path}`);
+    xhr.responseType = 'text';
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        let parsed: unknown = null;
+        try {
+          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+        } catch {
+          /* non-JSON body */
+        }
+        resolve(parsed);
+        return;
+      }
+      let parsed: unknown = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        /* non-JSON body */
+      }
+      reject(new ApiError(xhr.status, messageFrom(xhr.status, parsed), parsed));
+    };
+    xhr.onerror = () =>
+      reject(new ApiError(0, 'Upload failed — cannot reach the server. Is the API running?'));
+    xhr.onabort = () => reject(new ApiError(0, 'Upload cancelled.'));
+    xhr.send(form);
+  });
+}
+
+/** Map an upload/import failure to one honest, actionable sentence. */
+export function uploadErrorMessage(e: unknown, maxBytes?: number | null): string {
+  if (e instanceof ApiError) {
+    if (e.status === 409) return e.message; // "already imported in this project…"
+    if (e.status === 415) return 'That file is not a supported video format. Try .mp4, .mov, .mkv or .webm.';
+    if (e.status === 0) return e.message;
+    if (e.status === 400 && /too large/i.test(e.message)) {
+      return maxBytes
+        ? `That file is too large — uploads are limited to ${fmtBytes(maxBytes)}.`
+        : e.message;
+    }
+    if (e.status === 404) return 'Project not found — it may have been deleted. Reload the page.';
+    if (e.status >= 500) return 'The server failed while importing the video. Try again; if it keeps failing, check the server logs.';
+    return e.message;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Human file size. */
+export function fmtBytes(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i += 1;
+  }
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+}
+
 /** Media URLs (video/thumbnail streams) for <video>/<img> src. */
 export function mediaUrl(path: string): string {
   return `${API_URL}${path}`;

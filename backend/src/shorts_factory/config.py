@@ -362,6 +362,11 @@ class Settings(BaseSettings):
         ".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v",
         ".mpg", ".mpeg", ".ts", ".flv", ".wmv", ".ogv",
     )
+    #: Maximum upload size for a browser-file upload (bytes). Default 20 GiB.
+    #: Large files are streamed — this limit prevents disk exhaustion.
+    #: Set to 0 to disable the check (not recommended in production).
+    max_source_upload_bytes: int = Field(
+        default=20 * 1024 * 1024 * 1024, ge=0)
 
     # Worker / concurrency
     worker_id: str = "worker-local-1"

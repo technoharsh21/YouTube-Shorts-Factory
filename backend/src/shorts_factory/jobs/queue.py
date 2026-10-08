@@ -378,6 +378,16 @@ class JobQueue:
                 ).fetchall()
         return [_row_to_job(r) for r in rows]
 
+    def has_active_jobs(self, project_id: str) -> bool:
+        """True if the project has any non-terminal jobs (active/pending/retrying)."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM jobs WHERE project_id = ?"
+                " AND status IN ('PENDING','RUNNING','RETRYING') LIMIT 1",
+                (project_id,),
+            ).fetchone()
+        return row is not None
+
     # ------------------------------------------------------------------
     # State transitions
     # ------------------------------------------------------------------

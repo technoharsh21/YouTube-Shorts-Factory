@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
@@ -34,7 +35,7 @@ from ..media.ingest import (
     SourceNotFoundError,
     UnsupportedFormatError,
 )
-from ..models import Job, SourceVideo
+from ..models import Job, Project, SourceVideo
 from ..pipeline import (
     CANDIDATE_STAGE_ORDER,
     SHORT_STAGE_ORDER,
@@ -60,7 +61,10 @@ from .schemas import (
     JobCreate,
     JobResponse,
     ProjectCreate,
+    ProjectListResponse,
+    ProjectRename,
     ProjectResponse,
+    ProjectSummary,
     PublishableResponse,
     QueueStatusResponse,
     RegenerateRequest,
@@ -131,6 +135,9 @@ def health() -> HealthResponse:
         schema_version=_db.schema_version(),
         storage_writable=_storage.is_writable(),
         ffmpeg_available=_ffmpeg_available,
+        max_upload_bytes=(
+            _settings.max_source_upload_bytes if _settings else None
+        ),
     )
 
 
@@ -141,15 +148,46 @@ def health() -> HealthResponse:
 _projects = APIRouter(prefix="/projects", tags=["projects"])
 
 
+def _project_response(p: Project) -> ProjectResponse:
+    """ProjectResponse for a project.
+
+    ``storage_path`` is intentionally included in the response (used by
+    integration tests and server-side tooling) but the frontend MUST NOT
+    display it to end users (spec: no internal paths in normal UI).
+    """
+    return ProjectResponse(
+        id=p.id, name=p.name, status=p.status,
+        settings=p.settings,
+        created_at=p.created_at, updated_at=p.updated_at,
+        storage_path=p.storage_path,
+    )
+
+
+def _project_summary(p: Project, repo: ProjectRepository) -> ProjectSummary:
+    sc = repo.short_counts(p.id)
+    completed = sc.get("completed", 0)
+    # Awaiting review: completed shorts that haven't been approved yet
+    # (approximated by completed count minus published).
+    published = repo.yt_published_count(p.id)
+    return ProjectSummary(
+        id=p.id, name=p.name, status=p.status,
+        source_count=repo.source_count(p.id),
+        short_total=sum(sc.values()),
+        short_completed=completed,
+        short_awaiting_review=max(0, completed - published),
+        yt_scheduled=repo.yt_scheduled_count(p.id),
+        yt_published=published,
+        created_at=p.created_at, updated_at=p.updated_at,
+    )
+
+
 @_projects.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(body: ProjectCreate) -> ProjectResponse:
     assert _db is not None and _storage is not None
     repo = ProjectRepository(_db)
     try:
         created = repo.create(body.name, storage_path="")
-        # Fill storage path after creation
         paths = _storage.create_project_layout(created.id)
-        # Update storage_path in DB
         with _db.connect() as conn:
             conn.execute(
                 "UPDATE projects SET storage_path=? WHERE id=?",
@@ -157,47 +195,133 @@ def create_project(body: ProjectCreate) -> ProjectResponse:
             )
         proj = repo.get(created.id)
         assert proj is not None
-        return ProjectResponse(
-            id=proj.id,
-            name=proj.name,
-            status=proj.status,
-            storage_path=str(paths.root),
-            settings=proj.settings,
-            created_at=proj.created_at,
-            updated_at=proj.updated_at,
-        )
+        return _project_response(proj)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
         ) from exc
 
 
+@_projects.get("/summary", response_model=ProjectListResponse)
+def list_projects_summary(
+    q: str | None = None,
+    sort: str = "updated",
+) -> ProjectListResponse:
+    """Project cards with real counts. Supports search and sort.
+
+    ``sort``: ``updated`` (default) | ``created`` | ``name``
+    ``q``: case-insensitive substring on project name.
+    """
+    assert _db is not None
+    repo = ProjectRepository(_db)
+    projects = repo.list_sorted(sort=sort, search=q or None)
+    summaries = [_project_summary(p, repo) for p in projects]
+    return ProjectListResponse(projects=summaries, total=len(summaries))
+
+
 @_projects.get("/", response_model=list[ProjectResponse])
 def list_projects() -> list[ProjectResponse]:
     assert _db is not None
     repo = ProjectRepository(_db)
-    return [
-        ProjectResponse(
-            id=p.id, name=p.name, status=p.status,
-            storage_path=p.storage_path, settings=p.settings,
-            created_at=p.created_at, updated_at=p.updated_at,
-        )
-        for p in repo.list()
-    ]
+    return [_project_response(p) for p in repo.list()]
 
 
 @_projects.get("/{project_id}", response_model=ProjectResponse)
 def get_project(project_id: str) -> ProjectResponse:
     assert _db is not None
+    proj = ProjectRepository(_db).get(project_id)
+    if proj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="project not found")
+    return _project_response(proj)
+
+
+@_projects.patch("/{project_id}", response_model=ProjectResponse)
+def rename_project(project_id: str, body: ProjectRename) -> ProjectResponse:
+    """Rename a project. Name is validated (non-empty, max 200 chars)."""
+    assert _db is not None
+    try:
+        proj = ProjectRepository(_db).rename(project_id, body.name)
+        return _project_response(proj)
+    except ValueError as exc:
+        msg = str(exc)
+        if "unknown project_id" in msg:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail="project not found") from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=msg) from exc
+
+
+@_projects.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(project_id: str) -> None:
+    """Delete a project and all its data (DB + filesystem storage).
+
+    Safety checks (all must pass):
+      1. Project exists.
+      2. No non-terminal jobs (PENDING/RUNNING/RETRYING) for this project.
+      3. No active YouTube schedules (scheduled/processing/retry_wait/awaiting).
+      4. No published YouTube uploads.
+      5. Derived storage path stays inside the media root (path confinement).
+
+    The frontend never sends a filesystem path — the storage directory is
+    always derived from the validated project ID via StorageLayout.
+    """
+    assert _db is not None and _storage is not None and _queue is not None
+
     repo = ProjectRepository(_db)
     proj = repo.get(project_id)
     if proj is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
-    return ProjectResponse(
-        id=proj.id, name=proj.name, status=proj.status,
-        storage_path=proj.storage_path, settings=proj.settings,
-        created_at=proj.created_at, updated_at=proj.updated_at,
-    )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="project not found")
+
+    # Check 2: active jobs
+    if _queue.has_active_jobs(project_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This project has active processing. Cancel active jobs "
+                   "before deleting.")
+
+    # Check 3: active YouTube schedules
+    if repo.yt_scheduled_count(project_id) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This project contains scheduled Shorts and cannot be "
+                   "deleted while publication is pending.")
+
+    # Check 4: published YouTube uploads
+    if repo.yt_published_count(project_id) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This project contains published Shorts and cannot be "
+                   "deleted because doing so would destroy publishing history.")
+
+    # Check 5: path confinement (validate before deleting anything)
+    try:
+        paths = _storage.project_paths(project_id)  # validates ID format
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"invalid project ID for storage cleanup: {exc}") from exc
+
+    storage_root = _storage.media_root.resolve()
+    target = paths.root.resolve()
+    if not target.is_relative_to(storage_root):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="storage path outside media root (integrity error)")
+
+    # All checks passed. Delete filesystem first (best-effort: a leftover dir
+    # is non-fatal), then the DB cascade removes all child rows.
+    if target.is_dir():
+        shutil.rmtree(target)
+
+    try:
+        repo.delete(project_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="project not found") from exc
+    log.info("project deleted", extra={"context": {"project_id": project_id}})
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +374,56 @@ def import_source(body: SourceImportRequest) -> SourceVideoResponse:
     except SourceImportError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=str(exc)) from exc
+    return _source_response(result.source)
+
+
+@_sources.post("/upload", response_model=SourceVideoResponse,
+               status_code=status.HTTP_201_CREATED)
+async def upload_source(
+    project_id: str = Form(..., min_length=1),
+    file: UploadFile = File(...),  # noqa: B008 - FastAPI DI pattern
+) -> SourceVideoResponse:
+    """Import a source video via browser file upload (multipart/form-data).
+
+    The file is streamed directly to project tmp storage while the SHA-256 is
+    computed — the full video never enters server memory. After the stream
+    completes, a project-scoped duplicate check runs; if the same content is
+    already in this project, HTTP 409 is returned.
+
+    The backend NEVER trusts the client-supplied filename beyond a sanitized
+    basename. The storage path is always derived from the validated project ID.
+    """
+    assert _db is not None and _storage is not None and _settings is not None
+
+    # Validate the project exists before accepting any bytes.
+    if ProjectRepository(_db).get(project_id) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="project not found")
+
+    ingestor = SourceIngestor(
+        SourceVideoRepository(_db), ArtifactRepository(_db), _storage, _settings
+    )
+    try:
+        # UploadFile.file is a SpooledTemporaryFile — pass it directly as a
+        # binary stream; the ingestor reads it in chunks without loading all
+        # bytes into memory.
+        result = ingestor.import_upload(
+            project_id=project_id,
+            original_filename=file.filename or "upload.bin",
+            stream=file.file,
+        )
+    except DuplicateSourceError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
+    except UnsupportedFormatError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=str(exc)) from exc
+    except SourceImportError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=str(exc)) from exc
+    finally:
+        await file.close()
     return _source_response(result.source)
 
 
