@@ -1,6 +1,84 @@
 # Changelog
 
 
+## Stabilize & Harden (2026-10-08)
+
+Fixed:
+- **Queue claim race** (`jobs/queue.py`): `claim()` now performs ONE atomic
+  conditional UPDATE (`SET status='RUNNING' ... WHERE id=? AND status IN
+  ('PENDING','RETRYING')`) with a rowcount guard — two workers can no longer
+  both transition the same job to RUNNING. The old SELECT-then-UPDATE was a
+  TOCTOU race.
+- **CORS middleware startup TypeError** (`api/main.py`): the private-network
+  header middleware assumed a config attribute the default CORS settings do
+  not provide; API would not start with defaults (shipped in 5ad3d61,
+  regression-tested here — `tests/test_cors_pna.py`, 5 tests).
+- `BATCH_STATUS_TRANSITIONS` missing terminal→generating edges
+  (`batch/model.py`): per-item retry of a failed/partial batch raised
+  `ValueError` on the reopen transition; edges added (additive — existing
+  transitions unchanged).
+- `batch/repo.py` `set_status_by_short_id` read `conn` after the
+  `with Database.connect()` block (closed connection) — latent crash for any
+  caller; SELECT moved inside the block.
+- `offline/service.py` `_validate_evaluations`: error message interpolated
+  `field` (the `dataclasses.field` function) instead of `{req_field}`; and a
+  non-dict evaluation entry crashed with TypeError instead of yielding a
+  validation error — `isinstance(ev, dict)` guard added.
+- Retry endpoints 500'd when the short's idempotency key was still held by an
+  active RETRYING job — now guarded (try/except → 409 "already has an active
+  pipeline job").
+- Test flakiness: `test_retry.py` assumed `list_for_batch` positional order
+  (no `ORDER BY`) — role-based item lookups now (gap documented in
+  `KNOWN_ISSUES.md`).
+- `media/transcribe.py` mypy `import-untyped` regression (mypy 2.4.0
+  reclassification) fixed — `mypy --strict src` clean again (130 files).
+- `candidates/scoring.py`: stray quoted forward reference removed (ruff
+  UP037); `_at_least_one_signal` returns real `ScoringWeights`.
+
+Added:
+- **Typed scoring weights**: `ScoringWeights` model on `ShortRequirements`
+  (per-signal 0–10, rejects negative/out-of-range/all-zero), threaded
+  through `handle_score`/`_window_config`. Defaults preserve Phase 3 ranking
+  byte-identically; legacy requirement blobs without the key fall back to
+  defaults. 12 tests (`test_scoring_weights.py`).
+- **Requirements config UI**: batch-creation form replaces the raw JSON blob
+  — duration range, content type, language, narration preference, custom
+  instruction, exclusions, and an advanced section for the 7 scoring-signal
+  weights with reset-to-defaults. Client-side validation mirrors the backend
+  (backend stays authoritative).
+- **Per-job retry**: `POST /shorts/{id}/retry` (202) and
+  `POST /batches/{b}/items/{i}/retry` (200) — retry ONE failed Short in
+  place, reusing the existing queue/retry machinery. Failed-attempt history
+  is immutable (old FAILED job row + `job_attempts` untouched); artifacts
+  reused by fingerprint; only `failed` state is retryable (409 otherwise).
+  Batch-item retry creates a fresh short when the item failed before short
+  creation and re-opens terminal batches. UI Retry buttons (short detail +
+  batch detail per failed item) with loading states. 13 tests
+  (`test_retry.py`).
+- **Offline workflow tests**: 44 tests (`test_offline_workflow.py`) over the
+  ADR-022 security surface — ZIP safety (absolute path, `..` traversal,
+  backslash normalization, symlink, duplicate, count/size/individual caps,
+  executable extensions, shebang, non-ZIP), content verification (unexpected
+  file, SHA-256 fill, CRC corruption), confined extraction, result-package
+  creation + manifest round-trip, the FULL import validation chain (happy
+  path + every rejection: wrong type, job-id/source/prompt-version mismatch,
+  missing file, empty/unknown/duplicate/malformed evaluations, AI-invented
+  narration timestamps, empty segment text, capability mismatch, transactional
+  no-mutation on failure), plus direct unit tests for the validation helpers
+  and `inspect_package`.
+- Queue claim regression tests: 23 (`test_queue_claim_race.py`) — two-worker
+  race, per-state claim, RETRYING claimable, terminal states refused.
+
+Verification: 985 passed / 5 skipped (was 888 + 92 new − adjustments for
+existing suites); ruff clean; mypy --strict clean (130 files); `tsc --noEmit`
+clean; `pnpm build` clean. Phase Core E2E and batch E2E suites re-run green.
+Details: `PHASE_STABILIZE_HARDEN_REPORT.md`.
+
+Out of scope (deliberately NOT done): VLM wiring, AI metadata, YouTube real
+verification, analytics, storage cleanup, project rename/delete, NVENC, MCP,
+OpenShorts expansion, new auth, PostgreSQL, new AI providers.
+
+
 ## Phase Core — Complete Local Short Factory E2E (2026-10-08)
 
 Fixed:

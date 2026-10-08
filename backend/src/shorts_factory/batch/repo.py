@@ -312,10 +312,12 @@ class BatchItemRepository:
                 " WHERE short_id = ?",
                 (status, error, now, short_id),
             )
-        # Find the updated row
-        row = conn.execute(
-            "SELECT id FROM short_batch_item WHERE short_id = ?", (short_id,)
-        ).fetchone()
+            # Find the updated row inside the same connection — reading it
+            # after the context manager exits would use a closed connection.
+            row = conn.execute(
+                "SELECT id FROM short_batch_item WHERE short_id = ?",
+                (short_id,),
+            ).fetchone()
         if row is None:
             return None
         return self.get(row["id"])

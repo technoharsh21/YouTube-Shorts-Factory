@@ -181,6 +181,7 @@ def create_batch(body: BatchCreate) -> BatchStartResponse:
         narration_preference=req.narration_preference,
         tone=req.tone,
         exclude=req.exclude,
+        scoring_weights=req.scoring_weights,
     )
     req_fingerprint = short_req.config_fingerprint()
 
@@ -377,6 +378,84 @@ def retry_failed(batch_id: str) -> dict[str, Any]:
     # Recompute batch status
     batch_repo.set_status(batch_id, "generating")
     return {"batch_id": batch_id, "retried": retried}
+
+
+@_batch.post("/{batch_id}/items/{item_id}/retry")
+def retry_batch_item(batch_id: str, item_id: str) -> dict[str, Any]:
+    """Retry ONE failed batch item. Reuses the batch-level retry mechanism
+    (reset short to ``pending`` → re-enqueue the short chain) for exactly one
+    item; successful shorts, their artifacts, and attempt history are
+    untouched. Only ``failed`` items are retryable — running, pending,
+    completed and cancelled items are rejected (cancelled items belong to a
+    cancelled batch and must not silently resume)."""
+    assert _db is not None and _queue is not None
+    batch_repo, item_repo = _get_repos()
+    batch = batch_repo.get(batch_id)
+    if batch is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                          detail="batch not found")
+
+    item = item_repo.get(item_id)
+    if item is None or item["batch_id"] != batch_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                          detail="batch item not found")
+
+    if item["status"] != "failed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"batch item is {item['status']!r}; only failed items "
+                   "can be retried")
+
+    short_repo = ShortRepository(_db)
+    from ..pipeline.shorts import enqueue_short
+
+    short_id: str | None = item.get("short_id")
+    job_id: str | None = None
+    if not short_id:
+        # Failed before a short row was created — create + enqueue fresh.
+        short = short_repo.create(
+            project_id=batch["project_id"],
+            source_id=batch["source_id"],
+            candidate_id=item["candidate_id"],
+            run_id=batch["run_id"],
+            requirements=batch["requirements_json"],
+        )
+        item_repo.bind_short(batch_id, item["candidate_id"], short["id"])
+        job = enqueue_short(_queue, short)
+        job_id = job.id
+        short_id = short["id"]
+    else:
+        existing_short = short_repo.get(short_id)
+        if existing_short is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="bound short record is missing")
+        if existing_short["status"] != "failed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"short is {existing_short['status']!r}; only failed "
+                       "shorts can be retried")
+        # Explicit retry re-enters the pipeline (SHORT_TRANSITIONS:
+        # failed → pending). Stage artifacts are reused by fingerprint, so
+        # nothing already produced is duplicated.
+        short = short_repo.set_status(existing_short["id"], "pending")
+        try:
+            job = enqueue_short(_queue, short)
+        except ValueError as exc:
+            # Active stage job holds the idempotency key — not retryable.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="short already has an active pipeline job") from exc
+        job_id = job.id
+
+    item_repo.set_status(item_id, "pending")
+    # Re-open the batch so progress reflects the new attempt. Terminal →
+    # generating is an allowed retry re-entry edge.
+    if batch["status"] in {"failed", "partial", "cancelled"}:
+        batch_repo.set_status(batch_id, "generating")
+
+    return {"batch_id": batch_id, "item_id": item_id,
+            "short_id": short_id, "job_id": job_id, "retried": True}
 
 
 @_batch.get("/{batch_id}/provenance")

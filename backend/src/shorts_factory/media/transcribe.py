@@ -101,7 +101,7 @@ class FasterWhisperTranscriber:
     def _load_model(self) -> Any:
         if self._model is None:
             try:
-                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+                from faster_whisper import WhisperModel  # type: ignore[import-untyped]
             except ImportError as exc:  # pragma: no cover
                 raise TranscriptionError("faster-whisper is not installed") from exc
             s = self._settings

@@ -1088,6 +1088,41 @@ def edit_script_endpoint(
                               job=_job_response(job))
 
 
+@_shorts.post("/{short_id}/retry", response_model=ShortStartResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def retry_short_endpoint(short_id: str) -> ShortStartResponse:
+    """Retry a FAILED short in place (same short row, same version).
+
+    Only ``failed`` shorts are retryable — pending/running/completed/review
+    states are rejected so a retry can never duplicate or clobber finished
+    work. The short re-enters the pipeline at its first incomplete stage
+    (stage artifacts are reused by fingerprint); previous failed job rows
+    and their attempt history stay untouched.
+    """
+    assert _db is not None and _queue is not None
+    short = _load_short(short_id)
+    if short["status"] != "failed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"short is {short['status']!r}; only failed shorts "
+                   "can be retried")
+    repo = ShortRepository(_db)
+    # Explicit retry re-entry: SHORT_TRANSITIONS allows failed → pending.
+    reset = repo.set_status(short_id, "pending")
+    try:
+        job = enqueue_short(_queue, reset)
+    except ValueError as exc:
+        # An active stage job still carries this short's idempotency key
+        # (e.g. auto-retry in flight) — the short is not actually idle.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="short already has an active pipeline job") from exc
+    log.info("short retry requested", extra={"context": {
+        "short_id": short_id, "job_id": job.id}})
+    return ShortStartResponse(short=_short_response(reset),
+                              job=_job_response(job))
+
+
 @_shorts.get("/{short_id}/publishable", response_model=PublishableResponse)
 def short_publishable(short_id: str) -> PublishableResponse:
     """The single authoritative publishability gate (reasons included)."""

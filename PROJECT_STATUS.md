@@ -1,14 +1,57 @@
 # Project Status
 
 ## Current Phase
-Phase Core — Complete Local Short Factory E2E (COMPLETE)
+Stabilize & Harden (COMPLETE)
 
 ## Current Task
-None. Phase Core finished and verified: the full local flow (import → analyze
-→ candidates → REAL hosted-AI evaluation → REAL original narration → REAL
-Piper TTS → captions → thumbnail → 9:16 render → validation → review →
-approve) produces a real, playable, validated MP4 downloadable from the UI.
-Details: `PHASE_CORE_LOCAL_E2E_REPORT.md`.
+None. Stabilize & Harden finished and verified — the six audit-driven items
+(queue claim race, typed scoring weights, mypy --strict, requirements config
+UI, offline workflow tests, per-job retry) are done with 92 new tests, no new
+features. Suite: **985 passed, 5 skipped**; ruff, mypy --strict (130 files),
+tsc, production build all clean. Details:
+`PHASE_STABILIZE_HARDEN_REPORT.md`; origin audit:
+`PRODUCT_COMPLETION_AUDIT_V2.md`.
+
+## Stabilize & Harden Summary — COMPLETE
+
+Closed the two genuine bugs and every test gap named by the product
+completion audit (`PRODUCT_COMPLETION_AUDIT_V2.md`), no new features.
+
+- **Queue claim race** (`jobs/queue.py`): atomic conditional claim —
+  single UPDATE `WHERE status IN ('PENDING','RETRYING')` + rowcount guard;
+  two workers can never both claim one job. 23 regression tests
+  (`test_queue_claim_race.py`) incl. a real two-worker race.
+- **Typed scoring weights**: `ScoringWeights` on `ShortRequirements`
+  (per-signal 0–10; rejects negative/out-of-range/all-zero); defaults
+  preserve Phase 3 ranking byte-identically; legacy blobs fall back. 12
+  tests (`test_scoring_weights.py`).
+- **mypy --strict clean again**: `transcribe.py` import-untyped regression
+  fixed; 130 files, zero errors, no new ignores (one removed).
+- **Requirements config UI**: typed batch-creation form (durations, content
+  type, language, narration preference, instruction, exclusions, advanced
+  7-signal weight editor with reset) replaces the raw JSON blob; client
+  validation mirrors the authoritative backend.
+- **Offline workflow tests**: 44 tests (`test_offline_workflow.py`) over the
+  18 ADR-022 defenses — ZIP safety (traversal/symlink/normalization/bombs/
+  executables/shebang), content verification (incl. CRC corruption),
+  confined extraction, package creation + manifest round-trip, the full
+  import validation chain (every rejection path + transactional
+  no-mutation), helper units, `inspect_package`. Found + fixed two real
+  `offline/service.py` bugs (error-message NameError; TypeError on non-dict
+  evaluations). Defense-10 manifest-SHA gap documented in `KNOWN_ISSUES.md`
+  (bootstrap problem — deliberately not half-fixed).
+- **Per-job retry**: `POST /shorts/{id}/retry` +
+  `POST /batches/{b}/items/{i}/retry` — one failed Short, in place, existing
+  queue machinery; failed-attempt history immutable; artifacts reused by
+  fingerprint; only `failed` retryable (409 otherwise; 409 also when an
+  active RETRYING job holds the idempotency key). UI Retry buttons with
+  loading states. 13 tests (`test_retry.py`).
+- Bugs fixed along the way: CORS default-config startup TypeError
+  (`test_cors_pna.py`, 5 tests), missing batch terminal→generating retry
+  edges, `set_status_by_short_id` closed-connection read, retry test
+  flakiness (`list_for_batch` no ORDER BY — documented).
+- Verification: **985 passed / 5 skipped**; Phase Core E2E + batch E2E
+  re-run green; ruff + mypy --strict (130 files) + tsc + build clean.
 
 ## Phase Core Summary (Complete Local Short Factory E2E) — COMPLETE
 
@@ -419,6 +462,9 @@ shorts API + UI, fingerprint-keyed idempotent/crash-resumable pipeline, and
 - Phase 13 — AI Model Routing, Fallback & Provider Optimization
   (`PHASE_13_REPORT.md`)
 - Phase 14 — Full Product UI + Dashboard + Renderer Architecture (ADR-023)
+- Phase Core — Complete Local Short Factory E2E
+- Stabilize & Harden — queue/scoring/requirements/retry/offline hardening
+  (`PHASE_STABILIZE_HARDEN_REPORT.md`)
 
 ## Phase 4 Summary
 
@@ -491,7 +537,8 @@ Python 3.12.3, FFmpeg 6.1.1, av 14.2.0, faster-whisper 1.2.1,
 PySceneDetect 0.7.1, piper-tts 1.8.0 (CPU).
 
 ## Next Phase
-PRODUCT COMPLETION AUDIT (verification of Phases 0–14 against
-PROJECT_SPEC.md — not a feature phase). Later: analytics, CLI/MCP, queue-
-hardening remainder, production hardening (plan Phases 15–18). Do not start
-without explicit instruction.
+Not started — awaiting explicit instruction. Candidates from
+`PRODUCT_COMPLETION_AUDIT_V2.md` deferred out of Stabilize scope: AI
+metadata generation, VLM production wiring, YouTube real verification,
+analytics, storage cleanup, project rename/delete, NVENC enablement, MCP.
+Also open: offline defense-10 manifest-SHA bootstrap fix (KNOWN_ISSUES).

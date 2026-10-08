@@ -17,23 +17,41 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..media.hashing import stable_fingerprint
 from .model import Candidate
+
+#: The seven signals that combine into the base score (duplicate_penalty
+#: is applied separately and is not a base-score signal).
+SIGNAL_WEIGHT_FIELDS: tuple[str, ...] = (
+    "hook_strength", "visual_interest", "audio_clarity",
+    "context_completeness", "novelty", "narration_fit", "duration_fit",
+)
 
 
 class ScoringWeights(BaseModel):
     #: Weights apply to signals on a 0..1 scale. Values are relative; they
     #: do not need to sum to 1 (renormalised over available signals).
-    hook_strength: float = Field(default=0.25, ge=0)
-    visual_interest: float = Field(default=0.10, ge=0)
-    audio_clarity: float = Field(default=0.10, ge=0)
-    context_completeness: float = Field(default=0.15, ge=0)
-    novelty: float = Field(default=0.10, ge=0)
-    narration_fit: float = Field(default=0.05, ge=0)
-    duration_fit: float = Field(default=0.25, ge=0)
+    hook_strength: float = Field(default=0.25, ge=0, le=10)
+    visual_interest: float = Field(default=0.10, ge=0, le=10)
+    audio_clarity: float = Field(default=0.10, ge=0, le=10)
+    context_completeness: float = Field(default=0.15, ge=0, le=10)
+    novelty: float = Field(default=0.10, ge=0, le=10)
+    narration_fit: float = Field(default=0.05, ge=0, le=10)
+    duration_fit: float = Field(default=0.25, ge=0, le=10)
     duplicate_penalty: float = Field(default=0.20, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def _at_least_one_signal(self) -> ScoringWeights:
+        """All-zero signal weights would make every base score 0 — never a
+        meaningful ranking, so reject it instead of silently producing one."""
+        if all(getattr(self, name) == 0
+               for name in SIGNAL_WEIGHT_FIELDS):
+            raise ValueError(
+                "at least one signal weight must be > 0 "
+                "(all-zero weights would rank nothing)")
+        return self
 
     def config_fingerprint(self) -> str:
         return stable_fingerprint(self.model_dump())

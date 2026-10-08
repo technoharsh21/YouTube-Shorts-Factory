@@ -14,6 +14,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..media.hashing import stable_fingerprint
+from .scoring import ScoringWeights
 
 #: Well-known content types. The field is an extensible slug — values
 #: outside this set are allowed (validated as slugs), so new content types
@@ -53,6 +54,10 @@ class ShortRequirements(BaseModel):
     tone: str = ""
     #: Things the user explicitly does not want (e.g. "long exposition").
     exclude: list[str] = Field(default_factory=list, max_length=20)
+    #: Relative signal weights for deterministic candidate scoring. The
+    #: defaults are the historical (Phase 3) constants — an omitted or
+    #: default-valued field scores byte-identically to any pre-Stabilize run.
+    scoring_weights: ScoringWeights = Field(default_factory=ScoringWeights)
 
     @field_validator("content_type")
     @classmethod

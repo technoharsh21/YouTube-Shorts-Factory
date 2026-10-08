@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from ..candidates.scoring import ScoringWeights
+
 if TYPE_CHECKING:
     from ..candidates.model import Candidate
 
@@ -62,6 +64,13 @@ BATCH_STATUS_TRANSITIONS: dict[str, set[str]] = {
     "generating": {"rendering", "completed", "partial", "failed", "cancelled"},
     "rendering": {"reviewing", "completed", "partial", "failed", "cancelled"},
     "reviewing": {"completed", "partial", "failed", "cancelled"},
+    # Retry re-entry (Stabilize phase): a terminal batch whose failed items
+    # are retried (per-item retry or retry-failed) re-enters generation.
+    # Only meaningful when at least one item left a non-terminal state — the
+    # endpoints enforce that; completed batches never reach these edges.
+    "failed": {"generating"},
+    "partial": {"generating"},
+    "cancelled": {"generating"},
 }
 
 
@@ -127,6 +136,8 @@ class BatchRequirements(BaseModel):
     narration_preference: Literal["any", "narrated", "original_audio"] = "any"
     tone: str = ""
     exclude: list[str] = Field(default_factory=list)
+    #: Relative candidate-scoring weights (defaults == historical behavior).
+    scoring_weights: ScoringWeights = Field(default_factory=ScoringWeights)
 
     @model_validator(mode="after")
     def _coherent(self) -> BatchRequirements:

@@ -195,6 +195,44 @@
 - impact: real-world dashboard responsiveness should be similar on loopback
   but is not externally verified.
 - status: open, documented 2026-10-07.
+
+## Offline import does not verify manifest SHA-256 entries against computed hashes (defense-10 gap)
+
+- description: `import_offline_result` calls `verify_zip_contents(zip_path,
+  file_entries)` where `file_entries` come from `validate_zip_safety` — i.e.
+  derived from the ZIP's own infolist, not from `manifest.json`'s `files[]`
+  SHA-256 list. The computed hashes are therefore never compared against the
+  manifest-declared ones. A tampered ZIP (content modified AND manifest
+  rewritten) would pass the checksum layer of the import.
+- impact: defense-in-depth only. Today's flow produces ZIPs with the local
+  `create_ai_result_package` helper (which fills SHA-256 correctly), and the
+  import still validates package type, job binding, source fingerprint,
+  required files, schema, candidate membership, prompt version and
+  capabilities — a tampered file fails those. No exploitable path in the
+  current A→B→A workflow.
+- workaround: none applied. A naive manifest-vs-computed comparison hits the
+  `manifest.json` self-reference bootstrap problem: the stored SHA-256 of
+  `manifest.json` in `files[]` is written before the manifest's final bytes
+  exist (`create_ai_result_package` rewrites it), so it can never match the
+  on-disk entry. Correct fix requires bootstrapping (exclude `manifest.json`
+  from the self-check, or hash the final manifest and expose it out-of-band).
+- status: open, documented (Stabilize & Harden phase, deliberately not fixed
+  — out of the six-item scope).
+- discovered: 2026-10-08 (offline test authoring, `tests/test_offline_workflow.py`).
+
+## `batch.list_for_batch()` has no ORDER BY — item order is arbitrary
+
+- description: `BatchItemRepository.list_for_batch` selects items without
+  `ORDER BY`, so SQLite returns them in arbitrary (rowid/plan-dependent)
+  order. Any consumer assuming positional order gets flaky behavior; tests
+  hit this first (assumed `items[0]` had the bound short).
+- impact: tests only so far — UI/API consumers key by item id, not position.
+  Future positional consumers would be flaky.
+- workaround: tests select items by role (`next(it for it in items if
+  it["short_id"] is not None)`) instead of index.
+- status: open, documented (Stabilize & Harden phase). Candidate for a
+  one-line `ORDER BY created_at, id` in a future phase.
+- discovered: 2026-10-08 (retry test flakiness investigation).
 For every discovered issue record:
 - description
 - impact

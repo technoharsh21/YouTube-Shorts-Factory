@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..config import Settings, get_settings
 from ..db.database import Database
@@ -26,6 +28,39 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 log = get_logger("api.main")
+
+
+class PrivateNetworkAccessMiddleware:
+    """Echo the Private Network Access preflight header (loopback-only API).
+
+    Chrome sends ``Access-Control-Request-Private-Network: true`` on
+    localhost→127.0.0.1 preflights and blocks the request unless the response
+    echoes ``Access-Control-Allow-Private-Network: true``. This Starlette pin's
+    ``CORSMiddleware`` has no ``allow_private_network`` option (passing one is
+    a TypeError at startup), so the header is added here, outside the CORS
+    middleware that answers the preflight.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] != "http" or Headers(scope=scope).get(
+                "access-control-request-private-network",
+                "").strip().lower() != "true":
+            await self._app(scope, receive, send)
+            return
+
+        async def send_pna(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(
+                    scope=message)[
+                    "access-control-allow-private-network"] = "true"
+            await send(message)
+
+        await self._app(scope, receive, send_pna)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -82,13 +117,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_origins=origins,
             allow_methods=["*"],
             allow_headers=["*"],
-            # Chrome sends Access-Control-Request-Private-Network on
-            # localhost→127.0.0.1 preflights; rejecting it surfaces in the
-            # browser as a CORS error. The API is loopback-only by default.
-            allow_private_network=True,
             # fetch() reads the filename from this header on downloads
             expose_headers=["Content-Disposition", "Content-Length"],
         )
+        # Added LAST so it wraps CORSMiddleware (which answers preflights)
+        # and can echo the PNA header on its response.
+        app.add_middleware(PrivateNetworkAccessMiddleware)
     app.include_router(router)
     from .ai_routes import _ai
     from .product_routes import router as product_router

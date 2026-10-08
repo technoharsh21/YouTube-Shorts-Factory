@@ -139,6 +139,26 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
     }
   }
 
+  // Per-item retry: only the ONE failed short is reset and re-queued;
+  // completed shorts and their artifacts are untouched.
+  const [retryingItem, setRetryingItem] = useState<string | null>(null);
+
+  async function retryItem(itemId: string) {
+    setActionError(null);
+    setRetryingItem(itemId);
+    try {
+      await api(
+        `/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}/retry`,
+        { method: 'POST' },
+      );
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRetryingItem(null);
+    }
+  }
+
   const processing = batch
     ? batch.progress.narrating + batch.progress.tts + batch.progress.rendering
     : 0;
@@ -276,6 +296,7 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                       <th>Selection score</th>
                       <th>Diversity / penalties</th>
                       <th>Reason</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -339,6 +360,25 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                             ellipsis(item.selection_reason, 220)
                           ) : (
                             <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          {item.status === 'failed' && (
+                            <button
+                              disabled={retryingItem === item.id}
+                              onClick={() => void retryItem(item.id)}
+                              title="Retry this one failed short only"
+                              style={{
+                                padding: '2px 8px',
+                                fontSize: 12,
+                                background: '#fff3cd',
+                                border: '1px solid #856404',
+                                color: '#856404',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {retryingItem === item.id ? '…' : 'Retry'}
+                            </button>
                           )}
                         </td>
                       </tr>

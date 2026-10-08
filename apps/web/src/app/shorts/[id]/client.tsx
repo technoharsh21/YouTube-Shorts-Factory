@@ -720,6 +720,14 @@ export default function ShortDetailClient({
       "Thumbnail job queued.",
     );
 
+  // Per-job retry: re-enters the pipeline at the first incomplete stage
+  // (fingerprint-keyed artifacts are reused). Only valid while failed.
+  const retryShort = () =>
+    doAction(
+      () => api(`/shorts/${shortId}/retry`, { method: "POST" }),
+      "Retry queued — generation restarts from the first incomplete stage.",
+    );
+
   const origin = (short.narration as { origin?: string } | null)?.origin;
   const validation = short.meta?.validation;
   const captions = short.meta?.captions;
@@ -999,6 +1007,18 @@ export default function ShortDetailClient({
           )}
 
           {/* Action buttons */}
+          {short.status === "failed" && (
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                onClick={retryShort}
+                disabled={busy}
+                style={{ background: "#fff3cd", borderColor: "#856404", color: "#856404" }}
+                title="Re-enter the pipeline at the first incomplete stage"
+              >
+                {busy ? "Queuing…" : "Retry"}
+              </button>
+            </div>
+          )}
           {short.status === "completed" && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {!review && (

@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ..candidates.scoring import ScoringWeights
 from ..review.model import ReviewChecklist, ReviewNote
 
 
@@ -515,6 +516,7 @@ class BatchRequirementsSchema(BaseModel):
     narration_preference: Literal["any", "narrated", "original_audio"] = "any"
     tone: str = Field(default="")
     exclude: list[str] = Field(default_factory=list)
+    scoring_weights: ScoringWeights = Field(default_factory=ScoringWeights)
 
 
 class BatchSelectionConfigSchema(BaseModel):

@@ -383,40 +383,61 @@ class JobQueue:
     # ------------------------------------------------------------------
 
     def claim(self, worker_id: str) -> Job | None:
-        """Atomically find and claim one PENDING or RETRYING job."""
-        with self._db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM jobs WHERE status IN ('PENDING','RETRYING')"
-                " ORDER BY created_at ASC LIMIT 1"
-            ).fetchone()
-        if row is None:
-            return None
-        job_id = row["id"]
-        job = _row_to_job(row)
-        new_attempt = job.attempt + 1
-        now = _utcnow_iso()
-        validate_job_transition(job.status, JobStatus.RUNNING)
-        with self._db.connect() as conn:
-            conn.execute(
-                "UPDATE jobs SET status='RUNNING', worker_id=?, attempt=?,"
-                " started_at=?, cancel_requested=0, error=NULL, updated_at=?"
-                " WHERE id=?",
-                (worker_id, new_attempt, now, now, job_id),
+        """Atomically find and claim one PENDING or RETRYING job.
+
+        The UPDATE is conditional (``WHERE status IN ('PENDING','RETRYING')``)
+        and the affected row count is checked, so exactly one worker can win
+        any given job. A worker that loses the race silently moves on to the
+        next queued job; it never returns a job another worker already owns.
+        """
+        skipped: list[str] = []
+        while True:
+            with self._db.connect() as conn:
+                sql = ("SELECT * FROM jobs"
+                       " WHERE status IN ('PENDING','RETRYING')")
+                args: list[Any] = []
+                if skipped:
+                    sql += (
+                        f" AND id NOT IN ({','.join('?' * len(skipped))})")
+                    args = list(skipped)
+                sql += " ORDER BY created_at ASC LIMIT 1"
+                row = conn.execute(sql, args).fetchone()
+            if row is None:
+                return None
+            job_id = row["id"]
+            job = _row_to_job(row)
+            new_attempt = job.attempt + 1
+            now = _utcnow_iso()
+            validate_job_transition(job.status, JobStatus.RUNNING)
+            # Conditional update in its own transaction: the status guard
+            # makes the claim atomic — rowcount 0 means another worker (or a
+            # cancel) already moved this job out of PENDING/RETRYING.
+            with self._db.connect() as conn:
+                cur = conn.execute(
+                    "UPDATE jobs SET status='RUNNING', worker_id=?, attempt=?"
+                    ", started_at=?, cancel_requested=0, error=NULL,"
+                    " updated_at=?"
+                    " WHERE id=? AND status IN ('PENDING','RETRYING')",
+                    (worker_id, new_attempt, now, now, job_id),
+                )
+                if cur.rowcount == 0:
+                    skipped.append(job_id)
+                    continue
+                conn.execute(
+                    "INSERT INTO job_attempts (job_id, attempt, worker_id,"
+                    " status, started_at, finished_at)"
+                    " VALUES (?, ?, ?, 'RUNNING', ?, NULL)",
+                    (job_id, new_attempt, worker_id, now),
+                )
+            self._running_job_id = job_id
+            self._cancel_requested.discard(job_id)
+            log.info(
+                "job claimed",
+                extra={"context": {"job_id": job_id, "worker_id": worker_id,
+                                   "attempt": new_attempt,
+                                   "type": row["type"]}},
             )
-            conn.execute(
-                "INSERT INTO job_attempts (job_id, attempt, worker_id, status,"
-                " started_at, finished_at)"
-                " VALUES (?, ?, ?, 'RUNNING', ?, NULL)",
-                (job_id, new_attempt, worker_id, now),
-            )
-        self._running_job_id = job_id
-        self._cancel_requested.discard(job_id)
-        log.info(
-            "job claimed",
-            extra={"context": {"job_id": job_id, "worker_id": worker_id,
-                               "attempt": new_attempt, "type": row["type"]}},
-        )
-        return self.get_job(job_id)
+            return self.get_job(job_id)
 
     def complete(self, job_id: str, output: dict[str, Any]) -> None:
         job = self.get_job(job_id)

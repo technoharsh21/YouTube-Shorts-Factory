@@ -55,17 +55,26 @@ type BatchStartResponse = { batch: Batch; job_id: string };
 
 const TERMINAL_BATCH = new Set(['completed', 'failed', 'cancelled', 'partial']);
 
-/** Example payload matching BatchRequirementsSchema (POST /batches/). */
-const REQUIREMENTS_PLACEHOLDER = `{
-  "min_duration_s": 15,
-  "max_duration_s": 60,
-  "content_type": "interesting",
-  "language": "en",
-  "custom_instruction": "",
-  "narration_preference": "any",
-  "tone": "",
-  "exclude": []
-}`;
+/* Defaults mirror BatchRequirementsSchema / ScoringWeights on the backend. */
+const SIGNAL_WEIGHTS = [
+  { key: 'hook_strength', label: 'Hook strength' },
+  { key: 'visual_interest', label: 'Visual interest' },
+  { key: 'audio_clarity', label: 'Audio clarity' },
+  { key: 'context_completeness', label: 'Context completeness' },
+  { key: 'novelty', label: 'Novelty' },
+  { key: 'narration_fit', label: 'Narration fit' },
+  { key: 'duration_fit', label: 'Duration fit' },
+] as const;
+
+const DEFAULT_WEIGHTS: Record<string, number> = {
+  hook_strength: 0.25,
+  visual_interest: 0.10,
+  audio_clarity: 0.10,
+  context_completeness: 0.15,
+  novelty: 0.10,
+  narration_fit: 0.05,
+  duration_fit: 0.25,
+};
 
 const doneFraction = (b: Batch) => {
   const p = b.progress;
@@ -82,12 +91,21 @@ export default function BatchesPage() {
     projectId ? `/batches/project/${encodeURIComponent(projectId)}` : null,
   );
 
-  // New-batch form state (mirrors BatchCreate: source_id, run_id, count,
-  // requirements; selection_config is left at server defaults).
+  // New-batch form state (mirrors BatchCreate + BatchRequirementsSchema;
+  // selection_config is left at server defaults).
   const [sourceId, setSourceId] = useState('');
   const [runId, setRunId] = useState('');
   const [count, setCount] = useState(5);
-  const [reqText, setReqText] = useState('');
+  const [minDur, setMinDur] = useState(15);
+  const [maxDur, setMaxDur] = useState(60);
+  const [contentType, setContentType] = useState('interesting');
+  const [language, setLanguage] = useState('en');
+  const [tone, setTone] = useState('');
+  const [customInstruction, setCustomInstruction] = useState('');
+  const [narrationPref, setNarrationPref] = useState<'any' | 'narrated' | 'original_audio'>('any');
+  const [excludeText, setExcludeText] = useState('');
+  const [weights, setWeights] = useState<Record<string, number>>({ ...DEFAULT_WEIGHTS });
+  const [showWeights, setShowWeights] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -115,20 +133,34 @@ export default function BatchesPage() {
       setFormError('Count must be a whole number between 1 and 50.');
       return;
     }
-    let requirements: Record<string, unknown> = {};
-    if (reqText.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(reqText);
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          setFormError('Requirements must be a JSON object (or left empty for defaults).');
-          return;
-        }
-        requirements = parsed as Record<string, unknown>;
-      } catch (e) {
-        setFormError(`Requirements JSON is invalid: ${e instanceof Error ? e.message : String(e)}`);
+    // Client-side mirror of the backend validators (the backend stays
+    // authoritative — this only gives instant feedback before POST).
+    if (!(minDur > 0) || !(maxDur > 0) || minDur >= maxDur) {
+      setFormError(`Duration range invalid: min_duration (${minDur}) must be > 0 and less than max_duration (${maxDur}).`);
+      return;
+    }
+    if (language.trim().length < 2 || language.trim().length > 10) {
+      setFormError('Language must be 2–10 characters (e.g. "en").');
+      return;
+    }
+    for (const { key, label } of SIGNAL_WEIGHTS) {
+      const w = weights[key];
+      if (!Number.isFinite(w) || w < 0 || w > 10) {
+        setFormError(`${label} weight must be between 0 and 10.`);
         return;
       }
     }
+    const requirements: Record<string, unknown> = {
+      min_duration_s: minDur,
+      max_duration_s: maxDur,
+      content_type: contentType,
+      language: language.trim(),
+      custom_instruction: customInstruction,
+      narration_preference: narrationPref,
+      tone,
+      exclude: excludeText.split(',').map((s) => s.trim()).filter(Boolean),
+      scoring_weights: { ...weights },
+    };
     setCreating(true);
     try {
       const res = await api<BatchStartResponse>('/batches/', {
@@ -245,20 +277,111 @@ export default function BatchesPage() {
                   onChange={(e) => setCount(Number(e.target.value))}
                 />
               </div>
-              <div className="field">
-                <label htmlFor="batch-req">Requirements (optional JSON — empty uses server defaults)</label>
-                <textarea
-                  id="batch-req"
-                  value={reqText}
-                  onChange={(e) => setReqText(e.target.value)}
-                  placeholder={REQUIREMENTS_PLACEHOLDER}
-                />
-                <div className="hint">
-                  Keys: min_duration_s, max_duration_s, content_type, language, custom_instruction,
-                  narration_preference (any | narrated | original_audio), tone, exclude.
-                </div>
-              </div>
             </div>
+          </div>
+
+          {/* Requirements form — typed fields mirroring BatchRequirementsSchema */}
+          <div className="grid cols-2">
+            <div className="field">
+              <label htmlFor="batch-min-dur">Min duration (s)</label>
+              <input id="batch-min-dur" type="number" min={1} max={599} step={1}
+                value={minDur} onChange={(e) => setMinDur(Number(e.target.value))} />
+            </div>
+            <div className="field">
+              <label htmlFor="batch-max-dur">Max duration (s)</label>
+              <input id="batch-max-dur" type="number" min={2} max={600} step={1}
+                value={maxDur} onChange={(e) => setMaxDur(Number(e.target.value))} />
+              {minDur >= maxDur && (
+                <div className="hint" style={{ color: 'var(--err)' }}>
+                  Min must be less than max — pick a valid range before submitting.
+                </div>
+              )}
+            </div>
+            <div className="field">
+              <label htmlFor="batch-content-type">Content type</label>
+              <input id="batch-content-type" type="text" value={contentType}
+                onChange={(e) => setContentType(e.target.value)}
+                placeholder="interesting" />
+            </div>
+            <div className="field">
+              <label htmlFor="batch-language">Language</label>
+              <input id="batch-language" type="text" value={language}
+                onChange={(e) => setLanguage(e.target.value)} placeholder="en" />
+            </div>
+            <div className="field">
+              <label htmlFor="batch-tone">Tone (optional)</label>
+              <input id="batch-tone" type="text" value={tone}
+                onChange={(e) => setTone(e.target.value)} placeholder="e.g. energetic, calm" />
+            </div>
+            <div className="field">
+              <label htmlFor="batch-narration-pref">Narration preference</label>
+              <select id="batch-narration-pref" value={narrationPref}
+                onChange={(e) => setNarrationPref(e.target.value as typeof narrationPref)}>
+                <option value="any">Any</option>
+                <option value="narrated">Narrated only</option>
+                <option value="original_audio">Original audio only</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="batch-custom-instruction">Custom instruction (optional)</label>
+              <textarea id="batch-custom-instruction" value={customInstruction}
+                onChange={(e) => setCustomInstruction(e.target.value)}
+                placeholder="Extra guidance for narration, e.g. focus on actionable tips"
+                rows={2} />
+            </div>
+            <div className="field">
+              <label htmlFor="batch-exclude">Exclude (comma-separated topics to avoid)</label>
+              <input id="batch-exclude" type="text" value={excludeText}
+                onChange={(e) => setExcludeText(e.target.value)}
+                placeholder="politics, sponsored segment" />
+            </div>
+          </div>
+
+          <div className="field">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setShowWeights((s) => !s)}
+              title="Relative weights used to rank candidate moments; defaults match historical scoring"
+            >
+              {showWeights ? 'Hide scoring weights' : 'Advanced: scoring weights'}
+            </button>
+            {showWeights && (
+              <>
+                <div className="grid cols-2" style={{ marginTop: 8 }}>
+                  {SIGNAL_WEIGHTS.map(({ key, label }) => (
+                    <div className="field" key={key}>
+                      <label htmlFor={`batch-weight-${key}`}>{label} weight (0–10)</label>
+                      <input
+                        id={`batch-weight-${key}`}
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={0.05}
+                        value={weights[key]}
+                        onChange={(e) =>
+                          setWeights((w) => ({ ...w, [key]: Number(e.target.value) }))}
+                      />
+                    </div>
+                  ))}
+                  <div className="field">
+                    <label htmlFor="batch-weight-reset">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setWeights({ ...DEFAULT_WEIGHTS })}
+                      >
+                        Reset to defaults
+                      </button>
+                    </label>
+                  </div>
+                </div>
+                <div className="hint">
+                  All-zero weights are rejected by the server; defaults preserve the original
+                  candidate ranking.
+                </div>
+              </>
+            )}
           </div>
           {formError && <ErrorState error={{ message: formError }} />}
           <div className="btn-row">

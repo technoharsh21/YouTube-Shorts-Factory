@@ -491,9 +491,13 @@ def _validate_evaluations(
     # Check required fields per evaluation
     required_fields = {"candidate_id", "reasoning", "recommendation"}
     for i, ev in enumerate(evaluations):
+        if not isinstance(ev, dict):
+            continue  # already flagged above as "not an object"
         for req_field in required_fields:
             if req_field not in ev:
-                errors.append(f"evaluation[{i}] missing required field: {field}")
+                errors.append(
+                    f"evaluation[{i}] missing required field: {req_field}"
+                )
 
     return errors
 

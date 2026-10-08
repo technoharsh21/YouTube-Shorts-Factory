@@ -229,7 +229,19 @@ def _dedup_config(s: Settings) -> dedup.DedupConfig:
     )
 
 
-def _scoring_weights(s: Settings) -> scoring.ScoringWeights:
+def _scoring_weights(
+    s: Settings, req: ShortRequirements | None = None
+) -> scoring.ScoringWeights:
+    """Weights from the run's requirements (Stabilize phase).
+
+    Runs stored before ``scoring_weights`` existed validate to the default
+    weights — byte-identical to the old hardcoded behavior. The ``Settings``
+    argument is retained for call-site symmetry; there is no global weight
+    override, so requirements are authoritative.
+    """
+    del s
+    if req is not None:
+        return req.scoring_weights
     return scoring.ScoringWeights()
 
 
@@ -666,7 +678,8 @@ def handle_score(
 
     cands = deps.candidates.list_for_run(
         run_id, statuses=("proposed", "evaluated"))
-    weights = _scoring_weights(deps.settings)
+    req = ShortRequirements.model_validate(run["requirements"])
+    weights = _scoring_weights(deps.settings, req)
     scored = 0
     for c in cands:
         if c.status in ("proposed", "evaluated") and c.final_score is None:
