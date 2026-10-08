@@ -57,6 +57,7 @@ from .schemas import (
     CandidateRunResponse,
     CandidateRunStartResponse,
     EditScriptRequest,
+    EpisodeRecapCreate,
     HealthResponse,
     JobCreate,
     JobResponse,
@@ -501,8 +502,107 @@ def list_source_candidate_runs(source_id: str) -> list[CandidateRunResponse]:
     if SourceVideoRepository(_db).get(source_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="source not found")
-    return [_run_response(r)
-            for r in CandidateRunRepository(_db).list_for_source(source_id)]
+    return [
+        _run_response(r)
+        for r in CandidateRunRepository(_db).list_for_source(source_id)
+    ]
+
+
+@_sources.post(
+    "/{source_id}/episode-recap",
+    response_model=ShortStartResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def start_episode_recap(
+    source_id: str,
+    body: EpisodeRecapCreate | None = None,
+) -> ShortStartResponse:
+    """Generate a whole-episode story recap candidate and start Short rendering."""
+    assert _db is not None and _queue is not None
+    req_body = body or EpisodeRecapCreate()
+    src = SourceVideoRepository(_db).get(source_id)
+    if src is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="source not found"
+        )
+
+    art_repo = ArtifactRepository(_db)
+    trans_art = art_repo.latest_for_source(source_id, "transcript")
+    if (
+        not trans_art
+        or not trans_art.storage_path
+        or not Path(trans_art.storage_path).is_file()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Source must be analyzed (transcript missing) before "
+                "creating an episode recap Short"
+            ),
+        )
+
+    from ..candidates.recap import generate_episode_recap_candidate
+    from ..media.scenes import ScenesDocument
+    from ..media.transcript import TranscriptDocument
+
+    transcript = TranscriptDocument.model_validate_json(
+        Path(trans_art.storage_path).read_text(encoding="utf-8")
+    )
+    scenes = None
+    scene_art = art_repo.latest_for_source(source_id, "scene-list")
+    if scene_art and scene_art.storage_path and Path(scene_art.storage_path).is_file():
+        try:
+            scenes = ScenesDocument.model_validate_json(
+                Path(scene_art.storage_path).read_text(encoding="utf-8")
+            )
+        except Exception:
+            scenes = None
+
+    run_repo = CandidateRunRepository(_db)
+    cand_repo = CandidateRepository(_db)
+
+    reqs = {
+        "mode": "episode_recap",
+        "target_duration_s": req_body.duration_s,
+        "custom_instruction": req_body.custom_instruction,
+        "narration_preference": "narrated",
+    }
+    from ..media.hashing import stable_fingerprint
+
+    run = run_repo.create(
+        source_id=source_id,
+        project_id=src.project_id,
+        source_sha256=src.sha256 or "",
+        requirements=reqs,
+        requirements_fingerprint=stable_fingerprint(reqs),
+    )
+    run_repo.set_status(run["id"], "completed")
+    run_repo.set_counts(run["id"], {"episode_recap": 1, "selected": 1})
+
+    candidate = generate_episode_recap_candidate(
+        run_id=run["id"],
+        project_id=src.project_id,
+        source_id=source_id,
+        source_sha256=src.sha256 or "",
+        transcript=transcript,
+        scenes=scenes,
+        target_duration_s=req_body.duration_s,
+    )
+    cand_repo.insert_many([candidate])
+
+    short = ShortRepository(_db).create(
+        project_id=src.project_id,
+        source_id=source_id,
+        candidate_id=candidate.candidate_id,
+        run_id=run["id"],
+        requirements=reqs,
+    )
+    job = enqueue_short(_queue, short)
+    log.info(
+        "episode recap short requested",
+        extra={"context": {"short_id": short["id"], "candidate_id": candidate.candidate_id}},
+    )
+    return ShortStartResponse(short=_short_response(short), job=_job_response(job))
 
 
 # ---------------------------------------------------------------------------

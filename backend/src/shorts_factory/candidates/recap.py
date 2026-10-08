@@ -17,7 +17,7 @@ from .model import Candidate, CandidateSignals
 def generate_episode_recap_candidate(
     *,
     transcript: TranscriptDocument,
-    scenes: ScenesDocument,
+    scenes: ScenesDocument | None = None,
     source_id: str,
     project_id: str,
     source_sha256: str,

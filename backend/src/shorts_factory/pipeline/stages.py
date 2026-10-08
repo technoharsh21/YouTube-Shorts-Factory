@@ -41,6 +41,7 @@ from ..media.transcribe import (
     RawTranscription,
     TranscriptionError,
     build_transcript_document,
+    parse_srt_to_raw_transcription,
 )
 from ..models import Job
 from ..storage.layout import StorageLayout
@@ -365,6 +366,84 @@ def handle_transcribe(
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f"{sid}.transcript.json.part")
+
+    # Fast path: Check for embedded subtitle tracks in the source video container.
+    src_file = Path(src.storage_path)
+    if src_file.is_file():
+        try:
+            info = deps.media.probe(src_file)
+            if info.subtitles:
+                target_lang = (deps.settings.whisper_language or "en").lower()
+                default_or_first = next(
+                    (s for s in info.subtitles if s.is_default or s.is_forced),
+                    info.subtitles[0],
+                )
+                chosen_sub = next(
+                    (s for s in info.subtitles if s.language and target_lang in s.language),
+                    default_or_first,
+                )
+                srt_data = deps.media.extract_subtitles(
+                    src_file, stream_index=chosen_sub.stream_index
+                )
+                if srt_data.strip():
+                    raw_sub = parse_srt_to_raw_transcription(
+                        srt_data,
+                        language=chosen_sub.language or target_lang,
+                        duration_s=info.duration_s,
+                    )
+                    if raw_sub.segments:
+                        doc = build_transcript_document(
+                            raw_sub,
+                            source_sha256=src.sha256 or "",
+                            provenance={
+                                "model": "embedded_subtitle_stream",
+                                "stream_index": chosen_sub.stream_index,
+                                "language": chosen_sub.language or target_lang,
+                            },
+                        )
+                        tmp_path.write_text(
+                            json.dumps(doc.to_json_dict(), indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
+                        os.replace(tmp_path, out_path)
+                        size = int(out_path.stat().st_size)
+                        sha = sha256_file(out_path)
+                        sub_fp = f"subtitles:{chosen_sub.stream_index}:{sha[:16]}"
+                        deps.artifacts.record(
+                            kind=ARTIFACT_KIND["transcribe"],
+                            storage_path=str(out_path),
+                            project_id=proj_id,
+                            source_id=sid,
+                            checksum_sha256=sha,
+                            size_bytes=size,
+                            meta={
+                                "stage": "transcribe",
+                                "fingerprint": sub_fp,
+                                "extraction_method": "embedded_subtitles",
+                                "language": doc.language,
+                                "segments": len(doc.segments),
+                            },
+                        )
+                        _report(queue, job.id, "transcribe", 1.0)
+                        _chain(queue, sid, proj_id, "transcribe", job.input.get("pipeline", False))
+                        queue.complete(
+                            job.id,
+                            {
+                                "source_id": sid,
+                                "skipped": False,
+                                "language": doc.language,
+                                "segments": len(doc.segments),
+                                "size_bytes": size,
+                                "method": "embedded_subtitles",
+                            },
+                        )
+                        return
+        except Exception as exc:
+            log.warning(
+                "embedded subtitle extraction skipped/failed, falling back to whisper",
+                extra={"context": {"source": sid, "error": str(exc)}},
+            )
+
     try:
         raw: RawTranscription = transcriber.transcribe(audio_path)
         doc = build_transcript_document(

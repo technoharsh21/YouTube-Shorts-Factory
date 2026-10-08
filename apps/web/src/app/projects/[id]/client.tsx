@@ -416,6 +416,19 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     }
   }
 
+  async function generateEpisodeRecap(id: string, durationS: number = 75) {
+    setActionError(null);
+    try {
+      await api(`/sources/${id}/episode-recap`, {
+        method: 'POST',
+        json: { duration_s: durationS },
+      });
+      await refresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function findMoments(id: string) {
     setActionError(null);
     try {
@@ -701,6 +714,8 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
               const mediaInfo = s.media_info as {
                 video?: { width?: number; height?: number; codec?: string };
                 has_audio?: boolean;
+                has_subtitles?: boolean;
+                subtitles?: Array<{ index?: number; codec?: string; language?: string; title?: string }>;
               } | null;
 
               return (
@@ -746,10 +761,18 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                       {mediaInfo.video.codec} {mediaInfo.video.width}x
                       {mediaInfo.video.height} · audio:{' '}
                       {String(mediaInfo.has_audio ?? '?')}
+                      {mediaInfo.has_subtitles ? (
+                        <span>
+                          {' '}· subtitles:{' '}
+                          {(mediaInfo.subtitles as Array<{ language?: string }>)
+                            ?.map((sub) => sub.language || 'und')
+                            .join(', ')}
+                        </span>
+                      ) : null}
                     </p>
                   )}
 
-                  <div className="btn-row" style={{ marginBottom: 12 }}>
+                  <div className="btn-row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                     <ActionButton
                       onClick={() => void analyze(s.id)}
                       disabled={analyzeActive(s)}
@@ -763,15 +786,27 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                     </ActionButton>
 
                     <ActionButton
+                      onClick={() => void generateEpisodeRecap(s.id, 75)}
+                      disabled={!analysisComplete(s)}
+                      title={
+                        analysisComplete(s)
+                          ? 'Generate a full 20-minute episode story recap Short (60-120s)'
+                          : 'Analysis must complete before generating episode recap'
+                      }
+                    >
+                      ✨ Full Episode Story Recap (75s)
+                    </ActionButton>
+
+                    <ActionButton
                       onClick={() => void findMoments(s.id)}
                       disabled={!analysisComplete(s)}
                       title={
                         analysisComplete(s)
-                          ? 'Use AI to find the best candidate moments'
+                          ? 'Use AI to find short 30-second candidate moments'
                           : 'Analysis must complete before finding moments'
                       }
                     >
-                      Find moments
+                      Find 30s Moments
                     </ActionButton>
                   </div>
 

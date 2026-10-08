@@ -245,6 +245,13 @@ class ShortCreate(BaseModel):
     candidate_id: str
 
 
+class EpisodeRecapCreate(BaseModel):
+    """Request a full-episode story recap short (60-120s)."""
+
+    duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
+    custom_instruction: str = ""
+
+
 class ShortResponse(BaseModel):
     id: str
     project_id: str

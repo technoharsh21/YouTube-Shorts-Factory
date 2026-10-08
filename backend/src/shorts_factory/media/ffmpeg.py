@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -73,16 +73,32 @@ class AudioStreamInfo:
 
 
 @dataclass(frozen=True)
+class SubtitleStreamInfo:
+    index: int
+    stream_index: int
+    codec: str
+    language: str | None
+    title: str | None
+    is_default: bool
+    is_forced: bool
+
+
+@dataclass(frozen=True)
 class MediaInfo:
     container_format: str
     duration_s: float | None
     size_bytes: int | None
     video: VideoStreamInfo | None
     audio: AudioStreamInfo | None
+    subtitles: list[SubtitleStreamInfo] = field(default_factory=list)
 
     @property
     def has_audio(self) -> bool:
         return self.audio is not None
+
+    @property
+    def has_subtitles(self) -> bool:
+        return len(self.subtitles) > 0
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe dict for persistence in ``source_videos.media_info_json``."""
@@ -97,8 +113,10 @@ class MediaInfo:
             "duration_s": self.duration_s,
             "size_bytes": self.size_bytes,
             "has_audio": self.has_audio,
+            "has_subtitles": self.has_subtitles,
             "video": _as_dict(self.video) if self.video else None,
             "audio": _as_dict(self.audio) if self.audio else None,
+            "subtitles": [_as_dict(s) for s in self.subtitles],
         }
 
 
@@ -230,6 +248,7 @@ class FFmpegService:
 
         video = self._video_stream(streams)
         audio = self._audio_stream(streams)
+        subtitles = self._subtitle_streams(streams)
         if video is None and audio is None:
             raise FFmpegError(f"media has neither video nor audio: {path.name}")
 
@@ -241,6 +260,7 @@ class FFmpegService:
             size_bytes=int(size) if size is not None else None,
             video=video,
             audio=audio,
+            subtitles=subtitles,
         )
 
     @staticmethod
@@ -270,6 +290,49 @@ class FFmpegService:
                     bitrate=int(s["bit_rate"]) if s.get("bit_rate") not in (None, "N/A") else None,
                 )
         return None
+
+    @staticmethod
+    def _subtitle_streams(streams: list[dict[str, Any]]) -> list[SubtitleStreamInfo]:
+        subtitles: list[SubtitleStreamInfo] = []
+        sub_idx = 0
+        for s in streams:
+            if s.get("codec_type") == "subtitle":
+                disp = s.get("disposition") or {}
+                tags = s.get("tags") or {}
+                lang = tags.get("language") or tags.get("lang")
+                title = tags.get("title")
+                subtitles.append(
+                    SubtitleStreamInfo(
+                        index=int(s.get("index", sub_idx)),
+                        stream_index=sub_idx,
+                        codec=str(s.get("codec_name", "unknown")),
+                        language=str(lang).lower() if lang else None,
+                        title=str(title) if title else None,
+                        is_default=bool(disp.get("default", 0)),
+                        is_forced=bool(disp.get("forced", 0)),
+                    )
+                )
+                sub_idx += 1
+        return subtitles
+
+    def extract_subtitles(self, src: Path, stream_index: int = 0) -> str:
+        """Extract a subtitle stream as SRT text from a video file."""
+        src = Path(src)
+        if not src.is_file():
+            raise FFmpegError(f"source video not found: {src.name}")
+        result = self.run(
+            self.ffmpeg_path,
+            [
+                "-y",
+                "-v", "error",
+                "-i", str(src),
+                "-map", f"0:s:{stream_index}",
+                "-f", "srt",
+                "-",
+            ],
+            timeout_s=60.0,
+        )
+        return result.stdout or ""
 
     # -- processing -------------------------------------------------------
 

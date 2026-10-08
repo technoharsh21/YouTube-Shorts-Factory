@@ -317,9 +317,10 @@ Derived directly from empirical inspection of reference short `/home/web-lp-044/
 ## ADR-027 — Full-episode story recap short generation mode
 Status: Accepted (Phase Episode Recap, 2026-10-08)
 
-To support generating 60–120s viral story recap Shorts from full 20-minute cartoon/show episodes:
-1. **Macro Candidate Model (`candidates/recap.py`)**: `generate_episode_recap_candidate()` synthesizes full-episode transcripts into structured macro-candidates (`GenerationMethod = "episode_recap"`) spanning the entire episode duration (e.g. 0 to 1249s) with a configurable Short target duration (60–120s, default ~75s).
-2. **Chronological Narrative Arc Prompting**: `moment-narration/generate-v2.md` structures 6–8 segments covering the full episode narrative (Hook $\rightarrow$ Setup $\rightarrow$ Rising conflict/failures $\rightarrow$ Climax turning point $\rightarrow$ Resolution $\rightarrow$ Moral/Takeaway).
-3. **Multi-Shot Whole-Timeline Montage**: AI Director selects 8–25 chronological montage shots across the entire 20-minute timeline. Shot lengths are normalized against the candidate's planned duration (`candidate.duration_s`) rather than the source episode length.
-4. **Muted Source Audio by Default**: When `source_volume <= 0.0`, `audio/mix.py` bypasses all ambient audio mixing and sidechain compression, producing pure voiceover narration without background noise bleed while keeping support for render-time background music.
-5. **Preset Integration**: `render/profile.py` registers `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`).
+## ADR-028 — Instant container subtitle extraction & 1-click episode recap workflow
+Status: Accepted (Phase Episode Recap, 2026-10-08)
+
+1. **Embedded Subtitle Fast-Path Extraction (`media/ffmpeg.py`, `media/transcribe.py`)**: Videos containing internal subtitle streams (SRT, SubRip, ASS, VTT) are probed via `ffprobe` and extracted via `ffmpeg -map 0:s:N` into an SRT payload in under 0.5 seconds, matching the project language (or default/forced stream). The SRT text is parsed into `TranscriptDocument` segments, avoiding several minutes of Whisper AI transcription when embedded subtitles are available, with seamless fallback to Whisper if no subtitle streams exist.
+2. **1-Click Full Episode Story Recap (`api/routes.py`, `apps/web/src/app/projects/[id]/client.tsx`)**: `POST /sources/{id}/episode-recap` triggers full-episode candidate synthesis and queues Short rendering in one step. The Project Workspace UI provides a dedicated `✨ Full Episode Story Recap (75s)` button alongside existing 30s moment finding workflows.
+3. **Zero Ambient Audio Leakage Enforcement**: In `pipeline/shorts.py` and `audio/mix.py`, `generation_method == "episode_recap"` explicitly forces `source_vol = 0.0` and avoids ambient mix processing, guaranteeing 100% clean voiceover without source background audio bleed.
+

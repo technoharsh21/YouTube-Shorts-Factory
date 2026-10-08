@@ -208,9 +208,10 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
     check, ffprobe JSON → `MediaInfo`, audio extraction to 16 kHz mono PCM
     WAV (atomic `.part` write). Extensions never trusted — ffprobe decides.
   - `media/transcribe` + `media/transcript` — `Transcriber` protocol,
-    faster-whisper backend (lazy import, CPU int8 default), normalized
-    pydantic `TranscriptDocument` v1 with provenance (model/device/compute/
-    language/probability) + source hash.
+    faster-whisper backend (lazy import, CPU int8 default), embedded container
+    subtitle fast path (ffprobe detection + ffmpeg subtitle track extraction +
+    SRT parser in <0.5s), normalized pydantic `TranscriptDocument` v1 with
+    provenance (model/device/compute/language/probability) + source hash.
   - `media/scenes` — `SceneDetector` protocol, PySceneDetect
     `ContentDetector` (configurable threshold/min-scene-len, deterministic,
     no AI), `SceneListDocument` v1.
@@ -219,11 +220,13 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
     scene.detect`, idempotency key `pipeline:{source_id}:{stage}`, artifact
     reuse guarded by SHA-256 re-verification + config fingerprint (corrupt
     artifacts rebuilt), stage-weighted progress.
-  - `candidates/` (Phase 3, ADR-015) — `requirements` (typed user requests,
-    extensible content_type slugs), `model` (typed `Candidate` +
+  - `candidates/` (Phase 3, ADR-015, ADR-027, ADR-028) — `requirements` (typed
+    user requests, extensible content_type slugs), `model` (typed `Candidate` +
     `CandidateSignals`, validated status enum, never dropped without a
     reason), `windows` (deterministic semantic window generation on segment
     boundaries w/ overlap + scene snapping — no blind N-second splits),
+    `recap` (`generate_episode_recap_candidate()` synthesizes full-episode
+    transcripts into 60–120s whole-narrative macro candidates),
     `chunking` (overlapping transcript chunks with absolute segment IDs),
     `boundary` (segment-ID/word-index resolution, clamped, invalid refs
     rejected), `signals` (raw deterministic evidence + minimal prefilter),

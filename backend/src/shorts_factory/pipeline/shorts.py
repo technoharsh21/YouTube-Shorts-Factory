@@ -669,10 +669,15 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     from ..render.profile import profile_from_settings
 
     profile = profile_from_settings(deps.settings)
+    source_vol = (
+        0.0
+        if candidate.generation_method == "episode_recap"
+        else profile.audio_mix.source_volume
+    )
     mix_cfg = MixConfig(
-        source_volume=profile.audio_mix.source_volume,
+        source_volume=source_vol,
         narration_volume=profile.audio_mix.narration_volume,
-        ducking=profile.audio_mix.ducking,
+        ducking=profile.audio_mix.ducking if source_vol > 0.0 else False,
     )
     fp = stable_fingerprint({
         "source_sha256": source["sha256"],

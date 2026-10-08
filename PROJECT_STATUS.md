@@ -4,17 +4,18 @@
 Full-Episode Story Recap & Reference-Matched Production Quality (COMPLETE)
 
 ## Current Task
-None. Full-Episode Story Recap mode and Reference-Matched Production Quality completed and verified — the application can now ingest a full 20-minute cartoon/episode and generate a high-retention 60–120s story recap Short covering the entire narrative arc (hook, setup, escalating conflict, climax, resolution, moral) with 100% clean voiceover narration (`source_volume = 0.0`), multi-shot montage cuts across the whole episode timeline, punch-in emphasis, and native fast-paced ASS subtitles. Suite: **1,080 passed, 5 skipped**; verified with real E2E run on `/home/web-lp-044/Downloads/test1.mp4` producing a 67.13s Short.
+None. Full-Episode Story Recap mode, Direct Subtitle Extraction, and Reference-Matched Production Quality completed and verified — the application can now ingest any full 20-minute cartoon/episode and generate a high-retention 60–120s story recap Short via a 1-click UI button covering the entire narrative arc (hook, setup, escalating conflict, climax, resolution, moral) with 100% clean voiceover narration (`source_volume = 0.0`), multi-shot montage cuts across the whole episode timeline, punch-in emphasis, and native fast-paced ASS subtitles. Fast subtitle extraction parses embedded SRT/VTT/ASS in under 0.5 seconds. Suite: **1,084 passed, 5 skipped (1,089 total)**; Next.js frontend fully built and verified.
 
-## Full-Episode Story Recap Mode Summary — COMPLETE
+## Full-Episode Story Recap & Instant Subtitle Extraction — COMPLETE
 
+- **1-Click Story Recap UI & API**: Added `POST /sources/{id}/episode-recap` endpoint and a prominent `✨ Full Episode Story Recap (75s)` action button on the source card in Project Workspace. Generates a macro candidate spanning all 20 minutes and triggers rendering directly without candidate slicing limitations.
+- **Embedded Subtitle Fast Path**: Added subtitle stream detection via `ffprobe`, extraction via `ffmpeg -map 0:s:N`, and SRT parser in `media/ffmpeg.py` and `media/transcribe.py`. Ingests embedded subtitles in ~0.5s matching project language (defaulting to English or forced track), bypassing lengthy Whisper transcription while retaining Whisper as an automatic fallback.
 - **Macro Candidate Engine**: Implemented `generate_episode_recap_candidate()` in `candidates/recap.py` with `GenerationMethod = "episode_recap"`. Synthesizes full 20-minute transcripts into 60–120s macro-candidates covering the whole video timeline.
 - **Narrative Arc Narration Prompt**: Upgraded `moment-narration/generate-v2.md` to structure 6–8 chronological narrative segments (Hook -> Setup -> Rising Conflict -> Climax -> Resolution -> Moral) explaining the complete story arc rather than a single isolated scene.
 - **Whole-Timeline Multi-Shot Assembly**: AI Director prompt (`ai-director/generate-v1.md`) and engine widened to support 8–25 chronological montage shots spanning the 20-minute episode, normalized against planned candidate duration.
-- **Isolated Clean Voiceover**: Guaranteed pure clean voiceover audio (`source_volume = 0.0`) in `audio/mix.py` by bypassing ambient mixing when source volume is 0.0, avoiding background noise bleed while preserving optional render-time music integration.
+- **Isolated Clean Voiceover**: Guaranteed pure clean voiceover audio (`source_volume = 0.0`) in `audio/mix.py` and `pipeline/shorts.py` by hardcoding `source_vol = 0.0` for episode recap generation and bypassing ambient mixing when source volume is 0.0, avoiding any background noise bleed.
 - **Episode Recap Preset**: Registered `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`) in `render/profile.py`.
-- **Real E2E Verification**: Generated 67.13s 1080x1920 @ 30fps MP4 from `/home/web-lp-044/Downloads/test1.mp4` with 11 montage cuts across 1249s of footage, 70 ASS subtitle bursts, and Piper Ryan-high TTS narration.
-- **Test Suite**: **1,080 passed, 5 skipped** across all backend tests.
+- **Test Suite**: **1,084 passed, 5 skipped (1,089 total)** across all backend tests; frontend TypeScript & Next.js production build verified.
 
 ## Phase Reference-Matched Short Production Quality Summary — COMPLETE
 

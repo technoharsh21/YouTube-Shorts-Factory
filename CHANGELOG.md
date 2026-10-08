@@ -1,15 +1,17 @@
 # Changelog
 
 
-## Full-Episode Story Recap Short Mode (2026-10-08)
+## Full-Episode Story Recap Short Mode & Instant Subtitle Extraction (2026-10-08)
 
 Added:
+- **1-Click Episode Story Recap UI & API** (`api/routes.py`, `apps/web/src/app/projects/[id]/client.tsx`): Added `POST /sources/{id}/episode-recap` endpoint and a dedicated `✨ Full Episode Story Recap (75s)` action button on the Project Workspace page, allowing immediate whole-episode short generation without candidate slicing limitations.
+- **Embedded Subtitle Fast-Path Extraction** (`media/ffmpeg.py`, `media/transcribe.py`, `pipeline/stages.py`): Detects embedded container subtitles via `ffprobe`, extracts matched language tracks (SRT/VTT/ASS) in <0.5s with FFmpeg, and converts directly to `TranscriptDocument`, skipping Whisper AI while gracefully falling back to Whisper when no embedded subtitle tracks are present.
 - **Episode Recap Candidate Engine** (`candidates/recap.py`): Added `generate_episode_recap_candidate()` with `GenerationMethod = "episode_recap"`. Synthesizes full 20-minute episode transcripts into structured 60–120s macro-candidates covering the full video timeline.
 - **Story Arc Narration Prompt** (`ai/prompts/moment-narration/generate-v2.md`): Enhanced narration generation to craft a 6–8 segment whole-episode story arc (Hook $\rightarrow$ Setup $\rightarrow$ Rising conflict/failures $\rightarrow$ Climax turning point $\rightarrow$ Resolution $\rightarrow$ Moral/Takeaway).
 - **Whole-Timeline Multi-Shot Montage** (`director/generate.py`, `ai/prompts/ai-director/generate-v1.md`): Extended AI Director to orchestrate 8–25 chronological montage shots across the entire 20-minute episode, normalized against target candidate duration.
-- **Isolated Clean Voiceover Mix** (`audio/mix.py`): Updated mixing engine so `cfg.source_volume <= 0.0` completely bypasses ambient audio mixing and sidechain compression, ensuring 100% clean voiceover without background noise leakage.
+- **Isolated Clean Voiceover Mix** (`audio/mix.py`, `pipeline/shorts.py`): Guaranteed pure voiceover audio (`source_volume = 0.0`) for episode recaps by hardcoding zero source volume and completely bypassing ambient audio mixing, ensuring 0% background noise leakage.
 - **Episode Recap Profile Preset** (`render/profile.py`): Added `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`).
-- **Unit & E2E Tests** (`tests/test_episode_recap.py`): Added unit tests for macro-candidate generation and prompt formatting. Full backend suite passes (1,080 tests).
+- **Unit & E2E Tests** (`tests/test_episode_recap.py`, `tests/test_episode_recap_api.py`, `tests/test_subtitles_extract.py`): Added unit tests for macro-candidate generation, subtitle extraction, and API endpoints. Full backend suite passes (1,084 passed, 5 skipped).
 - **Real E2E Verification**: Successfully processed full 20-minute episode `/home/web-lp-044/Downloads/test1.mp4` into a 67.13s 1080x1920 Short with 11 montage cuts across 1249s of footage and Piper Ryan-high TTS narration.
 
 ## Reference-Matched Short Production Quality (2026-10-08)

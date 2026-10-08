@@ -10,6 +10,7 @@ requires a GPU or a specific model at test time.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -158,6 +159,83 @@ class FasterWhisperTranscriber:
             duration_s=float(duration) if duration is not None else None,
             segments=raw_segments,
         )
+
+
+_SRT_TIME_RE = re.compile(
+    r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})"
+)
+
+
+def _parse_srt_ts(h: str, m: str, s: str, ms: str) -> float:
+    return int(h) * 3600.0 + int(m) * 60.0 + int(s) + int(ms) / 1000.0
+
+
+def parse_srt_to_raw_transcription(
+    srt_text: str,
+    language: str = "en",
+    duration_s: float | None = None,
+) -> RawTranscription:
+    """Parse an SRT subtitle stream into RawTranscription."""
+    blocks = re.split(r"\r?\n\s*\r?\n", srt_text.strip())
+    raw_segments: list[RawSegment] = []
+    max_end = 0.0
+
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        if len(lines) < 2:
+            continue
+        time_line_idx = -1
+        for i, line in enumerate(lines):
+            if "-->" in line:
+                time_line_idx = i
+                break
+        if time_line_idx == -1:
+            continue
+        m = _SRT_TIME_RE.search(lines[time_line_idx])
+        if not m:
+            continue
+        ss = _parse_srt_ts(m.group(1), m.group(2), m.group(3), m.group(4))
+        se = _parse_srt_ts(m.group(5), m.group(6), m.group(7), m.group(8))
+        if se <= ss:
+            continue
+
+        text_lines = lines[time_line_idx + 1 :]
+        text = " ".join(text_lines).strip()
+        # Clean HTML/ASS formatting tags
+        text = re.sub(r"<[^>]+>", "", text)
+        text = re.sub(r"\{[^}]+\}", "", text).strip()
+        if not text:
+            continue
+
+        max_end = max(max_end, se)
+        words_raw = text.split()
+        words: list[RawWord] = []
+        if words_raw:
+            w_dur = (se - ss) / len(words_raw)
+            for j, w in enumerate(words_raw):
+                words.append(
+                    RawWord(
+                        start=round(ss + j * w_dur, 3),
+                        end=round(ss + (j + 1) * w_dur, 3),
+                        word=w,
+                    )
+                )
+
+        raw_segments.append(
+            RawSegment(
+                start=round(ss, 3),
+                end=round(se, 3),
+                text=text,
+                words=words,
+            )
+        )
+
+    return RawTranscription(
+        language=language,
+        language_probability=1.0,
+        duration_s=duration_s if duration_s is not None else max_end,
+        segments=raw_segments,
+    )
 
 
 def build_transcript_document(
