@@ -62,9 +62,10 @@ class TestAITask:
         assert AITask.NARRATION_GENERATION == "narration_generation"
         assert AITask.VISION_SEMANTIC_ANALYSIS == "vision_semantic_analysis"
         assert AITask.REQUIREMENT_MATCHING == "requirement_matching"
+        assert AITask.DIRECTOR_PLAN == "director_plan"
 
     def test_task_count(self):
-        assert len(AITask) == 4
+        assert len(AITask) == 5
 
 
 class TestAICapability:

@@ -137,7 +137,7 @@ def test_create_short_selected_candidate_202(
     data = r.json()
     assert data["short"]["candidate_id"] == cand.candidate_id
     assert data["short"]["status"] == "pending"
-    assert data["job"]["type"] == "narrate"
+    assert data["job"]["type"] == "direct"
     assert data["job"]["input"]["short_id"] == data["short"]["id"]
 
 

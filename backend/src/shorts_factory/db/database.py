@@ -581,12 +581,65 @@ def _build_migrations() -> dict[int, str]:
     CREATE INDEX ix_vision_analysis_candidate ON vision_analysis(candidate_id);
     CREATE INDEX ix_vision_analysis_source  ON vision_analysis(source_id);
     CREATE INDEX ix_vision_analysis_fingerprint ON vision_analysis(fingerprint);
-    """
+    """,
+    11: """
+    -- Phase AI Director: the short pipeline gained a ``direct`` stage that runs
+    -- BEFORE narration, so shorts can legitimately sit in ``directing``.
+    -- SQLite cannot ALTER a CHECK (see migration 5), so rebuild ``shorts`` with
+    -- the widened status set. Foreign keys are off for the rebuild so dropping
+    -- the old table does not cascade-delete the rows it references or is
+    -- referenced by (``shorts`` is a leaf: nothing references it); the new
+    -- table keeps the same name and ids.
+    PRAGMA foreign_keys=OFF;
+
+    CREATE TABLE shorts_v11 (
+        id                        TEXT PRIMARY KEY,
+        project_id                TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_id                 TEXT NOT NULL REFERENCES source_videos(id) ON DELETE CASCADE,
+        candidate_id              TEXT NOT NULL REFERENCES candidates(id) ON DELETE RESTRICT,
+        run_id                    TEXT NOT NULL,
+        status                    TEXT NOT NULL CHECK (status IN ('pending',
+            'directing', 'narrating', 'timing', 'tts', 'composing', 'rendering',
+            'validating', 'completed', 'failed', 'cancelled')),
+        error                     TEXT,
+        requirements_json         TEXT NOT NULL,
+        narration_json            TEXT,
+        narration_fingerprint     TEXT,
+        tts_fingerprint           TEXT,
+        audio_fingerprint         TEXT,
+        render_fingerprint        TEXT,
+        output_path               TEXT,
+        meta_json                 TEXT,
+        created_at                TEXT NOT NULL,
+        updated_at                TEXT NOT NULL
+    );
+
+    INSERT INTO shorts_v11 (
+        id, project_id, source_id, candidate_id, run_id, status, error,
+        requirements_json, narration_json, narration_fingerprint,
+        tts_fingerprint, audio_fingerprint, render_fingerprint, output_path,
+        meta_json, created_at, updated_at)
+    SELECT
+        id, project_id, source_id, candidate_id, run_id, status, error,
+        requirements_json, narration_json, narration_fingerprint,
+        tts_fingerprint, audio_fingerprint, render_fingerprint, output_path,
+        meta_json, created_at, updated_at
+    FROM shorts;
+
+    DROP TABLE shorts;
+    ALTER TABLE shorts_v11 RENAME TO shorts;
+
+    CREATE INDEX ix_shorts_project ON shorts(project_id);
+    CREATE INDEX ix_shorts_source  ON shorts(source_id);
+    CREATE INDEX ix_shorts_candidate ON shorts(candidate_id);
+
+    PRAGMA foreign_keys=ON;
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 10  # Phase 12
+LATEST_SCHEMA_VERSION = 11  # Phase AI Director
 
 
 @dataclass

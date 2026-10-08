@@ -344,7 +344,7 @@ def test_regenerate_202(client: TestClient, completed_short: dict) -> None:
     assert r.status_code == 202
     body = r.json()
     assert body["short"]["version"]["version_number"] == 2
-    assert body["job"]["type"] == "narrate"
+    assert body["job"]["type"] == "direct"
 
 
 # ---------------------------------------------------------------------------

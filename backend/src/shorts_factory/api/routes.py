@@ -836,7 +836,7 @@ def enqueue_short_captions(short_id: str) -> JobResponse:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="captions are disabled (SSF_CAPTIONS_ENABLED=false)")
-    if short["status"] in ("pending", "narrating"):
+    if short["status"] in ("pending", "directing", "narrating"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"short status {short['status']!r} has no timed narration "

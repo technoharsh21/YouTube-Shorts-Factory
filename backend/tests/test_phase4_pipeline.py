@@ -830,10 +830,10 @@ def test_crash_after_render_validate_reuses_output(db, short_row, settings,
 # ---------------------------------------------------------------------------
 
 def test_enqueue_short_job_and_idempotency(db, short_row, settings):
-    """enqueue_short creates narrate job; second call raises idempotency error."""
+    """enqueue_short creates the first-stage (direct) job; re-enqueue raises."""
     queue = JobQueue(db)
     job1 = enqueue_short(queue, short_row)
-    assert job1.type == "narrate"
+    assert job1.type == "direct"
     assert job1.input["short_id"] == short_row["id"]
 
     # Second enqueue with same key raises.
@@ -919,17 +919,17 @@ def test_second_short_shares_tts_wav(db, source_and_video, settings,
     # chain-enqueued compose job pending, which short 2's drain would then
     # claim (FIFO) before short 2's own stages.
     enqueue_short(queue, s1)
-    assert drain(queue, deps) == 6
+    assert drain(queue, deps) == 7  # direct → … → validate
     s1_row = ShortRepository(db).get(s1["id"])
     assert s1_row["status"] == "completed"
     tts_fp1 = s1_row.get("tts_fingerprint")
     assert tts_fp1 is not None
 
-    # Short 2: narrate → time → tts. The mock provider emits the same text
-    # (same word budget), so the tts fingerprint matches and the handler
+    # Short 2: direct → narrate → time → tts. The mock provider emits the same
+    # text (same word budget), so the tts fingerprint matches and the handler
     # must reuse short 1's WAV artifact instead of synthesizing again.
     enqueue_short(queue, s2)
-    assert drain(queue, deps, stop_after=3) == 3
+    assert drain(queue, deps, stop_after=4) == 4
     s2_row = ShortRepository(db).get(s2["id"])
     assert s2_row["status"] == "tts"
     tts_fp2 = s2_row.get("tts_fingerprint")

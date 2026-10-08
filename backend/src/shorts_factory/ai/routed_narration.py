@@ -78,7 +78,7 @@ def generate_narration_routed(
     This is the Phase 13 replacement for narration.generate.generate_narration
     that uses AIRouter. It preserves all validation semantics.
     """
-    prompt = load_prompt(NARRATE_PROMPT_PATH)
+    prompt = load_prompt(NARRATE_PROMPT_PATH)  # v2 — stronger hooks and story structure
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
     budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:

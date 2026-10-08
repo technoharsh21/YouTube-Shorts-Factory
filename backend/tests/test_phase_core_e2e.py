@@ -481,6 +481,32 @@ def test_full_local_short_factory_flow(
     print(f"  MP4: {vid['width']}x{vid['height']} @ {vid['r_frame_rate']} fps, "
           f"h264+aac, {duration_s:.2f}s, {size // 1024} kB")
 
+    # ── AI Director produced a real multi-shot edit ─────────────────────────
+    meta = short["meta"]
+    plan = meta.get("director_plan")
+    assert isinstance(plan, dict), f"no DirectorPlan in meta: {sorted(meta)}"
+    assert len(plan["shots"]) >= 2, \
+        f"expected an edited multi-shot Short, got {len(plan['shots'])} shot(s)"
+    assert plan["hook"].strip() and plan["payoff"].strip()
+    # Every shot is real footage inside the candidate window.
+    cand_start, cand_end = plan["candidate_start_s"], plan["candidate_end_s"]
+    for shot in plan["shots"]:
+        assert cand_start <= shot["source_start_s"] < shot["source_end_s"] \
+            <= cand_end, f"shot outside the candidate: {shot}"
+    assert meta["director_origin"] == "ai", \
+        f"expected a real AI plan, got origin={meta['director_origin']!r} " \
+        f"note={meta.get('director_note')!r}"
+    assert meta["director_prompt_id"] == "ai-director/generate"
+    assert meta["director_prompt_version"] == 1
+    assert meta.get("director_multi_shot") is True, \
+        "multi-shot plan must be the thing that was rendered"
+    # Provenance must not clobber each other: the director's keys and the
+    # narration's keys coexist in one merged meta dict.
+    assert meta["prompt_id"] != meta["director_prompt_id"], \
+        "narration overwrote the director's provenance keys"
+    print(f"  DIRECTOR: {len(plan['shots'])} shots over "
+          f"{cand_end - cand_start:.1f}s, provider={meta['director_provider']}")
+
     # ── TTS WAV verification ─────────────────────────────────────────────────
     tts_arts = [a for a in ArtifactRepository(ctx.db).list_for_source(
         short["source_id"]) if a.kind == "tts-wav"]

@@ -47,6 +47,7 @@ class AITask(StrEnum):
     NARRATION_GENERATION = "narration_generation"
     VISION_SEMANTIC_ANALYSIS = "vision_semantic_analysis"
     REQUIREMENT_MATCHING = "requirement_matching"
+    DIRECTOR_PLAN = "director_plan"
 
 
 # ----------------------------------------------------------------------
@@ -78,6 +79,10 @@ _TASK_REQUIREMENTS: dict[AITask, tuple[AICapability, ...]] = {
         AICapability.STRUCTURED_JSON,
     ),
     AITask.REQUIREMENT_MATCHING: (
+        AICapability.TEXT,
+        AICapability.STRUCTURED_JSON,
+    ),
+    AITask.DIRECTOR_PLAN: (
         AICapability.TEXT,
         AICapability.STRUCTURED_JSON,
     ),

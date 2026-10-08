@@ -616,7 +616,11 @@ class AiJobRepository:
 #: Allowed shorts status transitions (Phase 4). Every stage advances one
 #: step; failure/cancellation may occur from any in-flight status.
 SHORT_TRANSITIONS: dict[str, set[str]] = {
-    "pending": {"narrating", "failed", "cancelled"},
+    # ``directing`` is the Phase AI Director stage: the edit is planned before
+    # any words are written. ``pending -> narrating`` stays legal because the
+    # edit-script path pre-seeds a narration and starts at ``narrating``.
+    "pending": {"directing", "narrating", "failed", "cancelled"},
+    "directing": {"narrating", "failed", "cancelled"},
     "narrating": {"timing", "failed", "cancelled"},
     "timing": {"tts", "failed", "cancelled"},
     "tts": {"composing", "failed", "cancelled"},

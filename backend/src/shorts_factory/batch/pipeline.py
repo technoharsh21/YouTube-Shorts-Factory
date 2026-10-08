@@ -272,6 +272,10 @@ def handle_batch_short(
     # Map short status to batch item status
     status_map: dict[str, str] = {
         "pending": "pending",
+        # The item badge stays ``pending`` while the AI Director plans the edit:
+        # batch item statuses are a coarse progress view and their CHECK
+        # constraint is deliberately untouched by this phase.
+        "directing": "pending",
         "narrating": "narrating",
         "timing": "timing",
         "tts": "tts",

@@ -68,8 +68,15 @@ class Settings(BaseSettings):
     ai_vision_model: str = ""
     ai_requirement_provider: str = ""
     ai_requirement_model: str = ""
+    ai_director_provider: str = ""
+    ai_director_model: str = ""
     #: Provider priority overrides (format: "provider:priority,provider:priority")
     ai_provider_priorities: str = ""
+
+    # AI Director (Phase AI Director) — editorial planning for Short quality
+    #: Enable AI Director editorial planning before narration. When disabled,
+    #: the pipeline falls back to the existing narration-first path.
+    ai_director_enabled: bool = Field(default=True)
 
     # Candidate engine (Phase 3) — window generation defaults documented in
     # candidates/windows.py; chunking in candidates/chunking.py.
@@ -540,6 +547,12 @@ class Settings(BaseSettings):
                 AITask.REQUIREMENT_MATCHING,
                 self.ai_requirement_provider,
                 self.ai_requirement_model,
+            )
+        if self.ai_director_provider:
+            router.set_task_override(
+                AITask.DIRECTOR_PLAN,
+                self.ai_director_provider,
+                self.ai_director_model,
             )
 
         return router

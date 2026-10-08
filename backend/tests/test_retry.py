@@ -113,10 +113,12 @@ class _World:
                          " WHERE id = ?", (short_id,))
         return job.id
 
-    def pending_narrate_jobs(self, short_id: str) -> list[str]:
+    def pending_pipeline_jobs(self, short_id: str) -> list[str]:
+        """Pending pipeline-entry jobs (``direct`` is the first stage; the
+        pre-director fixtures enqueue ``narrate`` directly)."""
         with self.db.connect() as conn:
             rows = conn.execute(
-                "SELECT id FROM jobs WHERE type = 'narrate'"
+                "SELECT id FROM jobs WHERE type IN ('direct', 'narrate')"
                 " AND status = 'PENDING'"
                 " AND input_json LIKE ?",
                 (f"%{short_id}%",),
@@ -176,7 +178,7 @@ class TestShortRetry:
         assert body["job"]["status"] == "PENDING"
 
         assert world.shorts.get(short_id)["status"] == "pending"
-        assert world.pending_narrate_jobs(short_id) == [body["job"]["id"]]
+        assert world.pending_pipeline_jobs(short_id) == [body["job"]["id"]]
 
     def test_history_of_failed_attempt_preserved(
         self, client: TestClient, db: Database, settings: Settings
@@ -237,7 +239,7 @@ class TestShortRetry:
         assert client.post(f"/shorts/{short_id}/retry").status_code == 202
         r = client.post(f"/shorts/{short_id}/retry")
         assert r.status_code == 409
-        assert len(world.pending_narrate_jobs(short_id)) == 1
+        assert len(world.pending_pipeline_jobs(short_id)) == 1
 
     def test_active_stage_job_blocks_retry(
         self, client: TestClient, db: Database, settings: Settings
@@ -254,7 +256,7 @@ class TestShortRetry:
         r = client.post(f"/shorts/{short_id}/retry")
         assert r.status_code == 409
         assert "already has an active pipeline job" in r.json()["detail"]
-        assert len(world.pending_narrate_jobs(short_id)) == 1
+        assert len(world.pending_pipeline_jobs(short_id)) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +285,7 @@ class TestBatchItemRetry:
 
         assert world.items.get(item["id"])["status"] == "pending"
         assert world.shorts.get(short_id)["status"] == "pending"
-        assert world.pending_narrate_jobs(short_id) == [body["job_id"]]
+        assert world.pending_pipeline_jobs(short_id) == [body["job_id"]]
         old = world.queue.get_job(old_job)
         assert old is not None and old.status.value == "FAILED"
 
@@ -320,7 +322,7 @@ class TestBatchItemRetry:
         assert fresh["status"] == "pending"
         assert fresh["short_id"] == body["short_id"]
         assert world.shorts.get(body["short_id"])["status"] == "pending"
-        assert world.pending_narrate_jobs(body["short_id"]) == [
+        assert world.pending_pipeline_jobs(body["short_id"]) == [
             body["job_id"]]
 
     def test_non_failed_items_rejected(
@@ -335,7 +337,7 @@ class TestBatchItemRetry:
                 f"/batches/{batch_id}/items/{item['id']}/retry")
             assert r.status_code == 409, (status, r.text)
         # Nothing was enqueued by the rejected attempts.
-        assert world.pending_narrate_jobs(item["short_id"]) == []
+        assert world.pending_pipeline_jobs(item["short_id"]) == []
 
     def test_bound_short_not_failed_rejected(
         self, client: TestClient, db: Database, settings: Settings
@@ -349,7 +351,7 @@ class TestBatchItemRetry:
         world.items.set_status(item["id"], "failed")
         r = client.post(f"/batches/{batch_id}/items/{item['id']}/retry")
         assert r.status_code == 409
-        assert world.pending_narrate_jobs(item["short_id"]) == []
+        assert world.pending_pipeline_jobs(item["short_id"]) == []
 
     def test_unknown_batch_or_item_404(
         self, client: TestClient, db: Database, settings: Settings

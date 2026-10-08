@@ -65,6 +65,7 @@ log = get_logger("pipeline.shorts")
 # ---------------------------------------------------------------------------
 
 SHORT_STAGE_ORDER = (
+    "direct",
     "narrate",
     "time",
     "tts",
@@ -81,6 +82,7 @@ SHORT_STAGE_ORDER = (
 SHORT_JOB_TYPES = (*SHORT_STAGE_ORDER, "caption", "thumbnail")
 
 SHORT_STAGE_STATUS = {
+    "direct": "directing",
     "narrate": "narrating",
     "time": "timing",
     "tts": "tts",
@@ -94,13 +96,14 @@ PIPELINE_MAX_ATTEMPTS = 2
 #: Status rank used for reuse guards: no-op if current status >= target rank.
 _STATUS_RANK: dict[str, int] = {
     "pending": 0,
-    "narrating": 1,
-    "timing": 2,
-    "tts": 3,
-    "composing": 4,
-    "rendering": 5,
-    "validating": 6,
-    "completed": 7,
+    "directing": 1,
+    "narrating": 2,
+    "timing": 3,
+    "tts": 4,
+    "composing": 5,
+    "rendering": 6,
+    "validating": 7,
+    "completed": 8,
     "failed": -1,
     "cancelled": -2,
 }
@@ -236,6 +239,140 @@ def _chain(
 # ---------------------------------------------------------------------------
 # Stage handlers
 # ---------------------------------------------------------------------------
+
+
+def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
+    """AI Director: produce editorial DirectorPlan before narration.
+
+    Phase AI Director: Uses AIRouter for provider selection. Falls back to a
+    default single-shot plan when ai_director_enabled=false.
+    """
+    short = _short(job.input["short_id"], deps)
+
+    # Reuse guard
+    if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["directing"]:
+        log.info("direct stage already done", extra={"context": {"short": short["id"]}})
+        queue.complete(job.id, {"short_id": short["id"], "reused": True})
+        _chain(queue, short, "direct")
+        return
+
+    if short["status"] in ("failed", "cancelled"):
+        raise ValueError(f"short {short['id']} in terminal state {short['status']}")
+
+    # Content reuse: a retry re-enters at ``pending``, and re-planning an edit
+    # that already exists would silently change an approved cut (and burn an AI
+    # call). Reuse the stored plan when it was built for this exact candidate
+    # at the current schema version; a new version row carries no plan, so a
+    # regenerate always plans fresh.
+    stored = (short.get("meta") or {}).get("director_plan")
+    from ..director.model import DIRECTOR_SCHEMA_VERSION
+
+    if (isinstance(stored, dict)
+            and stored.get("candidate_id") == short["candidate_id"]
+            and stored.get("schema_version") == DIRECTOR_SCHEMA_VERSION):
+        log.info("reusing existing director plan",
+                 extra={"context": {"short": short["id"],
+                                    "plan_id": stored.get("plan_id", "")}})
+        deps.shorts.set_status(short["id"], "directing")
+        queue.complete(job.id, {"short_id": short["id"], "reused": True,
+                                "plan_id": stored.get("plan_id", "")})
+        _chain(queue, short, "direct")
+        return
+
+    candidate = _candidate(short["candidate_id"], deps)
+    reqs = _requirements(short, deps)
+
+    # Load scenes document for the director
+    scenes = None
+    s_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
+    if s_art is not None and s_art.storage_path and Path(s_art.storage_path).is_file():
+        import json as _json
+
+        from ..media.scenes import ScenesDocument
+
+        try:
+            scenes = ScenesDocument.model_validate(
+                _json.loads(Path(s_art.storage_path).read_text()))
+        except Exception:  # noqa: BLE001 — scenes optional for director
+            scenes = None
+
+    plan = None
+    plan_fingerprint = ""
+    origin = "default"
+    director_note = ""
+
+    if deps.settings.ai_director_enabled and deps.settings.ai_provider not in ("none", ""):
+        # Same router as every other AI stage — routing, fallback chain,
+        # health and provenance are not re-implemented here.
+        router = None
+        with contextlib.suppress(Exception):
+            router = deps.settings.build_router()
+
+        if router is not None:
+            from ..director.generate import generate_director_plan
+
+            try:
+                outcome = generate_director_plan(
+                    candidate,
+                    reqs,
+                    router,
+                    scenes=scenes,
+                    max_retries=deps.settings.ai_max_retries,
+                )
+                if outcome.plan is not None:
+                    plan = outcome.plan
+                    plan_fingerprint = outcome.metadata.get("fingerprint", "")
+                    origin = "ai"
+                else:
+                    director_note = outcome.error or "director returned no plan"
+            except Exception as exc:  # noqa: BLE001 — → default plan
+                from ..ai.router import sanitize_error
+
+                director_note = sanitize_error(str(exc))
+                log.warning(
+                    "AI Director failed, falling back to default plan",
+                    extra={"context": {"short": short["id"],
+                                       "error": director_note}},
+                )
+                plan = None
+
+    elif not deps.settings.ai_director_enabled:
+        director_note = "ai_director_enabled=false"
+
+    if plan is None:
+        from ..director.generate import make_default_plan
+
+        plan = make_default_plan(candidate)
+        plan_fingerprint = plan.fingerprint()
+
+    # Every key is ``director_``-prefixed on purpose: meta is merged by
+    # ``set_stage_output`` and the downstream stages already own ``origin``,
+    # ``provider``, ``model``, ``prompt_id``/``prompt_version`` for the
+    # NARRATION provenance. Un-prefixed keys were silently overwritten there.
+    deps.shorts.set_stage_output(
+        short["id"],
+        meta={
+            "director_plan": plan.model_dump(mode="json"),
+            "director_fingerprint": plan_fingerprint,
+            "director_origin": origin,
+            "director_provider": plan.provider,
+            "director_model": plan.model,
+            "director_execution_id": plan.execution_id,
+            "director_prompt_id": plan.prompt_id,
+            "director_prompt_version": plan.prompt_version,
+            "director_shot_count": len(plan.shots),
+            "director_note": director_note,
+        },
+    )
+    deps.shorts.set_status(short["id"], "directing")
+    queue.complete(job.id, {
+        "short_id": short["id"],
+        "plan_id": plan.plan_id,
+        "fingerprint": plan_fingerprint,
+        "origin": origin,
+        "shots": len(plan.shots),
+    })
+    _chain(queue, short, "direct")
 
 
 def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -909,11 +1046,56 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     encoder_meta: dict[str, Any] = {"encoder": render_cfg.encoder}
     if gpu_fallback:
         encoder_meta["gpu_fallback"] = gpu_fallback
+    # Phase AI Director: multi-shot editorial plan (parsed FIRST, because a
+    # shot may ask for smart framing which then requires a reframing plan).
+    director_shots: list[Any] | None = None
+    director_meta: dict[str, Any] = {}
+    wants_smart = profile.layout is LayoutName.SMART
+    director_plan_raw = (short.get("meta") or {}).get("director_plan")
+    if director_plan_raw:
+        from ..director.model import DirectorPlan
+        from ..render.vertical import ShotRenderSpec
+
+        try:
+            director_plan = DirectorPlan.model_validate(director_plan_raw)
+            layout_map = {
+                "smart": LayoutName.SMART,
+                "full_bleed": LayoutName.FULL_BLEED,
+                "centered": LayoutName.CENTERED,
+                "top_bottom": LayoutName.TOP_BOTTOM,
+            }
+            shot_specs = [
+                ShotRenderSpec(
+                    start_s=sp.source_start_s,
+                    end_s=sp.source_end_s,
+                    layout=layout_map.get(
+                        sp.crop_strategy.value, LayoutName.CENTERED),
+                    transition=sp.transition_out,
+                    punch_in_scale=sp.punch_in_scale,
+                )
+                for sp in director_plan.shots
+            ]
+            # A single-shot plan is exactly the legacy behavior: render it the
+            # original single-window way (byte-identical output + fingerprint).
+            wants_smart = wants_smart or any(
+                s.layout is LayoutName.SMART for s in shot_specs)
+            director_shots = shot_specs if len(shot_specs) > 1 else None
+            director_meta = {
+                "director_plan_id": director_plan.plan_id,
+                "director_shots": len(shot_specs),
+                "director_multi_shot": len(shot_specs) > 1,
+                "director_fingerprint": (
+                    director_plan.fingerprint()
+                    if len(shot_specs) > 1 else ""),
+            }
+        except Exception:  # noqa: BLE001 — corrupt plan → render without shots
+            director_shots = None
+
     # Phase 5: smart framing (opt-in, now expressed as a layout). Any
     # problem falls back to centered.
     plan: ReframingPlan | None = None
     framing_meta: dict[str, Any] = {}
-    if profile.layout is LayoutName.SMART:
+    if wants_smart:
         plan, framing_meta = _smart_plan(job, short, candidate, source, deps)
 
     # Phase 6: burned captions (opt-in). When enabled the ASS sidecar MUST
@@ -959,6 +1141,9 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     }
     if plan is not None:
         fp_payload["reframing"] = plan.fingerprint
+    # Phase AI Director: director plan fingerprint joins the render fingerprint
+    if director_shots is not None:
+        fp_payload["director"] = director_meta.get("director_fingerprint", "")
     # Captions join the render fingerprint ONLY when enabled AND applied,
     # so a captions-off render keeps its exact Phase 5 fingerprint (and its
     # cached artifact) — the same promise Phase 5 makes for vision-off.
@@ -981,7 +1166,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short["id"], render_fingerprint=fp,
             output_path=str(existing_art),
             meta={"reused_path": str(existing_art), **framing_meta,
-                  **caption_meta_info, **encoder_meta})
+                  **caption_meta_info, **encoder_meta, **director_meta})
         deps.shorts.set_status(short["id"], "rendering")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
@@ -1003,6 +1188,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             subtitle_ass_path=caption_ass,
             subtitle_font_dir=deps.settings.caption_font_dir or None,
             layout=profile.layout,
+            shots=director_shots,
         )
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
@@ -1019,12 +1205,12 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
         meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta},
+              **caption_meta_info, **encoder_meta, **director_meta},
     )
     deps.shorts.set_stage_output(
         short["id"], render_fingerprint=fp, output_path=str(out_path),
         meta={"checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta})
+              **caption_meta_info, **encoder_meta, **director_meta})
     deps.shorts.set_status(short["id"], "rendering")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(out_path)})
@@ -1122,6 +1308,7 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 # ---------------------------------------------------------------------------
 
 _HANDLERS: dict[str, Callable[[Job, JobQueue, ShortDeps], None]] = {
+    "direct": _h_direct,
     "narrate": _h_narrate,
     "time": _h_time,
     "tts": _h_tts,
@@ -1210,8 +1397,14 @@ def enqueue_short(
     queue: JobQueue,
     short: dict[str, Any],
 ) -> Job:
-    """Enqueue the narrate stage for an already-persisted short row."""
-    return enqueue_short_from(queue, short, "narrate")
+    """Enqueue the first pipeline stage for an already-persisted short row.
+
+    Starts at ``SHORT_STAGE_ORDER[0]`` (``direct``) so the AI Director plans the
+    edit before narration is written; the stage chains onward from there. When
+    ``ai_director_enabled=false`` the ``direct`` stage records the default
+    single-shot plan and the render path stays the legacy single-window one.
+    """
+    return enqueue_short_from(queue, short, SHORT_STAGE_ORDER[0])
 
 
 def enqueue_short_from(
@@ -1221,9 +1414,9 @@ def enqueue_short_from(
 ) -> Job:
     """Enqueue a specific stage for an already-persisted short row.
 
-    ``enqueue_short`` is the common case (start at ``narrate``); the edit-script
-    path uses this to begin at ``time`` after pre-seeding an edited narration,
-    so only downstream stages recompute.
+    ``enqueue_short`` is the common case (start at the first stage); the
+    edit-script path uses this to begin at ``time`` after pre-seeding an edited
+    narration, so only downstream stages recompute.
     """
     key = f"short:{short['id']}:{stage}"
     return queue.enqueue(

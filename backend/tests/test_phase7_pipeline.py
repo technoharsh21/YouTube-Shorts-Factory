@@ -308,9 +308,11 @@ class TestVersioning:
             q, shorts, short_completed,
             requested_changes="Make the hook punchier.")
         assert new_row["meta"]["version"]["version_number"] == 2
-        assert new_row["status"] == "pending"       # narrate stage enqueued
+        assert new_row["status"] == "pending"       # pipeline re-entered
         assert job.input["short_id"] == new_row["id"]
-        assert job.type == "narrate"
+        # A new version has no stored plan, so it re-plans the edit from
+        # scratch (reviewer feedback included) instead of reusing v1's cut.
+        assert job.type == "direct"
 
     def test_edit_script_starts_at_narrating(self, db, settings, short_completed):
         shorts = ShortRepository(db)

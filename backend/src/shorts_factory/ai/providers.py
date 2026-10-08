@@ -263,6 +263,8 @@ class MockProvider:
 
         if "voiceover narration" in system:
             return self._narration(user)
+        if "DirectorPlan" in system:
+            return self._director(user)
 
         # Parse only the structured payload (after the "Candidates:"
         # marker), not the whole prompt — the schema sample in the prompt
@@ -336,6 +338,73 @@ class MockProvider:
             "candidate_id": cid,
             "segments": segments,
             "notes": "MOCK PROVIDER — placeholder narration, no real model was called.",
+        })
+
+
+    #: Deterministic editorial beats (purpose, rationale) — placeholder copy,
+    #: honest about being mock. Shot boundaries come from the REAL candidate
+    #: window in the prompt; the mock never invents footage outside it.
+    _DIRECTOR_BEATS: tuple[tuple[str, str], ...] = (
+        ("hook", "Open on the strongest image inside the candidate window."),
+        ("action", "Stay on the action while the point develops."),
+        ("payoff", "Close on the moment that reframes the setup."),
+    )
+
+    def _director(self, user: str) -> str:
+        """Deterministic mock DirectorPlan over the real candidate window."""
+        import re
+
+        marker = user.rfind(
+            "Candidate moment with transcript and signals (data):")
+        scope = user[marker:] if marker != -1 else user
+        cid_m = re.search(r'"candidate_id"\s*:\s*"([^"]+)"', scope)
+        start_m = re.search(r'"start_s"\s*:\s*(-?\d+(?:\.\d+)?)', scope)
+        end_m = re.search(r'"end_s"\s*:\s*(-?\d+(?:\.\d+)?)', scope)
+        if not (cid_m and start_m and end_m):
+            return json.dumps(
+                {"notes": "mock: no candidate window — cannot plan shots"})
+        cid = cid_m.group(1)
+        start, end = float(start_m.group(1)), float(end_m.group(1))
+        if end <= start or "<" in cid:
+            return json.dumps(
+                {"notes": "mock: candidate window invalid — cannot plan shots"})
+
+        n = len(self._DIRECTOR_BEATS)
+        step = (end - start) / n
+        shots: list[dict[str, Any]] = []
+        for i, (purpose, why) in enumerate(self._DIRECTOR_BEATS):
+            stop = end if i == n - 1 else start + (i + 1) * step
+            shots.append({
+                "shot_id": f"m{i + 1}",
+                "source_start_s": round(start + i * step, 3),
+                "source_end_s": round(stop, 3),
+                "purpose": purpose,
+                "narration_segment_id": f"m{i + 1}",
+                "emphasis": "none",
+                "transition_out": "",
+                # Sharp full-bleed framing: the mock has no tracking data, so
+                # it never claims a subject-aware crop.
+                "crop_strategy": "full_bleed",
+                "punch_in_scale": 1.0,
+                "rationale": why,
+            })
+        total = round(sum(
+            s["source_end_s"] - s["source_start_s"] for s in shots), 3)
+        return json.dumps({
+            "hook": "This moment hides one detail that changes how the rest reads.",
+            "story_arc": "Set the moment, hold on the action, land the reframing.",
+            "payoff": "The quiet detail at the end reframes everything before it.",
+            "ending": "Hold on it a second longer than feels comfortable.",
+            "shots": shots,
+            "caption_plan": [
+                {"segment_id": f"m{i + 1}", "display_grouping": "",
+                 "position": "lower-middle", "emphasis": "none"}
+                for i in range(n)
+            ],
+            "narration_aligned": True,
+            "default_crop": "full_bleed",
+            "planned_duration_s": total,
+            "notes": "MOCK PROVIDER — placeholder edit, no real model was called.",
         })
 
 

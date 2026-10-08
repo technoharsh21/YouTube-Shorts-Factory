@@ -51,6 +51,33 @@ type Version = {
   lineage: string[];
 };
 
+type DirectorShot = {
+  shot_id: string;
+  source_start_s: number;
+  source_end_s: number;
+  purpose: string;
+  crop_strategy: string;
+  punch_in_scale: number;
+  transition_out: string;
+  rationale: string;
+};
+
+type DirectorPlan = {
+  schema_version: number;
+  plan_id: string;
+  hook: string;
+  story_arc: string;
+  payoff: string;
+  ending: string;
+  shots: DirectorShot[];
+  default_crop: string;
+  planned_duration_s: number;
+  provider: string;
+  model: string;
+  prompt_id: string;
+  prompt_version: number;
+};
+
 type Short = {
   id: string;
   project_id: string;
@@ -69,6 +96,8 @@ type Short = {
     thumbnail?: Record<string, unknown>;
     review?: Review;
     version?: Version;
+    director_plan?: DirectorPlan;
+    director_fingerprint?: string;
   } | null;
   created_at: string;
   updated_at: string;
@@ -768,6 +797,8 @@ export default function ShortDetailClient({
   const validation = short.meta?.validation;
   const captions = short.meta?.captions;
   const thumbnail = short.meta?.thumbnail;
+  const dirPlan = short.meta?.director_plan;
+  const dirFp = short.meta?.director_fingerprint?.slice(0, 8);
 
   const canReview =
     short.status === "completed" && review?.status !== "approved";
@@ -925,7 +956,85 @@ export default function ShortDetailClient({
       {/* ---- Review tab ---- */}
       {tab === "review" && (
         <div>
-          {/* Metadata row */}
+          {/* AI Director edit plan — visible editorial decisions */}
+          {dirPlan && (
+            <Details title={`Edit Plan${dirFp ? ` · ${dirFp}` : ""} · ${dirPlan.shots.length} shots · ${dirPlan.planned_duration_s.toFixed(1)}s`}>
+              <div style={{ display: "grid", gap: 10, fontSize: 13 }}>
+                {dirPlan.hook && (
+                  <div>
+                    <div style={{ color: "var(--text-2)", marginBottom: 2 }}>HOOK</div>
+                    <div style={{ fontWeight: 500, fontStyle: "italic", color: "var(--text-1)" }}>
+                      "{dirPlan.hook}"
+                    </div>
+                  </div>
+                )}
+                {dirPlan.story_arc && (
+                  <div>
+                    <div style={{ color: "var(--text-2)", marginBottom: 2 }}>STORY ARC</div>
+                    <div>{dirPlan.story_arc}</div>
+                  </div>
+                )}
+                {dirPlan.payoff && (
+                  <div>
+                    <div style={{ color: "var(--text-2)", marginBottom: 2 }}>PAYOFF</div>
+                    <div>{dirPlan.payoff}</div>
+                  </div>
+                )}
+                <div>
+                  <div style={{ color: "var(--text-2)", marginBottom: 4 }}>
+                    SHOTS ({dirPlan.shots.length})
+                  </div>
+                  {dirPlan.shots.map((s, i) => (
+                    <div
+                      key={s.shot_id}
+                      style={{
+                        display: "flex",
+                        gap: 8,
+                        alignItems: "baseline",
+                        padding: "3px 0",
+                        borderTop: i > 0 ? "1px solid var(--border)" : undefined,
+                      }}
+                    >
+                      <span style={{ color: "var(--text-3)", minWidth: 22 }}>{i + 1}.</span>
+                      <span style={{
+                        minWidth: 64,
+                        fontSize: 11,
+                        textTransform: "uppercase",
+                        letterSpacing: "0.04em",
+                        color: "var(--accent, #4f8ef7)",
+                      }}>{s.purpose}</span>
+                      <span style={{ color: "var(--text-2)", minWidth: 90, fontFamily: "monospace", fontSize: 12 }}>
+                        {s.source_start_s.toFixed(1)}–{s.source_end_s.toFixed(1)}s
+                      </span>
+                      <span style={{ flex: 1, color: "var(--text-3)", fontSize: 12 }}>
+                        {s.crop_strategy}
+                        {s.punch_in_scale > 1 ? ` · ${s.punch_in_scale.toFixed(1)}×` : ""}
+                        {s.transition_out ? ` · ${s.transition_out}→` : ""}
+                      </span>
+                      {s.rationale && (
+                        <span style={{ color: "var(--text-4)", fontSize: 11, fontStyle: "italic" }}>
+                          {s.rationale}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {dirPlan.ending && (
+                  <div>
+                    <div style={{ color: "var(--text-2)", marginBottom: 2 }}>ENDING</div>
+                    <div>{dirPlan.ending}</div>
+                  </div>
+                )}
+                <div style={{ color: "var(--text-4)", fontSize: 11, borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                  {dirPlan.provider !== "none"
+                    ? `${dirPlan.provider} / ${dirPlan.model} · ${dirPlan.prompt_id} v${dirPlan.prompt_version}`
+                    : "AI Director disabled — single-shot fallback"}
+                </div>
+              </div>
+            </Details>
+          )}
+
+          {/* Technical metadata */}
           <Details title="Technical details">
           <table style={{ fontSize: 13, width: "100%" }}>
             <tbody>

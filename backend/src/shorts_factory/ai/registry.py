@@ -90,4 +90,5 @@ def load_prompt(relative_path: str) -> PromptSpec:
 
 #: The prompt used by the Phase 3 evaluation stage.
 EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v1.md"
-NARRATE_PROMPT_PATH = "moment-narration/generate-v1.md"
+NARRATE_PROMPT_PATH = "moment-narration/generate-v2.md"
+DIRECTOR_PROMPT_PATH = "ai-director/generate-v1.md"
