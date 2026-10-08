@@ -365,6 +365,11 @@ class Settings(BaseSettings):
     # API
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8750, ge=1, le=65535)
+    # Comma-separated browser origins allowed to call the API (the web app
+    # runs on a different port, so these are genuinely cross-origin).
+    api_cors_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000"
+    )
 
     @field_validator("log_level")
     @classmethod
@@ -373,6 +378,10 @@ class Settings(BaseSettings):
         if upper not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError(f"invalid log_level: {v!r}")
         return upper
+
+    def cors_origins(self) -> list[str]:
+        """Allowed browser origins, parsed from ``api_cors_origins``."""
+        return [o.strip() for o in self.api_cors_origins.split(",") if o.strip()]
 
     def caption_grouping(self) -> CaptionGroupingConfig:
         """Grouping limits as typed, validated config (lazy import: the

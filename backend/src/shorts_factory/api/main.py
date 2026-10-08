@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from ..config import Settings, get_settings
 from ..db.database import Database
@@ -71,6 +72,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+    # The web app runs on its own port, so every browser call is
+    # cross-origin. Only the configured origins get through; the API
+    # itself is unauthenticated and stays bound to 127.0.0.1 by default.
+    origins = settings.cors_origins()
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            # Chrome sends Access-Control-Request-Private-Network on
+            # localhost→127.0.0.1 preflights; rejecting it surfaces in the
+            # browser as a CORS error. The API is loopback-only by default.
+            allow_private_network=True,
+            # fetch() reads the filename from this header on downloads
+            expose_headers=["Content-Disposition", "Content-Length"],
+        )
     app.include_router(router)
     from .ai_routes import _ai
     from .product_routes import router as product_router

@@ -84,3 +84,6 @@ htmlcov/
 /*.wav
 /*.ass
 /*.srt
+
+# Playwright MCP browser artifacts
+.playwright-mcp/
