@@ -16,7 +16,10 @@ dependencies = [
   "cryptography>=42",
   "faster-whisper>=1.2",
   # faster-whisper 1.2 passes `metadata_errors=` to av.open(); PyAV 15+ removed it.
-  "av>=12,<15",
+  # Upper bound 14.2: av 14.3+/14.4 ship NO cp312 manylinux wheels (source-only,
+  # needs pkg-config + FFmpeg dev libs) — exact-pin the last wheel-released 14.x
+  # so `uv pip install -e .` works reproducibly (verified 2026-10-07).
+  "av==14.2.0",
   "scenedetect>=0.6.4",
   "opencv-python-headless>=4.10",
 ]

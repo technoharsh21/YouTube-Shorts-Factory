@@ -108,15 +108,18 @@ def _must_break(current: list[TimedWord], w: TimedWord,
     chars = sum(len(t.text) for t in current) + len(current)  # spaces
     if chars + 1 + len(w.text) > cfg.max_chars:
         return True
-    return w.end_s - current[0].start_s > cfg.max_duration_s + 1e-9
+    if w.end_s - current[0].start_s > cfg.max_duration_s + 1e-9:
+        return True
+    # Width guarantee: adding this word must not force a display line (of
+    # more than one word) wider than the per-line budget — the renderer's
+    # safe-area check would reject the whole caption document otherwise.
+    # A single word longer than the budget is allowed alone on its line
+    # (words are never broken).
+    lines = wrap_lines([t.text for t in current] + [w.text], cfg)
+    return any(len(ln) > cfg.line_chars and " " in ln for ln in lines)
 
 
-def wrap_lines(texts: list[str], cfg: CaptionGroupingConfig) -> list[str]:
-    """Wrap caption words into ≤ max_lines lines. Budget per line widens to
-    ``ceil(total / max_lines)`` when needed so the line cap is guaranteed
-    (barring one word longer than any line)."""
-    total = sum(len(t) for t in texts) + len(texts) - 1
-    budget = max(cfg.line_chars, -(-total // cfg.max_lines))
+def _greedy_wrap(texts: list[str], budget: int) -> list[str]:
     lines: list[str] = []
     cur: list[str] = []
     cur_len = 0
@@ -130,8 +133,30 @@ def wrap_lines(texts: list[str], cfg: CaptionGroupingConfig) -> list[str]:
             cur_len += add
     if cur:
         lines.append(" ".join(cur))
-    if len(lines) > cfg.max_lines:  # defensive: should not happen
-        head = lines[: cfg.max_lines - 1]
-        tail = " ".join(lines[cfg.max_lines - 1:])
-        lines = head + [tail]
     return lines
+
+
+def wrap_lines(texts: list[str], cfg: CaptionGroupingConfig) -> list[str]:
+    """Wrap caption words into ≤ max_lines lines.
+
+    Finds the SMALLEST per-line budget that yields at most ``max_lines``
+    lines (never below ``line_chars``, never below the longest single word).
+    The old implementation blindly merged the overflow tail into the last
+    line, which could produce a line wider than the render safe area — the
+    budget search guarantees both the line cap and the line-width budget.
+    """
+    if not texts:
+        return []
+    total = sum(len(t) for t in texts) + len(texts) - 1
+    longest = max(len(t) for t in texts)
+    lo = max(cfg.line_chars, longest)
+    if total <= lo:
+        return [" ".join(texts)]
+    hi = total
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if len(_greedy_wrap(texts, mid)) <= cfg.max_lines:
+            hi = mid
+        else:
+            lo = mid + 1
+    return _greedy_wrap(texts, lo)

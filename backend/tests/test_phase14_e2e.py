@@ -287,8 +287,8 @@ def run_flow(root: Path, source: Path,
     assert arts.latest_for_source(source_id, "scene-list") is not None
 
     # 4. candidate run: generate→dedup→evaluate(mock AI)→score→rank
-    req = ShortRequirements(count=3, min_duration_s=1.5,
-                            max_duration_s=4.0, language="en")
+    req = ShortRequirements(count=3, min_duration_s=3.0,
+                            max_duration_s=6.0, language="en")
     run = CandidateRunRepository(db).create(
         project_id=project.id, source_id=source_id,
         source_sha256=imported.source.sha256 or "",

@@ -379,6 +379,14 @@ class Settings(BaseSettings):
         subtitles package depends on this module)."""
         from shorts_factory.subtitles.model import CaptionGroupingConfig
 
+        style = self.caption_style()
+        # Clamp the per-line char budget to what physically fits the safe
+        # area at the configured style — otherwise the validator rejects
+        # captions the grouper was told to build (Phase Core fix).
+        available = self.render_width - style.margin_left - style.margin_right
+        max_allowed = max(
+            min(available, style.max_width_ratio * self.render_width), 0.0)
+        safe_chars = int(max_allowed // (style.font_size * style.char_width_factor))
         return CaptionGroupingConfig(
             max_words=self.caption_max_words,
             max_chars=self.caption_max_chars,
@@ -386,7 +394,7 @@ class Settings(BaseSettings):
             min_duration_s=self.caption_min_duration_s,
             max_lines=self.caption_max_lines,
             silence_gap_s=self.caption_silence_gap_s,
-            line_chars=self.caption_line_chars,
+            line_chars=max(min(self.caption_line_chars, safe_chars), 1),
         )
 
     def caption_style(self) -> CaptionStyle:

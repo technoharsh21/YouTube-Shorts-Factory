@@ -386,6 +386,82 @@ class TestGenerateNarration:
         assert "prompt_id" in outcome.metadata
 
 
+class TestWordBudgetEnforcement:
+    """The prompt states a word budget and validation ENFORCES it (Phase Core):
+    an overlong script is retried with feedback instead of sailing through to
+    fail at the timing stage after other stages already ran."""
+
+    @staticmethod
+    def _cid(user: str) -> str:
+        import re
+        matches = re.findall(r'"candidate_id"\s*:\s*"([^"]+)"', user)
+        return next((m for m in reversed(matches) if "<" not in m), "")
+
+    class _AlwaysOverlong:
+        name = "overlong"
+
+        def __init__(self, cid_fn):
+            self._cid_fn = cid_fn
+            self.calls = 0
+
+        def complete(self, system: str, user: str) -> str:
+            self.calls += 1
+            return json.dumps({
+                "candidate_id": self._cid_fn(user),
+                "segments": [{
+                    "segment_id": "s1", "role": "hook",
+                    # 100 words — far over any short-window budget.
+                    "text": " ".join(f"word{i}" for i in range(100)),
+                }],
+            })
+
+    class _OverlongThenFit:
+        name = "overlong-then-fit"
+
+        def __init__(self, cid_fn):
+            self._cid_fn = cid_fn
+            self.calls = 0
+
+        def complete(self, system: str, user: str) -> str:
+            self.calls += 1
+            failed_before = "FAILED validation" in user
+            text = (
+                "A tight hook. Then the payoff."
+                if failed_before
+                else " ".join(f"word{i}" for i in range(100))
+            )
+            return json.dumps({
+                "candidate_id": self._cid_fn(user),
+                "segments": [{"segment_id": "s1", "role": "hook", "text": text}],
+            })
+
+    def test_overlong_always_fails_at_narrate_not_timing(self):
+        cand = make_candidate(duration_s=8.0)  # budget = ceil(8*190/60) = 26
+        reqs = ShortRequirements.model_validate({})
+        provider = self._AlwaysOverlong(self._cid_fn)
+        outcome = generate_narration(
+            cand, reqs, provider, provider_model="x", max_retries=1,
+        )
+        assert provider.calls == 2  # initial + one retry with feedback
+        assert outcome.script is None
+        assert outcome.error is not None
+        assert "too long" in outcome.error
+
+    def test_overlong_retried_with_feedback_then_accepted(self):
+        cand = make_candidate(duration_s=8.0)
+        reqs = ShortRequirements.model_validate({})
+        provider = self._OverlongThenFit(self._cid_fn)
+        outcome = generate_narration(
+            cand, reqs, provider, provider_model="x", max_retries=2,
+        )
+        assert outcome.error is None
+        assert outcome.script is not None
+        assert outcome.attempts == 2
+        assert outcome.script.word_count <= 26
+
+    _cid_fn = _cid
+
+
 class TestDisabledNarration:
     def test_returns_disabled_script(self):
         cand = make_candidate(duration_s=8.0)

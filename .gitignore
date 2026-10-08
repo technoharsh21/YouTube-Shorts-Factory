@@ -56,3 +56,8 @@ Thumbs.db
 
 # Third-party reference repos — read-only, never vendored
 references/
+
+# Model caches downloaded at runtime (faster-whisper local_dir)
+models--*/
+.locks/
+CACHEDIR.TAG

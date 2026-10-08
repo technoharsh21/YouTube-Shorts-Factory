@@ -780,6 +780,22 @@ export default function ShortDetailClient({
             src={`${API}/shorts/${shortId}/media/video`}
             style={{ width: "100%", maxWidth: 480, background: "#000" }}
           />
+          <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+            <a
+              className="btn"
+              href={`${API}/shorts/${shortId}/media/video`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open Video
+            </a>
+            <a
+              className="btn secondary"
+              href={`${API}/shorts/${shortId}/media/video?download=1`}
+            >
+              Download MP4
+            </a>
+          </div>
           {thumbnail ? (
             <img
               src={`${API}/shorts/${shortId}/media/thumbnail`}

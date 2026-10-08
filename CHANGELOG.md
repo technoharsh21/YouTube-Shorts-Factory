@@ -1,6 +1,56 @@
 # Changelog
 
 
+## Phase Core — Complete Local Short Factory E2E (2026-10-08)
+
+Fixed:
+- **Fresh-environment install was broken**: `av>=12,<15` resolved to PyAV
+  14.3/14.4 which ship no cp312 manylinux wheels, so `pip install -e
+  "backend[dev]"` died in a source build ("pkg-config is required for
+  building PyAV"). Pinned `av==14.2.0` (last wheel-rich release satisfying
+  faster-whisper's `av>=11`; PyAV 15 removed `metadata_errors`).
+- **AI gateway misconfigured**: `SSF_AI_BASE_URL` pointed at the gateway's
+  `/anthropic` path, which 404s for `/chat/completions`; corrected to the
+  OpenAI-compatible `/openai/v1` path. No code or credential changes — the
+  existing routed provider abstraction now reaches the hosted Qwen model and
+  the real model performs both candidate evaluation and narration.
+- **Download produced no file dialog**: `GET /shorts/{id}/media/video` now
+  accepts `?download=1` and responds with
+  `Content-Disposition: attachment; filename="short-<id>.mp4"` (filename
+  sanitized; path confinement unchanged).
+- **Project checklist showed aspirational steps**: Batch/Review/Publish steps
+  were hard-wired to "not started". They now derive from real batch status,
+  real short status and the server's `/shorts/{id}/publishable` verdict.
+- Stale aspirational README text replaced (setup commands that actually work
+  — uv-based, no bare pip in `.venv` — AI env vars, real flow, artifact
+  locations, download, opt-in real E2E, limitations).
+
+Changed:
+- `SSF_CAPTIONS_ENABLED`/`SSF_THUMBNAILS_ENABLED` default-on in local `.env`;
+  Piper executable + vendored `en_US-lessac-medium` voice wired via env.
+
+Added:
+- `tests/test_phase_core_e2e.py` — full local flow with real FFmpeg + real
+  Piper + real API download (mock AI for determinism), plus opt-in
+  `SSF_REAL_AI_E2E=1` tests: provider health check, direct real-AI narration
+  probe (asserts `origin=generated`, real provider, no transcript copy), and
+  the **complete real-AI pipeline** (real eval + real narration → MP4 on
+  disk with provenance).
+- `tests/test_phase_core_failure_modes.py` — 7 integration-boundary failure
+  tests: AI unavailable → failed (never silent Mock), malformed AI JSON →
+  retried then honest failure with attempt accounting, broken Piper →
+  actionable `TTS:` error, FFmpeg render error → `render:` failure with no
+  output recorded, corrupt render output → `validation:` failure, missing
+  output file → refused, captions-enabled-without-artifacts → refuses to
+  render uncaptioned.
+- Short detail page exposes **Open Video** and **Download MP4**.
+
+Verification: 888 passed / 5 skipped; ruff + mypy --strict (130 files) + tsc
++ `pnpm build` clean; live HTTP run against the real api+worker produced a
+1080x1920@30 h264+aac MP4, approved, publishable, ffprobe-verified after
+download. Full details: `PHASE_CORE_LOCAL_E2E_REPORT.md`.
+
+
 ## Phase 14 — Full Product UI + Dashboard + Renderer Architecture (2026-10-07)
 
 Added:

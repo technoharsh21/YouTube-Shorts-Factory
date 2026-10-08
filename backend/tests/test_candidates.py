@@ -990,3 +990,59 @@ class TestPhase1Regression:
         assert s.ai_provider == "none"
         assert s.candidate_target_duration_s == 30.0
         assert s.candidate_dedup_iou_threshold == 0.6
+
+
+# ---------------------------------------------------------------------------
+# Phase Core fix: run requirements must NARROW the window bounds
+# ---------------------------------------------------------------------------
+
+class TestWindowRequirementsNarrowing:
+    """A run asking for max 20s must never yield 34s candidates — the
+    requirements used to be loaded and silently ignored by windowing, which
+    made every narration overflow its window and fail at the timing stage."""
+
+    def test_requirements_narrow_window_config(self) -> None:
+        from shorts_factory.config import Settings
+        from shorts_factory.pipeline.candidates import _window_config
+
+        s = Settings(_env_file=None)
+        base = _window_config(s)
+        req = ShortRequirements(min_duration_s=8.0, max_duration_s=20.0)
+        cfg = _window_config(s, req)
+        assert cfg.max_duration_s == min(20.0, base.max_duration_s)
+        assert cfg.min_duration_s == 8.0
+        assert cfg.min_duration_s < cfg.max_duration_s
+        assert cfg.min_duration_s <= cfg.target_duration_s <= cfg.max_duration_s
+        assert cfg.overlap_s < cfg.min_duration_s
+
+    def test_requirements_never_widen_global_bounds(self) -> None:
+        from shorts_factory.config import Settings
+        from shorts_factory.pipeline.candidates import _window_config
+
+        s = Settings(_env_file=None)
+        base = _window_config(s)
+        req = ShortRequirements(min_duration_s=10.0, max_duration_s=180.0)
+        cfg = _window_config(s, req)
+        assert cfg.max_duration_s <= base.max_duration_s
+        assert cfg.min_duration_s < cfg.max_duration_s
+        assert cfg.min_duration_s <= cfg.target_duration_s <= cfg.max_duration_s
+
+    def test_generated_windows_respect_narrowed_max(self) -> None:
+        from shorts_factory.candidates import windows as wmod
+        from shorts_factory.config import Settings
+        from shorts_factory.pipeline.candidates import _window_config
+
+        s = Settings(_env_file=None)
+        req = ShortRequirements(min_duration_s=8.0, max_duration_s=20.0)
+        cfg = _window_config(s, req)
+        segs = [
+            {"id": f"s{i}", "start": i * 6.0, "end": i * 6.0 + 5.5,
+             "text": f"segment number {i}"}
+            for i in range(8)  # 48s of transcript
+        ]
+        wins = wmod.generate_windows(_transcript(segs), None, cfg)
+        assert wins, "expected windows from 48s of transcript"
+        for w in wins:
+            assert w.duration_s <= cfg.max_duration_s + 1e-6, (
+                f"window {w.start_s}-{w.end_s} exceeds requested max "
+                f"{cfg.max_duration_s}")

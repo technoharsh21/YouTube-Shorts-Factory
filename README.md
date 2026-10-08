@@ -1,71 +1,175 @@
 # YouTube Shorts Factory
 
-Local-first pipeline: long videos → analysis → candidate moments → AI
-selection → narration → TTS → vertical render → review → YouTube.
-UI: Next.js. Backend: Python FastAPI API + persistent-queue worker.
-Status: Phase 1 foundation complete — see `PROJECT_STATUS.md`,
-`ARCHITECTURE.md`, `docs/adr/`.
+Local-first pipeline: long videos → analysis (transcript + scenes) → candidate
+moments → AI evaluation → selection → **original AI narration** → TTS →
+captions → thumbnail → vertical 9:16 render → validation → human review →
+approved final MP4 (saved locally). Optional YouTube scheduling.
+
+UI: Next.js (14 routes). Backend: FastAPI API + persistent-queue worker.
+SQLite (WAL). All media stays on your machine.
+
+Status: Phase Core complete — the full local flow produces a real, playable,
+validated 1080x1920 MP4. See `PHASE_CORE_LOCAL_E2E_REPORT.md`,
+`PROJECT_STATUS.md`, `ARCHITECTURE.md`, `docs/adr/`.
 
 ## Requirements
 
-- Python 3.12, Node ≥ 20 + pnpm, FFmpeg (Phase 2+). No GPU required for the
-  current phases.
+- Python 3.12, Node ≥ 20 + pnpm
+- FFmpeg + ffprobe on PATH (`ffmpeg -version`)
+- No GPU required (CPU int8 Whisper, CPU x264 rendering)
 
 ## Setup
 
 ```bash
-# Python venv (repo root)
-python3.12 -m venv .venv
-.venv/bin/pip install -e "backend[dev]"
+# Python venv — the ONLY supported way to install backend deps (no pip in .venv):
+uv venv .venv --python 3.12                       # or: python3.12 -m venv .venv
+uv pip install --python .venv/bin/python -e "backend[dev]"
+
+# Piper TTS (offline neural voice) + voice model
+uv pip install --python .venv/bin/python piper-tts
+python -m piper.download_voices en_US-lessac-medium \
+    --data-dir runtime/piper-voices        # writes runtime/piper-voices/en_US-lessac-medium.onnx
+# in .env: SSF_TTS_PROVIDER=piper
+#          SSF_PIPER_EXECUTABLE=<venv>/bin/piper   (bare "piper" works if it is on PATH)
+#          SSF_PIPER_MODEL=runtime/piper-voices/en_US-lessac-medium.onnx
+
+# faster-whisper model: downloaded automatically to the HuggingFace cache on
+# first analysis (SSF_WHISPER_MODEL=base by default), or pre-seed it and set
+# SSF_WHISPER_MODEL_DIR.
 
 # Web app
 pnpm install
 
-# Config (optional — defaults work out of the box)
-cp .env.example .env   # edit values; never commit .env
+# Config (copy, then edit — .env is gitignored, never commit it)
+cp .env.example .env
 ```
+
+Dependency note: `av==14.2.0` is pinned in `backend/pyproject.toml` — PyAV
+14.3+ ships no cp312 wheels and breaks fresh installs (source build fails on
+pkg-config/FFmpeg headers). Do not bump it casually.
+
+## AI provider (hosted Qwen-compatible gateway)
+
+The pipeline uses ONE routed AI abstraction (Phase 13 `AIRouter`) —
+`qwen` / `webelight` / `openai-compatible` all resolve to the
+OpenAI-compatible streaming provider. No provider is hard-coded in code, and
+production never silently falls back to Mock: the provider name and model are
+recorded in every short's provenance.
+
+```ini
+# .env
+SSF_AI_PROVIDER=qwen
+SSF_AI_BASE_URL=https://ai-gateway-api.webelight.co.in/openai/v1   # OpenAI-compatible path (NOT /anthropic)
+SSF_AI_MODEL=<model name on your gateway>
+SSF_AI_API_KEY=<your gateway key>            # secret — never logged, never committed
+SSF_AI_FALLBACK_ENABLED=true                 # Phase 13 deterministic fallback chains
+```
+
+Check it from the UI (`/settings` → AI health) or:
+
+```bash
+curl -s localhost:8750/ai/health
+```
+
+`SSF_AI_PROVIDER=mock` exists for tests only; `/ai/health` and provenance make
+the active provider explicit.
 
 ## Run (three processes)
 
 ```bash
-# 1. Database + storage initialize automatically on first start.
-# 2. API (http://127.0.0.1:8750, docs at /docs)
-.venv/bin/ssf-api
-
-# 3. Worker (claims jobs from the persistent queue)
-.venv/bin/ssf-worker        # SSF_WORKER_ID env var names it
-
-# 4. Web UI (http://localhost:3000)
-pnpm web
+.venv/bin/ssf-api          # http://127.0.0.1:8750  (docs at /docs)
+.venv/bin/ssf-worker       # claims jobs from the persistent queue
+pnpm web                   # UI at http://localhost:3000
 ```
 
-Jobs prove the queue: `curl -X POST localhost:8750/jobs/ -H 'content-type: application/json' -d '{"type":"test.echo","input_data":{"msg":"hi"}}'`
-Other test types: `test.fail` (retries then FAILED), `test.sleep` (seconds in
-input; cancellable). Kill the worker mid-job and restart it — stale jobs are
-requeued.
+## Using the Short Factory (the real flow)
 
-## Tests / lint / types
+1. UI → **New project** → **Import video** (pick a local file; it is copied
+   into `storage/media/projects/<id>/` — originals are never modified).
+2. Click **Analyze**: validate → metadata → audio extract → faster-whisper
+   transcript → PySceneDetect scenes. Progress is live in the UI.
+3. **Find candidate moments**: set count / min-max duration / topic / tone.
+   The configured AI provider scores and ranks every candidate.
+4. **Create Shorts** (batch): pick the run, request N shorts. Each short runs
+   narrate → time → TTS → compose → caption → thumbnail → render → validate.
+5. **Review** the short (preview plays in the UI): start review, tick the
+   checklist, **Approve**. Approval is server-enforced — critical checklist
+   items must be true.
+6. **Download / open the MP4**: on the short page use *Open Video* or
+   *Download MP4* (served from the path-confined media endpoint,
+   `GET /shorts/{id}/media/video?download=1`).
+
+Where artifacts live:
+
+| What | Path |
+|---|---|
+| Final MP4 | `storage/media/projects/<project>/renders/short_<id>.mp4` |
+| Narration WAV, captions (`.ass`/`.srt`), thumbnail | under `storage/media/projects/<project>/` |
+| Database | `storage/shorts_factory.db` (SQLite, WAL) |
+
+## Tests / lint / types / build
 
 ```bash
-cd backend && ../.venv/bin/python -m pytest        # 60 tests
-cd backend && ../.venv/bin/ruff check src tests    # lint
-cd backend && ../.venv/bin/mypy src                # strict types
-pnpm web:typecheck                                 # web types
+cd backend && ../.venv/bin/python -m pytest            # ~888 tests
+~/.local/bin/ruff check backend/src backend/tests
+cd backend && ../.venv/bin/python -m mypy --strict src
+cd apps/web && npx tsc --noEmit && pnpm build
 ```
+
+### Real end-to-end tests (opt-in, they hit your real provider)
+
+```bash
+cd backend
+SSF_REAL_AI_E2E=1 ../.venv/bin/python -m pytest tests/test_phase_core_e2e.py -v -s
+```
+
+This runs: direct real-AI narration probe (asserts original commentary, no
+transcript copy), the **full real-AI pipeline** (real AI eval + real narration
++ real Piper + captions + thumbnail + render + validation + review/approve +
+HTTP download), and a provider health check. Without the flag these tests
+skip; the default `test_phase_core_e2e.py::test_full_local_short_factory_flow`
+still exercises real FFmpeg + real Piper + real API download with mock AI.
+
+Failure modes (AI unavailable, malformed AI JSON, TTS/FFmpeg failure, corrupt
+or missing render output, cancelled jobs, duplicate/retry idempotency) are
+covered in `backend/tests/test_phase_core_failure_modes.py` and the
+phase-4/6/7/13 suites.
 
 ## Layout
 
 ```text
-apps/web/          Next.js UI shell (placeholders)
+apps/web/              Next.js UI (14 routes)
 backend/src/shorts_factory/
-  config.py logging_setup.py models.py
-  db/          database.py (migrations) + repos.py
-  storage/     layout.py (project file tree)
-  jobs/        queue.py (persistent queue) runner.py (job contract)
-  api/         FastAPI app + routes
-  worker/      worker process
-backend/tests/     pytest suite (tmp_path only)
-prompts/           versioned AI prompt registry (empty until Phase 3)
-docs/adr/          architecture decision records
-references/        third-party repos — read-only, NOT vendored code
+  config.py            env-driven settings (.env, SSF_ prefix)
+  db/                  SQLite migrations + repositories
+  storage/             project file tree layout
+  jobs/                persistent queue (6-state, retries, cancel, idempotent)
+  media/               FFmpeg service, ingest, faster-whisper transcriber
+  candidates/          candidate generation + AI evaluation
+  narration/           original-commentary generation (hosted AI, validated)
+  tts/                 Piper adapter (argv-safe, offline)
+  subtitles/ render/   ASS captions, RenderProfile + vertical renderer
+  pipeline/            stage handlers (analysis, candidates, shorts)
+  batch/               multi-short batch selection + orchestration
+  review/              server-authoritative review/approval state machine
+  ai/                  provider abstraction + Phase 13 AIRouter + routing
+  api/ worker/         FastAPI app, routes, worker process
+  youtube/             scheduling (fake client default; real client opt-in)
+backend/tests/         pytest suite (tmp_path only; real FFmpeg where gated)
+prompts/               versioned AI prompt registry
+docs/adr/              architecture decision records
+runtime/piper-voices/  offline TTS voice models
+references/            third-party repos — read-only, NOT vendored code
 ```
+
+## Current limitations
+
+- Transcript-driven candidates: sources need clear speech (music-only videos
+  yield few candidates). VLM semantic understanding is implemented but not
+  wired into the default flow.
+- YouTube upload requires real Google OAuth (opt-in; `SSF_YT_CLIENT=fake`
+  exercises the full upload state machine offline).
+- Offline AI worker, batch analytics, and OpenShorts post-production are
+  implemented but deliberately outside the default flow.
+- Rendering is CPU x264 (1080x1920@30 CRF18 `slow`); NVENC policy exists but
+  falls back honestly when no GPU encoder is available.

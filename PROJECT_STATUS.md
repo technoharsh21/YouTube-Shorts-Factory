@@ -1,11 +1,47 @@
 # Project Status
 
 ## Current Phase
-Phase 14 — Full Product UI + Dashboard + Renderer Architecture (COMPLETE)
+Phase Core — Complete Local Short Factory E2E (COMPLETE)
 
 ## Current Task
-None. Phase 14 finished and verified; awaiting explicit instruction
-(expected next: PRODUCT COMPLETION AUDIT — do not start without it).
+None. Phase Core finished and verified: the full local flow (import → analyze
+→ candidates → REAL hosted-AI evaluation → REAL original narration → REAL
+Piper TTS → captions → thumbnail → 9:16 render → validation → review →
+approve) produces a real, playable, validated MP4 downloadable from the UI.
+Details: `PHASE_CORE_LOCAL_E2E_REPORT.md`.
+
+## Phase Core Summary (Complete Local Short Factory E2E) — COMPLETE
+
+Made the REAL local flow work reliably end-to-end without touching internal
+files or DB records.
+
+- **Environment repaired**: fresh-env install was broken (`av` 14.3+ has no
+  cp312 wheels) — pinned `av==14.2.0`; piper + voice model installed and
+  wired (`SSF_PIPER_EXECUTABLE`/`SSF_PIPER_MODEL`); captions + thumbnails
+  enabled in `.env`.
+- **AI**: fixed the Qwen gateway base URL to the OpenAI-compatible path
+  (`/openai/v1`); provider flows through the existing Phase 13 router — no
+  hard-coded provider, no secrets in code/logs/reports, real provider +
+  model recorded in every short's narration provenance. Verified real hosted
+  model performs evaluation AND original-commentary narration (no transcript
+  copy).
+- **Downloadable artifacts**: `GET /shorts/{id}/media/video?download=1` now
+  sends `Content-Disposition: attachment` (still path-confined); short pages
+  expose Open Video + Download MP4.
+- **Honest UI**: the project checklist now derives Batch/Review/Publish steps
+  from real batch, short, and publishable state instead of showing fixed
+  "not started" placeholders.
+- **Tests**: new `test_phase_core_e2e.py` (full pipeline w/ real FFmpeg +
+  real Piper; opt-in `SSF_REAL_AI_E2E=1` real-gateway full-AI flow, narration
+  probe, provider health) and `test_phase_core_failure_modes.py` (AI
+  unavailable, malformed AI JSON w/ retry accounting, TTS failure, FFmpeg
+  render failure, corrupt/missing render output, captions-cannot-be-silently-
+  skipped). Total: **888 passed, 5 skipped**; ruff, mypy --strict (130
+ files), tsc, production build all clean.
+- **Live proof**: drove the running API+worker over HTTP exactly as the UI
+  does — real flite-speech clip → real whisper analysis → real Qwen eval →
+  real narration/Piper/captions/thumbnail → full-quality 1080x1920@30 render
+  → validation → approve → publishable → MP4 downloaded and ffprobe-verified.
 
 ## Phase 14 Summary (Full Product UI + Dashboard + Renderer Architecture) — COMPLETE
 

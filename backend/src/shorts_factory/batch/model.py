@@ -50,11 +50,17 @@ BATCH_ITEM_STATUSES: frozenset[str] = frozenset({
 })
 
 #: Batch transitions that advance the batch status.
+#:
+#: ``completed``/``partial`` are reachable directly from the active work
+#: states: batch status is DERIVED from item states, and items can go from
+#: ``pending`` straight to terminal on the very first progress sync (fast
+#: shorts, reuse, or a worker that processed several stages before the last
+#: sync). A batch may also pass through ``reviewing``; that stays valid.
 BATCH_STATUS_TRANSITIONS: dict[str, set[str]] = {
     "created": {"selecting", "failed", "cancelled"},
-    "selecting": {"generating", "failed", "cancelled"},
-    "generating": {"rendering", "failed", "cancelled"},
-    "rendering": {"reviewing", "failed", "cancelled"},
+    "selecting": {"generating", "completed", "partial", "failed", "cancelled"},
+    "generating": {"rendering", "completed", "partial", "failed", "cancelled"},
+    "rendering": {"reviewing", "completed", "partial", "failed", "cancelled"},
     "reviewing": {"completed", "partial", "failed", "cancelled"},
 }
 

@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..logging_setup import get_logger
-from ..narration.generate import NarrationOutcome
+from ..narration.generate import NarrationOutcome, word_budget
 from ..narration.model import NarrationScript, NarrationSegment, count_words
 from ..narration.timing import estimate_duration_s
 from .registry import NARRATE_PROMPT_PATH, load_prompt
@@ -80,6 +80,7 @@ def generate_narration_routed(
     """
     prompt = load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
+    budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:
         payload_json = payload_json[:MAX_PROMPT_CHARS] + "\n…truncated"
 
@@ -158,6 +159,13 @@ def generate_narration_routed(
             for seg in collected.segments:
                 if len(seg.text.split()) == 0:
                     errors.append(f"segment {seg.segment_id} has no words")
+            total_words = sum(len(s.text.split()) for s in collected.segments)
+            if total_words > budget:
+                errors.append(
+                    f"narration too long: {total_words} words exceed the "
+                    f"{budget}-word budget for this "
+                    f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
+                    "keeping only the strongest lines")
             last_errors = errors
             if not errors:
                 break

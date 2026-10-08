@@ -42,6 +42,16 @@ class NarrationOutcome:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
+    """Max words that still fit the window at the fastest admissible TTS rate.
+
+    Mirrors what ``timing.apply_timing`` will try before raising — the prompt
+    states this budget AND the validation loop enforces it, so an overlong
+    script is retried with feedback instead of failing at the timing stage.
+    """
+    return math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
+
+
 def _build_payload(
     candidate: Candidate,
     requirements: ShortRequirements,
@@ -53,9 +63,7 @@ def _build_payload(
     The AI needs the transcript, context, and an explicit word budget derived
     from the candidate duration and the fastest admissible TTS rate.
     """
-    # Word budget: allow up to the max rate so prompts always match what
-    # timing.py will actually try before raising rate.
-    budget = math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
+    budget = word_budget(candidate, max_words_per_minute)
     payload = {
         "candidate": {
             "candidate_id": candidate.candidate_id,
@@ -99,6 +107,7 @@ def generate_narration(
     """
     prompt = prompt or load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
+    budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:
         payload_json = payload_json[:MAX_PROMPT_CHARS] + "\n…truncated"
 
@@ -151,6 +160,14 @@ def generate_narration(
         for seg in collected.segments:
             if len(seg.text.split()) == 0:
                 errors.append(f"segment {seg.segment_id} has no words")
+        total_words = sum(len(seg.text.split()) for seg in collected.segments)
+        if total_words > budget:
+            errors.append(
+                f"narration too long: {total_words} words exceed the "
+                f"{budget}-word budget for this "
+                f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
+                "keeping only the strongest lines"
+            )
         last_errors = errors
         if not errors:
             break

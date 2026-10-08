@@ -185,14 +185,33 @@ def _load_scenes(
         return None
 
 
-def _window_config(s: Settings) -> windows.WindowConfig:
-    return windows.WindowConfig(
+def _window_config(
+    s: Settings, req: ShortRequirements | None = None
+) -> windows.WindowConfig:
+    cfg = windows.WindowConfig(
         target_duration_s=s.candidate_target_duration_s,
         min_duration_s=s.candidate_min_duration_s,
         max_duration_s=s.candidate_max_duration_s,
         overlap_s=s.candidate_overlap_s,
         context_padding_s=s.candidate_context_padding_s,
         scene_snap_s=s.candidate_scene_snap_s,
+    )
+    if req is None:
+        return cfg
+    # A run's requirements may only NARROW the configured duration bounds —
+    # they never widen past global settings. Clamping keeps WindowConfig's
+    # min < max, min <= target <= max, overlap < min invariants satisfied.
+    wmax = min(req.max_duration_s, cfg.max_duration_s)
+    wmin = min(req.min_duration_s, wmax / 2.0)
+    target = min(max(cfg.target_duration_s, wmin), wmax)
+    overlap = min(cfg.overlap_s, max(wmin - 0.5, 0.0))
+    return windows.WindowConfig(
+        target_duration_s=target,
+        min_duration_s=wmin,
+        max_duration_s=wmax,
+        overlap_s=overlap,
+        context_padding_s=cfg.context_padding_s,
+        scene_snap_s=cfg.scene_snap_s,
     )
 
 
@@ -289,7 +308,7 @@ def handle_generate(
         return
 
     req = ShortRequirements.model_validate(run["requirements"])
-    wcfg = _window_config(deps.settings)
+    wcfg = _window_config(deps.settings, req)
     wins = windows.generate_windows(transcript, scenes, wcfg)
 
     # Build provenance for source analysis version tracking

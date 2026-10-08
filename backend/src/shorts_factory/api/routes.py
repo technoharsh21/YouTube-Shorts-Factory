@@ -1099,8 +1099,13 @@ def short_publishable(short_id: str) -> PublishableResponse:
                                reasons=reasons)
 
 
-def _media_file(short: dict[str, Any], raw_path: str | None,
-                media_type: str) -> FileResponse:
+def _media_file(
+    short: dict[str, Any],
+    raw_path: str | None,
+    media_type: str,
+    *,
+    download_name: str | None = None,
+) -> FileResponse:
     """Serve a media file ONLY if it is a real file under the media root.
 
     ``raw_path`` comes from our own DB, but is still confined to the media
@@ -1119,14 +1124,28 @@ def _media_file(short: dict[str, Any], raw_path: str | None,
     if not resolved.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="media file not found")
-    return FileResponse(resolved, media_type=media_type)
+    headers: dict[str, str] = {}
+    if download_name:
+        # Safe filename (the short id is internal, hex — still stripped).
+        safe = "".join(c for c in download_name if c.isalnum() or c in "-_.")
+        headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+    return FileResponse(resolved, media_type=media_type, headers=headers)
 
 
 @_shorts.get("/{short_id}/media/video")
-def short_media_video(short_id: str) -> FileResponse:
-    """The rendered MP4 for the <video> preview."""
+def short_media_video(
+    short_id: str, download: bool = False
+) -> FileResponse:
+    """The rendered MP4 for the <video> preview (and local download).
+
+    ``?download=1`` adds a Content-Disposition attachment header so the
+    browser saves the file instead of playing it — the file is still served
+    ONLY through this path-confined route.
+    """
     short = _load_short(short_id)
-    return _media_file(short, short["output_path"], "video/mp4")
+    return _media_file(
+        short, short["output_path"], "video/mp4",
+        download_name=f"short-{short_id}.mp4" if download else None)
 
 
 @_shorts.get("/{short_id}/media/thumbnail")

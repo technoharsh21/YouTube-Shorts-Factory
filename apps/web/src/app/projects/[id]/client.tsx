@@ -88,6 +88,14 @@ type BatchProgress = {
   pending: number;
 };
 
+type ShortSummary = {
+  id: string;
+  status: string;
+  review: { status: string } | null;
+};
+
+type Publishable = { publishable: boolean; reasons: string[] };
+
 type Batch = {
   id: string;
   project_id: string;
@@ -117,6 +125,9 @@ function deriveSteps(
   analysisDone: boolean,
   analysisRunning: boolean,
   hasCandidates: boolean,
+  batches: Batch[],
+  shorts: ShortSummary[],
+  publishableShortIds: Set<string>,
 ): { label: string; state: StepState; detail?: string }[] {
   const hasSources = sources.length > 0;
 
@@ -150,18 +161,73 @@ function deriveSteps(
     momentsDetail = 'Run "Find moments" on your analyzed source';
   }
 
-  // Batches, review and publish are aspirational for now
-  const batchState: StepState = 'todo';
-  const reviewState: StepState = 'todo';
-  const publishState: StepState = 'todo';
+  // Batch: any completed batch is done; any active batch (or a run with
+  // ranked candidates ready) is the current step.
+  const BATCH_ACTIVE = new Set(['pending', 'selecting', 'running']);
+  let batchState: StepState = 'todo';
+  let batchDetail: string | undefined;
+  if (batches.some((b) => b.status === 'completed')) {
+    batchState = 'done';
+  } else if (batches.some((b) => BATCH_ACTIVE.has(b.status))) {
+    batchState = 'current';
+    batchDetail = 'Batch in progress…';
+  } else if (batches.length > 0) {
+    batchState = 'current';
+    batchDetail = 'Batch failed or cancelled — inspect the batch';
+  } else if (hasCandidates) {
+    batchState = 'current';
+    batchDetail = 'Run "Generate Shorts (Batch)" or render a candidate';
+  } else {
+    batchDetail = 'Find moments first';
+  }
+
+  // Review: driven by the real review records (server state).
+  const reviewed = shorts.filter(
+    (s) => s.review != null && s.review.status === 'approved',
+  );
+  const inReview = shorts.filter(
+    (s) =>
+      s.review != null &&
+      ['reviewing', 'needs_changes', 'ready_for_review'].includes(
+        s.review.status,
+      ),
+  );
+  const shortsExist = shorts.length > 0;
+  let reviewState: StepState = 'todo';
+  let reviewDetail: string | undefined;
+  if (reviewed.length > 0) {
+    reviewState = 'done';
+  } else if (inReview.length > 0) {
+    reviewState = 'current';
+    reviewDetail = `${inReview.length} short${inReview.length !== 1 ? 's' : ''} awaiting review`;
+  } else if (shortsExist) {
+    reviewState = 'current';
+    reviewDetail = 'Open a Short to start its review';
+  } else if (batchState === 'done' || batchState === 'current') {
+    reviewDetail = 'Render a Short first';
+  }
+
+  // Publish: the server-authoritative publishable gate per Short
+  // (completed + approved + newest version + MP4 exists).
+  let publishState: StepState = 'todo';
+  let publishDetail: string | undefined;
+  if (publishableShortIds.size > 0) {
+    publishState = 'done';
+    publishDetail = `${publishableShortIds.size} ready to publish`;
+  } else if (reviewed.length > 0) {
+    publishState = 'current';
+    publishDetail = 'Approved — check the Short page for publish blockers';
+  } else {
+    publishDetail = 'Approve a Short in review first';
+  }
 
   return [
     { label: 'Import', state: importState },
     { label: 'Analyze', state: analyzeState, detail: analyzeDetail },
     { label: 'Find moments', state: momentsState, detail: momentsDetail },
-    { label: 'Batch', state: batchState },
-    { label: 'Review', state: reviewState },
-    { label: 'Publish', state: publishState },
+    { label: 'Create Shorts', state: batchState, detail: batchDetail },
+    { label: 'Review', state: reviewState, detail: reviewDetail },
+    { label: 'Publish', state: publishState, detail: publishDetail },
   ];
 }
 
@@ -175,6 +241,8 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   const [runs, setRuns] = useState<Record<string, CandidateRun[]>>({});
   const [candidates, setCandidates] = useState<Record<string, Candidate[]>>({});
   const [batches, setBatches] = useState<Batch[]>([]);
+  const [shorts, setShorts] = useState<ShortSummary[]>([]);
+  const [publishableIds, setPublishableIds] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [path, setPath] = useState('');
@@ -228,14 +296,41 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     })();
   }, [sources]);
 
-  /* Load batches once */
+  /* Load batches + shorts once */
   useEffect(() => {
     void (async () => {
       try {
-        const data = await api<{ batches: Batch[] }>(`/batches/project/${projectId}`);
-        setBatches(data.batches ?? []);
+        const [batchData, shortsData] = await Promise.allSettled([
+          api<{ batches: Batch[] }>(`/batches/project/${projectId}`),
+          api<ShortSummary[]>(`/shorts/?project_id=${projectId}`),
+        ]);
+        if (batchData.status === 'fulfilled') {
+          setBatches(batchData.value.batches ?? []);
+        }
+        if (shortsData.status === 'fulfilled') {
+          setShorts(shortsData.value ?? []);
+          // Resolve publishability for each short in parallel.
+          const ps = await Promise.allSettled(
+            (shortsData.value ?? []).map((s) =>
+              api<Publishable>(`/shorts/${s.id}/publishable`).then(
+                (r) => (r.publishable ? s.id : null),
+              ),
+            ),
+          );
+          setPublishableIds(
+            new Set(
+              ps.flatMap(
+                (r) =>
+                  r.status === 'fulfilled' && r.value != null
+                    ? [r.value]
+                    : [],
+              ),
+            ),
+          );
+        }
       } catch {
         setBatches([]);
+        setShorts([]);
       }
     })();
   }, [projectId]);
@@ -244,15 +339,18 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
      refresh() re-fetches sources; the [sources] effect above then reloads
      analyses / runs / candidates. Stops when everything is terminal. */
   useEffect(() => {
+    const SHORT_DONE = new Set(['completed', 'failed', 'cancelled']);
     const active =
       Object.values(analyses).some((a) =>
         a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING'),
       ) ||
-      Object.values(runs).some((rs) => rs.some((r) => !RUN_DONE.has(r.status)));
+      Object.values(runs).some((rs) => rs.some((r) => !RUN_DONE.has(r.status))) ||
+      batches.some((b) => !SHORT_DONE.has(b.status)) ||
+      shorts.some((s) => !SHORT_DONE.has(s.status));
     if (!active) return;
     const t = setInterval(() => void refresh(), 2000);
     return () => clearInterval(t);
-  }, [analyses, runs, refresh]);
+  }, [analyses, runs, batches, shorts, refresh]);
 
   /* ── Actions ─────────────────────────────────────────────────────────── */
 
@@ -348,6 +446,9 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     analysisDone,
     analysisRunning,
     completedRuns.length > 0,
+    batches,
+    shorts,
+    publishableIds,
   );
 
   const latestRun = completedRuns[0];

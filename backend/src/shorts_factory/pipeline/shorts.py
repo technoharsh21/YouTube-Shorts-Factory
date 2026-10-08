@@ -134,6 +134,9 @@ class ShortDeps:
     storage: StorageLayout
     settings: Settings
     media: FFmpegService
+    # Optional handle for the batch-progress sync (ShortRunner._sync_batch).
+    # Tests that never touch batches may omit it.
+    db: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -1154,6 +1157,48 @@ class ShortRunner(PipelineRunner):
             log.exception("short handler failed", extra={
                 "context": {"job_id": job.id, "type": job.type}})
             queue.fail(job.id, f"{type(exc).__name__}: {exc}")
+        finally:
+            self._sync_batch_item(job, queue)
+
+    def _sync_batch_item(self, job: Job, queue: JobQueue) -> None:
+        """Keep batch progress truthful.
+
+        Every short-chain job finishes here (success, failure, or
+        cancellation), so if this short belongs to a batch we enqueue a
+        ``batch.short`` sync exactly once per short-stage transition. The
+        sync handler re-reads the short row and recomputes the batch
+        status, so a batch completes (or fails) when its items do — no
+        polling, no fabricated progress. An enqueue race (a sync already
+        active for this key) is suppressed: the in-flight sync re-reads
+        the newer status anyway.
+        """
+        short_id = str(job.input.get("short_id", ""))
+        if not short_id or self._deps.db is None:
+            return
+        try:
+            with self._deps.db.connect() as conn:
+                row = conn.execute(
+                    "SELECT batch_id FROM short_batch_item"
+                    " WHERE short_id = ? LIMIT 1",
+                    (short_id,),
+                ).fetchone()
+            if row is None:
+                return
+            queue.enqueue(
+                job_type="batch.short",
+                input_data={"batch_id": str(row["batch_id"]),
+                            "short_id": short_id},
+                project_id=job.project_id,
+                idempotency_key=(
+                    f"batch:sync:{row['batch_id']}:{short_id}:{job.id}"),
+                max_attempts=PIPELINE_MAX_ATTEMPTS,
+                source_id=job.source_id,
+            )
+        except ValueError:
+            pass  # a sync for this key is already active — it will re-read
+        except Exception:  # noqa: BLE001 — progress sync must never break a stage
+            log.warning("batch progress sync failed", extra={
+                "context": {"job_id": job.id, "short_id": short_id}})
 
 
 # ---------------------------------------------------------------------------

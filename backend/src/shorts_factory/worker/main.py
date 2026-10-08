@@ -221,6 +221,7 @@ async def amain(settings: Settings) -> None:
         storage=storage,
         settings=settings,
         media=media,
+        db=db,
     )
 
     conns = YouTubeConnectionRepository(db)
