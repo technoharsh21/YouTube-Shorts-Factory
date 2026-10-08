@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 
-import { Badge, Card, ErrorState, Loading, PageHeader, ProgressBar, Stat } from '@/components/ui';
+import { Badge, Card, Chip, ErrorState, Loading, PageHeader, ProgressBar, ProgressDots, Stat } from '@/components/ui';
 import { api, fmtAgo, fmtDuration } from '@/lib/api';
 
 /* ── shapes mirrored from batch_routes.py + schemas.py ────────────────── */
@@ -262,17 +262,21 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
               </>
             }
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <Badge status={batch.status} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 10, flexWrap: 'wrap' }}>
+              <div className="flex items-center gap-2">
+                <Badge status={batch.status} />
+                <ProgressDots done={done} total={batch.progress.requested} />
+              </div>
               <span className="muted" style={{ fontSize: 12 }}>
-                {done}/{batch.requested_count} finished · updated {fmtAgo(batch.updated_at)}
+                updated {fmtAgo(batch.updated_at)}
               </span>
             </div>
             <ProgressBar fraction={fraction} />
-            <div style={{ display: 'flex', gap: 14, marginTop: 8, flexWrap: 'wrap' }}>
-              {batch.progress.narrating > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.narrating} narrating</span>}
-              {batch.progress.tts > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.tts} tts</span>}
-              {batch.progress.rendering > 0 && <span className="muted" style={{ fontSize: 12 }}>{batch.progress.rendering} rendering</span>}
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+              {batch.progress.narrating > 0 && <Chip>✎ {batch.progress.narrating} narrating</Chip>}
+              {batch.progress.tts > 0 && <Chip>♪ {batch.progress.tts} voicing</Chip>}
+              {batch.progress.rendering > 0 && <Chip>⛭ {batch.progress.rendering} rendering</Chip>}
+              {batch.progress.pending > 0 && <Chip>{batch.progress.pending} queued</Chip>}
               {batch.error && <span style={{ color: 'var(--err)', fontSize: 12 }}>{ellipsis(batch.error, 480)}</span>}
             </div>
           </Card>
@@ -300,15 +304,18 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((item) => (
+                    {items.map((item, idx) => (
                       <tr key={item.id}>
                         <td>
+                          <div style={{ fontWeight: 600 }}>
+                            Short {String(idx + 1).padStart(2, '0')}
+                          </div>
                           {item.short_id ? (
-                            <Link href={`/shorts/${item.short_id}`} title={item.short_id}>
-                              {item.short_id.slice(0, 8)}…
+                            <Link href={`/shorts/${item.short_id}`} title={item.short_id} style={{ fontSize: 12 }}>
+                              Open Short →
                             </Link>
                           ) : (
-                            <span className="muted">not created</span>
+                            <div className="muted" style={{ fontSize: 12 }}>not created yet</div>
                           )}
                           {item.error && (
                             <div style={{ fontSize: 12, color: 'var(--err)' }} title={item.error}>
@@ -317,8 +324,8 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                           )}
                         </td>
                         <td>
-                          <Link href={`/candidates/${batch.run_id}`} className="mono" title={item.candidate_id}>
-                            {item.candidate_id.slice(0, 8)}…
+                          <Link href={`/candidates/${batch.run_id}`} className="mono" title={item.candidate_id} style={{ fontSize: 11 }}>
+                            moment {item.candidate_id.slice(0, 8)}…
                           </Link>
                         </td>
                         <td><Badge status={item.status} /></td>
@@ -365,19 +372,12 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                         <td>
                           {item.status === 'failed' && (
                             <button
+                              className="sm secondary"
                               disabled={retryingItem === item.id}
                               onClick={() => void retryItem(item.id)}
-                              title="Retry this one failed short only"
-                              style={{
-                                padding: '2px 8px',
-                                fontSize: 12,
-                                background: '#fff3cd',
-                                border: '1px solid #856404',
-                                color: '#856404',
-                                cursor: 'pointer',
-                              }}
+                              title="Retry this one failed short only — completed shorts are untouched"
                             >
-                              {retryingItem === item.id ? '…' : 'Retry'}
+                              {retryingItem === item.id ? 'Retrying…' : 'Retry'}
                             </button>
                           )}
                         </td>

@@ -1,10 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { Badge, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui';
-import { mediaUrl, useApi, usePolling } from '@/lib/api';
+import { fmtAgo, mediaUrl, useApi, usePolling } from '@/lib/api';
 
 type Project = { id: string; name: string };
 
@@ -50,9 +50,19 @@ type Short = {
 
 const TERMINAL = ['completed', 'failed', 'cancelled'];
 
+type View = 'grid' | 'list';
+type Filter = 'all' | 'review' | 'approved' | 'processing' | 'failed';
+
+const REVIEW_STATES = {
+  review: ['ready_for_review', 'reviewing', 'needs_changes'],
+  approved: ['approved'],
+};
+
 export default function ShortsPage() {
   const projects = useApi<Project[]>('/projects/');
   const [projectId, setProjectId] = useState('');
+  const [view, setView] = useState<View>('grid');
+  const [filter, setFilter] = useState<Filter>('all');
 
   // Data flow preserved from the previous page: GET /shorts/?project_id=…,
   // re-polled every 2 s while any short is non-terminal.
@@ -62,11 +72,56 @@ export default function ShortsPage() {
     2000,
   );
 
+  // Stable numbering: Short 01..N by creation order.
+  const ordered = useMemo(
+    () =>
+      [...(shorts.data ?? [])].sort(
+        (a, b) => a.created_at.localeCompare(b.created_at),
+      ),
+    [shorts.data],
+  );
+  const numberById = useMemo(() => {
+    const m = new Map<string, number>();
+    ordered.forEach((s, i) => m.set(s.id, i + 1));
+    return m;
+  }, [ordered]);
+
+  const filtered = useMemo(() => {
+    switch (filter) {
+      case 'review':
+        return ordered.filter(
+          (s) => s.review && REVIEW_STATES.review.includes(s.review.status),
+        );
+      case 'approved':
+        return ordered.filter(
+          (s) => s.review && REVIEW_STATES.approved.includes(s.review.status),
+        );
+      case 'processing':
+        return ordered.filter((s) => !TERMINAL.includes(s.status));
+      case 'failed':
+        return ordered.filter((s) => s.status === 'failed');
+      default:
+        return ordered;
+    }
+  }, [ordered, filter]);
+
+  const awaitingReview = ordered.filter(
+    (s) => s.review && REVIEW_STATES.review.includes(s.review.status),
+  );
+
+  const filterCounts: Record<Filter, number> = {
+    all: ordered.length,
+    review: awaitingReview.length,
+    approved: ordered.filter((s) => s.review?.status === 'approved').length,
+    processing: ordered.filter((s) => !TERMINAL.includes(s.status)).length,
+    failed: ordered.filter((s) => s.status === 'failed').length,
+  };
+
   return (
     <>
       <PageHeader
-        title="Shorts"
-        subtitle="Every short rendered for the selected project — status, review, versions, captions, thumbnails."
+        title="Shorts library"
+        subtitle="Every short rendered for the selected project — review, versions, captions, downloads."
         actions={
           <button
             className="secondary"
@@ -126,156 +181,252 @@ export default function ShortsPage() {
         />
       )}
 
-      {shorts.data && shorts.data.length > 0 && (
-        <div className="card">
-          <table>
-            <thead>
-              <tr>
-                <th>Preview</th>
-                <th>Short</th>
-                <th>Status</th>
-                <th>Review</th>
-                <th>Version</th>
-                <th>Validation</th>
-                <th>Captions</th>
-                <th>Error</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shorts.data.map((s) => {
-                const origin = (s.narration as { origin?: string } | null)?.origin;
-                const validation = s.meta?.validation;
-                const captions = s.meta?.captions;
-                const thumb = s.meta?.thumbnail;
+      {projectId && shorts.data && shorts.data.length > 0 && (
+        <>
+          {/* Toolbar: filters + view toggle + queue entry */}
+          <div className="flex items-center justify-between gap-3" style={{ flexWrap: 'wrap', marginBottom: 16 }}>
+            <div className="btn-row" role="group" aria-label="Filter shorts">
+              {(
+                [
+                  ['all', 'All'],
+                  ['review', `Awaiting review`],
+                  ['approved', 'Approved'],
+                  ['processing', 'Processing'],
+                  ['failed', 'Failed'],
+                ] as [Filter, string][]
+              ).map(([f, label]) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={filter === f ? '' : 'secondary'}
+                  aria-pressed={filter === f}
+                  onClick={() => setFilter(f)}
+                >
+                  {label} ({filterCounts[f]})
+                </button>
+              ))}
+            </div>
+            <div className="btn-row">
+              {awaitingReview.length > 0 && (
+                <Link className="btn" href={`/shorts/${awaitingReview[awaitingReview.length - 1].id}`}>
+                  Start review ({awaitingReview.length})
+                </Link>
+              )}
+              <div role="group" aria-label="View mode" className="btn-row">
+                <button
+                  type="button"
+                  className={view === 'grid' ? 'secondary' : 'ghost secondary'}
+                  aria-pressed={view === 'grid'}
+                  onClick={() => setView('grid')}
+                >
+                  ▦ Grid
+                </button>
+                <button
+                  type="button"
+                  className={view === 'list' ? 'secondary' : 'ghost secondary'}
+                  aria-pressed={view === 'list'}
+                  onClick={() => setView('list')}
+                >
+                  ☰ List
+                </button>
+              </div>
+            </div>
+          </div>
 
+          {filtered.length === 0 && (
+            <EmptyState
+              title="Nothing matches this filter"
+              hint="Try a different filter — or render more shorts from a candidate run or batch."
+            />
+          )}
+
+          {filtered.length > 0 && view === 'grid' && (
+            <div className="grid-4">
+              {filtered.map((s) => {
+                const n = numberById.get(s.id) ?? 0;
+                const thumbOk = Boolean(s.meta?.thumbnail?.path);
+                const needsReview = s.review && REVIEW_STATES.review.includes(s.review.status);
                 return (
-                  <tr key={s.id}>
-                    <td>
-                      {thumb?.path ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={mediaUrl(`/shorts/${s.id}/media/thumbnail`)}
-                          alt=""
-                          className="thumb"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div
-                          className="thumb"
-                          aria-hidden
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: 'var(--muted)',
-                            fontSize: 11,
-                          }}
-                        >
-                          no thumb
-                        </div>
-                      )}
-                    </td>
-                    <td>
-                      <Link href={`/shorts/${s.id}`} title={s.id}>
-                        {s.id.slice(0, 8)}…
-                      </Link>
-                      {origin && (
-                        <div className="muted" style={{ fontSize: 11 }}>
-                          narration: {origin}
-                        </div>
-                      )}
-                      {s.output_path && (
-                        <div
-                          className="muted mono"
-                          style={{
-                            fontSize: 11,
-                            maxWidth: 220,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                          title={s.output_path}
-                        >
-                          {s.output_path.split('/').pop()}
-                        </div>
-                      )}
-                    </td>
-                    <td><Badge status={s.status} /></td>
-                    <td>
-                      {s.review ? <Badge status={s.review.status} /> : <span className="muted">—</span>}
-                    </td>
-                    <td>
-                      <span className={`badge ${s.version ? 'info' : 'muted'}`}>
-                        v{s.version?.version_number ?? 1}
-                      </span>
-                    </td>
-                    <td>
-                      {validation ? (
-                        <span
-                          className="badge ok"
-                          title={Object.entries(validation)
-                            .map(([k, v]) => `${k}: ${String(v)}`)
-                            .join('\n')}
-                          style={{
-                            maxWidth: 150,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            display: 'inline-block',
-                          }}
-                        >
-                          {String(validation.dimensions ?? 'validated')}
-                          {validation.codec ? ` · ${String(validation.codec)}` : ''}
-                        </span>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td style={{ fontSize: 12 }}>
-                      {captions ? (
+                  <div
+                    key={s.id}
+                    className="card"
+                    style={{ padding: 0, display: 'flex', flexDirection: 'column' }}
+                  >
+                    <Link href={`/shorts/${s.id}`} style={{ color: 'inherit', textDecoration: 'none' }}>
+                      <div style={{ position: 'relative' }}>
+                        {thumbOk ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={mediaUrl(`/shorts/${s.id}/media/thumbnail`)}
+                            alt={`Thumbnail for Short ${String(n).padStart(2, '0')}`}
+                            loading="lazy"
+                            style={{
+                              width: '100%',
+                              aspectRatio: '9/16',
+                              objectFit: 'cover',
+                              borderRadius: 'var(--radius-lg) var(--radius-lg) 0 0',
+                              display: 'block',
+                              background: 'var(--bg)',
+                            }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: '100%',
+                              aspectRatio: '9/16',
+                              borderRadius: 'var(--radius-lg) var(--radius-lg) 0 0',
+                              background: 'var(--panel-2)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              color: 'var(--text-3)',
+                              fontSize: 12,
+                            }}
+                          >
+                            no thumbnail
+                          </div>
+                        )}
                         <span
                           className="mono"
-                          title={`SRT: ${captions.srt_path ?? '—'}\nASS: ${captions.ass_path ?? '—'}`}
                           style={{
-                            display: 'block',
-                            maxWidth: 180,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
+                            position: 'absolute',
+                            top: 8,
+                            left: 8,
+                            background: 'rgba(0,0,0,.65)',
+                            color: '#fff',
+                            padding: '1px 7px',
+                            borderRadius: 6,
+                            fontSize: 11,
                           }}
                         >
-                          {captions.caption_count ?? 0} caps · {captions.source ?? '?'}
-                          {captions.word_timing_derived ? ' · words' : ''}
+                          #{String(n).padStart(2, '0')}
                         </span>
-                      ) : (
-                        <span className="muted">off</span>
-                      )}
-                    </td>
-                    <td style={{ fontSize: 12, maxWidth: 200 }}>
-                      {s.error ? (
-                        <span
-                          title={s.error}
-                          style={{
-                            color: 'var(--err)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            display: 'block',
-                            maxWidth: '100%',
-                          }}
-                        >
+                        {s.version && (
+                          <span
+                            className="mono"
+                            style={{
+                              position: 'absolute',
+                              top: 8,
+                              right: 8,
+                              background: 'rgba(0,0,0,.65)',
+                              color: '#fff',
+                              padding: '1px 7px',
+                              borderRadius: 6,
+                              fontSize: 11,
+                            }}
+                          >
+                            v{s.version.version_number}
+                          </span>
+                        )}
+                      </div>
+                    </Link>
+                    <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, flex: 1 }}>
+                      <div className="flex items-center gap-1" style={{ flexWrap: 'wrap' }}>
+                        <Badge status={s.status} />
+                        {s.review ? <Badge status={s.review.status} /> : null}
+                      </div>
+                      {s.error && (
+                        <div className="truncate" style={{ fontSize: 11, color: 'var(--err)' }} title={s.error}>
                           {s.error}
-                        </span>
-                      ) : (
-                        <span className="muted">—</span>
+                        </div>
                       )}
-                    </td>
-                  </tr>
+                      <div className="muted" style={{ fontSize: 11, marginTop: 'auto' }}>
+                        {fmtAgo(s.created_at)}
+                      </div>
+                      <Link
+                        className={needsReview ? 'btn' : 'btn secondary'}
+                        href={`/shorts/${s.id}`}
+                        style={{ justifyContent: 'center' }}
+                      >
+                        {needsReview ? 'Review' : s.status === 'failed' ? 'Inspect' : 'Open'}
+                      </Link>
+                    </div>
+                  </div>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+
+          {filtered.length > 0 && view === 'list' && (
+            <div className="card">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Preview</th>
+                    <th>Status</th>
+                    <th>Review</th>
+                    <th>Version</th>
+                    <th>Captions</th>
+                    <th>Created</th>
+                    <th>Error</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((s) => {
+                    const n = numberById.get(s.id) ?? 0;
+                    const captions = s.meta?.captions;
+                    const needsReview = s.review && REVIEW_STATES.review.includes(s.review.status);
+                    return (
+                      <tr key={s.id}>
+                        <td className="mono">#{String(n).padStart(2, '0')}</td>
+                        <td>
+                          {s.meta?.thumbnail?.path ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={mediaUrl(`/shorts/${s.id}/media/thumbnail`)}
+                              alt=""
+                              className="thumb"
+                              style={{ width: 36 }}
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="thumb-placeholder" style={{ width: 36 }} aria-hidden>—</div>
+                          )}
+                        </td>
+                        <td><Badge status={s.status} /></td>
+                        <td>
+                          {s.review ? <Badge status={s.review.status} /> : <span className="muted">not started</span>}
+                        </td>
+                        <td>
+                          <span className={`badge ${s.version ? 'info' : 'muted'}`}>
+                            v{s.version?.version_number ?? 1}
+                          </span>
+                        </td>
+                        <td style={{ fontSize: 12 }}>
+                          {captions ? (
+                            <span title={`SRT: ${captions.srt_path ?? '—'}\nASS: ${captions.ass_path ?? '—'}`}>
+                              {captions.caption_count ?? 0} caps · {captions.source ?? '?'}
+                              {captions.word_timing_derived ? ' · words' : ''}
+                            </span>
+                          ) : (
+                            <span className="muted">off</span>
+                          )}
+                        </td>
+                        <td className="muted" style={{ fontSize: 12 }}>{fmtAgo(s.created_at)}</td>
+                        <td style={{ fontSize: 12, maxWidth: 180 }}>
+                          {s.error ? (
+                            <span className="truncate" title={s.error} style={{ color: 'var(--err)', display: 'block' }}>
+                              {s.error}
+                            </span>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                        <td>
+                          <Link className={needsReview ? 'btn sm' : 'btn sm secondary'} href={`/shorts/${s.id}`}>
+                            {needsReview ? 'Review' : 'Open'}
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </>
   );

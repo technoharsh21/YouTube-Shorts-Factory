@@ -90,32 +90,53 @@ export default function DashboardPage() {
   if (!data) return null;
 
   const c = data.counts;
+  const processing = data.active_jobs.length;
+  const awaitingReview = data.recent_shorts.filter(
+    (s) => s.review_status === 'needs_review' || s.review_status === 'pending_review',
+  );
 
   return (
     <>
       <PageHeader
-        title="Dashboard"
+        title="Production overview"
         subtitle="Pipeline status across all projects"
+        actions={
+          <>
+            <Link className="btn" href="/projects">
+              New project
+            </Link>
+            <Link className="btn secondary" href="/shorts">
+              Shorts library
+            </Link>
+          </>
+        }
       />
       {error ? <ErrorState error={error} onRetry={refresh} /> : null}
 
       <div className="grid stats">
         <Stat value={c.projects} label="Projects" />
-        <Stat value={c.videos} label="Videos" />
+        <Stat value={c.videos} label="Source videos" />
         <Stat value={c.shorts} label="Shorts" />
-        <Stat value={c.needs_review} label="Needs review" tone="warn" />
+        <Stat value={c.needs_review} label="Awaiting review" tone={c.needs_review > 0 ? 'warn' : undefined} />
         <Stat value={c.approved} label="Approved" tone="ok" />
+        <Stat value={c.published} label="Published" tone={c.published > 0 ? 'ok' : undefined} />
         <Stat value={c.scheduled} label="Scheduled" />
-        <Stat value={c.published} label="Published" tone="ok" />
-        <Stat value={c.failed} label="Failed" tone="err" />
+        <Stat value={c.failed} label="Failed" tone={c.failed > 0 ? 'err' : undefined} />
       </div>
 
       <div className="section-gap">
-        <Card title="Active processing">
-          {data.active_jobs.length === 0 ? (
+        <Card
+          title={processing > 0 ? `Active production (${processing})` : 'Active production'}
+          actions={
+            <Link className="btn ghost secondary" href="/jobs">
+              All jobs
+            </Link>
+          }
+        >
+          {processing === 0 ? (
             <EmptyState
               title="Nothing is processing right now"
-              hint="Import a video and start an analysis, or find moments on an analyzed source to queue work."
+              hint="Open a project to import a video, run analysis, or find moments — queued work appears here live."
               action={
                 <Link className="btn" href="/projects">
                   Go to Projects
@@ -123,41 +144,95 @@ export default function DashboardPage() {
               }
             />
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Type</th>
-                  <th>Project</th>
-                  <th>Status</th>
-                  <th>Stage</th>
-                  <th>Progress</th>
-                  <th>Elapsed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.active_jobs.map((j) => (
-                  <tr key={j.id}>
-                    <td>{humanize(j.type)}</td>
-                    <td>{j.project_name ?? <span className="muted">—</span>}</td>
-                    <td>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {data.active_jobs.map((j) => (
+                <div
+                  key={j.id}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr auto',
+                    gap: 10,
+                    alignItems: 'center',
+                    padding: '10px 12px',
+                    background: 'var(--panel-2)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius)',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div className="flex items-center gap-2">
+                      <strong>{humanize(j.type)}</strong>
                       <Badge status={j.status} />
-                    </td>
-                    <td className="mono">
-                      {j.stage ? humanize(j.stage) : <span className="muted">—</span>}
-                    </td>
-                    <td style={{ minWidth: 120 }}>
+                      {j.stage ? <span className="chip">{humanize(j.stage)}</span> : null}
+                    </div>
+                    <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                      {j.project_name ?? '—'} · running {fmtDuration(j.elapsed_s)}
+                    </div>
+                    <div style={{ marginTop: 8 }}>
                       <ProgressBar fraction={j.progress} />
-                    </td>
-                    <td className="mono">{fmtDuration(j.elapsed_s)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </Card>
       </div>
 
-      <div className="section-gap">
+      {c.needs_review > 0 && (
+        <div className="section-gap">
+          <Card title="Awaiting review">
+            {awaitingReview.length === 0 ? (
+              <div className="flex items-center justify-between gap-3" style={{ flexWrap: 'wrap' }}>
+                <span className="muted">
+                  {c.needs_review} short{c.needs_review > 1 ? 's' : ''} waiting in the review queue.
+                </span>
+                <Link className="btn" href="/shorts">
+                  Open review queue
+                </Link>
+              </div>
+            ) : (
+              <>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Short</th>
+                      <th>Project</th>
+                      <th>Review</th>
+                      <th>Created</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {awaitingReview.map((s) => (
+                      <tr key={s.id}>
+                        <td>
+                          <Link href={`/shorts/${s.id}`}>{s.title}</Link>
+                        </td>
+                        <td>{s.project_name}</td>
+                        <td><Badge status={s.review_status ?? ''} /></td>
+                        <td className="muted">{fmtAgo(s.created_at)}</td>
+                        <td>
+                          <Link className="btn sm secondary" href={`/shorts/${s.id}`}>
+                            Review
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {c.needs_review > awaitingReview.length && (
+                  <p className="hint" style={{ marginTop: 10 }}>
+                    Showing the most recent {awaitingReview.length} of {c.needs_review} awaiting review.
+                  </p>
+                )}
+              </>
+            )}
+          </Card>
+        </div>
+      )}
+
+      <div className="grid cols-2 section-gap">
         <Card title="Recent shorts">
           {data.recent_shorts.length === 0 ? (
             <EmptyState
@@ -165,64 +240,49 @@ export default function DashboardPage() {
               hint="Find moments on an analyzed source, then render a short to see it here."
             />
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Thumbnail</th>
-                  <th>Title</th>
-                  <th>Project</th>
-                  <th>Status</th>
-                  <th>Review</th>
-                  <th>YouTube</th>
-                  <th>Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recent_shorts.map((s) => (
-                  <tr key={s.id}>
-                    <td>
-                      {s.thumbnail_available ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          className="thumb"
-                          src={mediaUrl(`/shorts/${s.id}/media/thumbnail`)}
-                          alt={`Thumbnail for ${s.title}`}
-                        />
-                      ) : (
-                        <div className="thumb" aria-hidden />
-                      )}
-                    </td>
-                    <td>
-                      <Link href={`/shorts/${s.id}`}>{s.title}</Link>
-                    </td>
-                    <td>{s.project_name}</td>
-                    <td>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {data.recent_shorts.slice(0, 6).map((s) => (
+                <Link
+                  key={s.id}
+                  href={`/shorts/${s.id}`}
+                  style={{
+                    display: 'flex',
+                    gap: 12,
+                    alignItems: 'center',
+                    color: 'inherit',
+                    textDecoration: 'none',
+                    padding: 8,
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border)',
+                    background: 'var(--panel-2)',
+                  }}
+                >
+                  {s.thumbnail_available ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      className="thumb"
+                      style={{ width: 40 }}
+                      src={mediaUrl(`/shorts/${s.id}/media/thumbnail`)}
+                      alt={`Thumbnail for ${s.title}`}
+                    />
+                  ) : (
+                    <div className="thumb-placeholder" style={{ width: 40 }} aria-hidden>—</div>
+                  )}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="truncate" style={{ fontWeight: 600 }}>{s.title}</div>
+                    <div className="muted flex items-center gap-2" style={{ fontSize: 12 }}>
                       <Badge status={s.status} />
-                    </td>
-                    <td>
-                      {s.review_status ? (
-                        <Badge status={s.review_status} />
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td>
-                      {s.youtube_state ? (
-                        <Badge status={s.youtube_state} />
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                    <td className="muted">{fmtAgo(s.created_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      {s.review_status ? <Badge status={s.review_status} /> : null}
+                      {s.youtube_state ? <Badge status={s.youtube_state} /> : null}
+                    </div>
+                  </div>
+                  <span className="muted" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>{fmtAgo(s.created_at)}</span>
+                </Link>
+              ))}
+            </div>
           )}
         </Card>
-      </div>
 
-      <div className="grid cols-2 section-gap">
         <Card title="Recent activity">
           {data.recent_activity.length === 0 ? (
             <EmptyState
@@ -230,30 +290,32 @@ export default function DashboardPage() {
               hint="Importing, analyzing, and rendering all show up here."
             />
           ) : (
-            <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            <ul className="scroll-list" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
               {data.recent_activity.map((a, i) => (
                 <li
                   key={`${a.kind}-${a.at ?? 'now'}-${i}`}
-                  style={{ padding: '7px 0', borderBottom: '1px solid var(--border)' }}
+                  style={{ padding: '8px 0', borderBottom: '1px solid var(--border)' }}
                 >
-                  <div>
+                  <div className="flex items-center gap-2">
                     <Badge status={a.kind} /> <span>{a.label}</span>{' '}
-                    <span className="muted">· {fmtAgo(a.at)}</span>
+                    <span className="muted" style={{ marginLeft: 'auto', fontSize: 11 }}>{fmtAgo(a.at)}</span>
                   </div>
                   {a.detail ? (
-                    <div className="muted" style={{ fontSize: 12 }}>{a.detail}</div>
+                    <div className="muted truncate" style={{ fontSize: 12 }}>{a.detail}</div>
                   ) : null}
                 </li>
               ))}
             </ul>
           )}
         </Card>
+      </div>
 
+      <div className="section-gap">
         <Card title="AI provider health">
           {data.ai_health.length === 0 ? (
             <EmptyState
               title="No AI providers configured"
-              hint="Configure providers under AI and Models or Settings."
+              hint="Configure providers via environment variables — see Settings."
               action={
                 <Link className="btn secondary" href="/settings">
                   Open Settings
@@ -261,41 +323,36 @@ export default function DashboardPage() {
               }
             />
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Model</th>
-                  <th>Health</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.ai_health.map((p) => (
-                  <tr key={p.provider}>
-                    <td>{p.provider}</td>
-                    <td className="mono">{p.model ?? '—'}</td>
-                    <td>
-                      <Badge status={p.health} />
-                      {p.error ? (
-                        <div
-                          className="muted"
-                          style={{ fontSize: 12, marginTop: 2 }}
-                          title={p.error}
-                        >
-                          {p.error.split('\n')[0].slice(0, 80)}
-                        </div>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="grid-3">
+              {data.ai_health.map((p) => (
+                <div
+                  key={p.provider}
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 'var(--radius)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong>{p.provider}</strong>
+                    <Badge status={p.health} />
+                  </div>
+                  <div className="muted mono" style={{ marginTop: 4 }}>{p.model ?? '—'}</div>
+                  {p.error ? (
+                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }} title={p.error}>
+                      {p.error.split('\n')[0].slice(0, 80)}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           )}
         </Card>
       </div>
 
-      <p className="muted" style={{ marginTop: 24, fontSize: 12 }}>
-        Times shown in your local timezone. Last checked: {fmtClock(new Date().toISOString())}
+      <p className="muted-2" style={{ marginTop: 24, fontSize: 12 }}>
+        Times shown in your local timezone · Last checked: {fmtClock(new Date().toISOString())}
       </p>
     </>
   );

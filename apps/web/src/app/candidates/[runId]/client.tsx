@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 
-import { Badge, Card, EmptyState, ErrorState, KV, Loading, PageHeader, Stat } from '@/components/ui';
+import { Badge, Card, Chip, EmptyState, ErrorState, KV, Loading, PageHeader, ScoreBar, Stat } from '@/components/ui';
 import { api, fmtDuration, useApi } from '@/lib/api';
 
 /* ── shapes mirrored from routes.py CandidateRunResponse + CandidateResponse ── */
@@ -106,10 +106,7 @@ type ProvenanceEntry = {
   created_at?: string;
 };
 
-const RUN_DONE = new Set(['completed', 'failed', 'cancelled']);
 
-const scorePct = (v: number | undefined) =>
-  v != null ? `${Math.round(v * 100)}%` : '—';
 
 const REC_LABEL: Record<string, string> = {
   strong: 'Strong',
@@ -181,28 +178,36 @@ function CandidateCard({
 
           {ev && (
             <div style={{ marginTop: 12 }}>
-              <div className="card-title" style={{ marginBottom: 6 }}>AI evaluation</div>
-              <div className="kv">
-                <KV rows={[
-                  ['Recommendation', ev.recommendation ? (
-                    <span key="rec" className={`badge ${ev.recommendation === 'strong' ? 'ok' : ev.recommendation === 'reject' ? 'err' : 'warn'}`}>
-                      {REC_LABEL[ev.recommendation] ?? ev.recommendation}
-                    </span>
-                  ) : 'UNEVALUATED'],
-                  ['Confidence', ev.confidence != null ? scorePct(ev.confidence) : '—'],
-                  ['Relevance', scorePct(ev.relevance_score)],
-                  ['Hook strength', scorePct(ev.hook_strength)],
-                  ['Context completeness', scorePct(ev.context_completeness)],
-                  ['Novelty', scorePct(ev.novelty)],
-                  ['Narration fit', scorePct(ev.narration_fit)],
-                  ['Visual interest', scorePct(ev.visual_interest)],
-                  ['Evidence notes', ev.evidence_notes ? ev.evidence_notes : '—'],
-                ]} />
+              <div className="flex items-center justify-between" style={{ marginBottom: 8 }}>
+                <div className="card-title">AI evaluation</div>
+                <span className={`badge ${ev.recommendation === 'strong' ? 'ok' : ev.recommendation === 'reject' ? 'err' : ev.recommendation ? 'warn' : 'muted'}`}>
+                  {ev.recommendation ? (REC_LABEL[ev.recommendation] ?? ev.recommendation) : 'Unevaluated'}
+                </span>
               </div>
+              {([
+                ['Relevance', ev.relevance_score],
+                ['Hook strength', ev.hook_strength],
+                ['Visual interest', ev.visual_interest],
+                ['Context completeness', ev.context_completeness],
+                ['Novelty', ev.novelty],
+                ['Narration fit', ev.narration_fit],
+                ['Confidence', ev.confidence],
+              ] as [string, number | undefined][]).map(([label, val]) => (
+                <div key={label} style={{ display: 'grid', gridTemplateColumns: '150px 1fr', gap: 8, alignItems: 'center', marginBottom: 5 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>{label}</span>
+                  {val != null ? <ScoreBar value={val} label={label} /> : <span className="muted" style={{ fontSize: 12 }}>—</span>}
+                </div>
+              ))}
               {ev.reasoning && (
                 <div style={{ marginTop: 8, fontSize: 12 }}>
                   <span className="muted">Reasoning: </span>
                   <span title={ev.reasoning}>{ev.reasoning.slice(0, 200)}{ev.reasoning.length > 200 ? '…' : ''}</span>
+                </div>
+              )}
+              {ev.evidence_notes && (
+                <div style={{ marginTop: 4, fontSize: 12 }}>
+                  <span className="muted">Evidence: </span>
+                  <span title={ev.evidence_notes}>{ev.evidence_notes.slice(0, 200)}{ev.evidence_notes.length > 200 ? '…' : ''}</span>
                 </div>
               )}
             </div>
@@ -473,9 +478,13 @@ export default function CandidateRunClient({ runId }: { runId: string }) {
   }
 
   const counts = run.data?.counts ?? {};
-  const ranked = candidates.data?.filter(
+  const ranked = (candidates.data?.filter(
     (c) => c.status === 'selected' || c.status === 'ranked',
-  ) ?? [];
+  ) ?? []).slice().sort(
+    (a, b) =>
+      (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) ||
+      (b.final_score ?? 0) - (a.final_score ?? 0),
+  );
   const rejected = candidates.data?.filter((c) => c.status === 'rejected') ?? [];
   const other = candidates.data?.filter(
     (c) => c.status !== 'selected' && c.status !== 'ranked' && c.status !== 'rejected',
@@ -487,8 +496,8 @@ export default function CandidateRunClient({ runId }: { runId: string }) {
         title="Candidate run"
         subtitle={
           run.data
-            ? `Project ${run.data.project_id.slice(0, 8)}… · source ${run.data.source_id.slice(0, 8)}… · ${run.data.status}`
-            : `Run ${runId.slice(0, 8)}…`
+            ? `Moment run · status: ${run.data.status}`
+            : 'Loading run…'
         }
         actions={
           run.data ? (

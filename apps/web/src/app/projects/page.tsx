@@ -112,16 +112,22 @@ export default function ProjectsPage() {
                         display: 'flex',
                         justifyContent: 'space-between',
                         gap: 10,
-                        alignItems: 'center',
+                        alignItems: 'flex-start',
                       }}
                     >
-                      <h2 style={{ margin: 0 }}>
-                        <Link href={`/projects/${p.id}`}>{p.name}</Link>
-                      </h2>
+                      <div style={{ minWidth: 0 }}>
+                        <h2 style={{ margin: 0, fontSize: 'var(--text-lg)' }}>
+                          <Link href={`/projects/${p.id}`} style={{ color: 'var(--text)' }}>
+                            {p.name}
+                          </Link>
+                        </h2>
+                        <p className="muted" style={{ margin: '6px 0 0', fontSize: 12 }}>
+                          Created {fmtClock(p.created_at)}
+                        </p>
+                      </div>
                       <Badge status={p.status} />
                     </div>
-                    <p className="muted" style={{ margin: '6px 0 10px', fontSize: 12 }}>
-                      Created {fmtClock(p.created_at)} · Storage:{' '}
+                    <p className="muted-2 truncate" style={{ margin: '10px 0 12px', fontSize: 11 }} title={p.storage_path}>
                       <span className="mono">{p.storage_path}</span>
                     </p>
                     <div className="btn-row">

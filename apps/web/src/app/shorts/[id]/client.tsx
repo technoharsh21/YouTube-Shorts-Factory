@@ -1,6 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+
+import { Details } from "@/components/ui";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8750";
 
@@ -197,14 +200,6 @@ const REVIEW_STATUS_LABELS: Record<string, string> = {
   rejected: "Rejected",
 };
 
-const REVIEW_STATUS_COLORS: Record<string, string> = {
-  ready_for_review: "#888",
-  reviewing: "#f90",
-  needs_changes: "#c60",
-  approved: "green",
-  rejected: "crimson",
-};
-
 const CHECKLIST_LABELS: Record<keyof ReviewChecklist, string> = {
   narration_clear: "Narration clear",
   narration_matches_moment: "Narration matches moment",
@@ -317,7 +312,7 @@ function NoteItemsEditor({
             placeholder="Note text"
             style={{ fontSize: 13, width: "100%" }}
           />
-          <button onClick={() => remove(i)} style={{ color: "crimson" }}>
+          <button onClick={() => remove(i)} style={{ color: 'var(--err)' }}>
             ×
           </button>
         </div>
@@ -334,25 +329,20 @@ function NoteItemsEditor({
 // ---------------------------------------------------------------------------
 
 function StatusBadge({ review }: { review: Review | null }) {
-  if (!review) return <span style={{ color: "#888" }}>—</span>;
-  const color = REVIEW_STATUS_COLORS[review.status] ?? "#888";
-  return (
-    <span
-      style={{
-        color,
-        fontWeight: "bold",
-        textTransform: "uppercase",
-        fontSize: 13,
-      }}
-    >
-      {REVIEW_STATUS_LABELS[review.status] ?? review.status}
-    </span>
-  );
+  const cls = review ? `badge ${review.status === "approved" ? "ok" : review.status === "rejected" ? "err" : review.status === "needs_changes" ? "warn" : "info"}` : "badge muted";
+  return <span className={cls}>{review ? (REVIEW_STATUS_LABELS[review.status] ?? review.status) : "—"}</span>;
 }
 
 // ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
+
+type QueueItem = {
+  id: string;
+  created_at: string;
+  review?: { status?: string } | null;
+  meta?: { review?: { status?: string } | null } | null;
+};
 
 export default function ShortDetailClient({
   shortId,
@@ -364,6 +354,7 @@ export default function ShortDetailClient({
   const [short, setShort] = useState<Short>(initialShort);
   const [versions, setVersions] = useState<ShortVersions | null>(null);
   const [publishable, setPublishable] = useState<Publishable | null>(null);
+  const [queue, setQueue] = useState<QueueItem[] | null>(null);
   const [tab, setTab] = useState<"review" | "script" | "versions">("review");
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -395,12 +386,45 @@ export default function ShortDetailClient({
 
   const review = short.meta?.review ?? null;
 
+  const queueItems = queue ?? [];
+  const queueIndex = queueItems.findIndex((s) => s.id === shortId);
+  const queueTotal = queueItems.length;
+  const queueReviewed = queueItems.filter((s) => {
+    const st = s.review?.status ?? s.meta?.review?.status ?? "";
+    return st === "approved" || st === "rejected";
+  }).length;
+  const prevShort = queueIndex > 0 ? queueItems[queueIndex - 1] : null;
+  const nextShort =
+    queueIndex >= 0 && queueIndex < queueTotal - 1
+      ? queueItems[queueIndex + 1]
+      : null;
+  const shortNumber = queueIndex >= 0 ? queueIndex + 1 : null;
+
+  const segmentRoles: string[] = (
+    (short.narration as { segments?: { role?: string }[] } | null)?.segments ??
+    []
+  ).map((s) => s.role ?? "");
+
   // Load versions on mount
   useEffect(() => {
     void api<ShortVersions>(`/shorts/${shortId}/versions`)
       .then(setVersions)
       .catch(() => null);
   }, [shortId]);
+
+  // Review queue: sibling shorts of the same project, in creation order.
+  useEffect(() => {
+    if (!short.project_id) return;
+    void api<QueueItem[]>(
+      `/shorts/?project_id=${encodeURIComponent(short.project_id)}`,
+    )
+      .then((list) =>
+        setQueue(
+          [...list].sort((a, b) => a.created_at.localeCompare(b.created_at)),
+        ),
+      )
+      .catch(() => null);
+  }, [short.project_id]);
 
   // Load publishability when reviewing
   useEffect(() => {
@@ -606,6 +630,18 @@ export default function ShortDetailClient({
         void api<Publishable>(`/shorts/${shortId}/publishable`)
           .then(setPublishable)
           .catch(() => null);
+        // Keep the review queue counters in sync after each action.
+        void api<QueueItem[]>(
+          `/shorts/?project_id=${encodeURIComponent(updated.project_id)}`,
+        )
+          .then((list) =>
+            setQueue(
+              [...list].sort((a, b) =>
+                a.created_at.localeCompare(b.created_at),
+              ),
+            ),
+          )
+          .catch(() => null);
       } catch (e) {
         err(String(e));
       } finally {
@@ -741,7 +777,7 @@ export default function ShortDetailClient({
   const isPublishable = publishable?.publishable ?? false;
 
   return (
-    <div style={{ padding: 24, maxWidth: 1000 }}>
+    <div style={{ padding: 0, maxWidth: 'none' }}>
       {/* Header */}
       <div
         style={{
@@ -754,31 +790,63 @@ export default function ShortDetailClient({
         }}
       >
         <div>
-          <h2 style={{ margin: "0 0 4px" }}>Short {short.id.slice(0, 8)}…</h2>
-          <p style={{ margin: 0, color: "#555", fontSize: 13 }}>
+          <h2 style={{ margin: "0 0 4px" }}>
+            {shortNumber !== null
+              ? `Short #${String(shortNumber).padStart(2, "0")}`
+              : `Short ${short.id.slice(0, 8)}…`}
+          </h2>
+          <p style={{ margin: 0, color: 'var(--text-2)', fontSize: 13 }}>
             {short.status} · created {new Date(short.created_at).toLocaleString()}
+            {queueTotal > 1 ? ` · ${queueReviewed} of ${queueTotal} reviewed` : ""}
           </p>
         </div>
         <div style={{ textAlign: "right" }}>
           <StatusBadge review={review} />
+          {queueTotal > 1 && (
+            <div className="btn-row" style={{ marginTop: 8, justifyContent: "flex-end" }}>
+              {prevShort ? (
+                <Link className="btn sm secondary" href={`/shorts/${prevShort.id}`} title="Previous short in this project">
+                  ← Prev
+                </Link>
+              ) : (
+                <button className="sm secondary" disabled title="First short in this project">
+                  ← Prev
+                </button>
+              )}
+              <span className="muted" style={{ fontSize: 12, alignSelf: "center" }}>
+                {queueIndex + 1} / {queueTotal}
+              </span>
+              {nextShort ? (
+                <Link className="btn sm secondary" href={`/shorts/${nextShort.id}`} title="Next short in this project">
+                  Next →
+                </Link>
+              ) : (
+                <button className="sm secondary" disabled title="Last short in this project">
+                  Next →
+                </button>
+              )}
+            </div>
+          )}
           {isApproved && (
-            <div style={{ marginTop: 6, color: "green", fontWeight: "bold" }}>
+            <div style={{ marginTop: 6, color: 'var(--ok)', fontWeight: "bold" }}>
               ✓ READY TO PUBLISH
             </div>
           )}
           {isPublishable && !isApproved && (
-            <div style={{ marginTop: 6, color: "#888", fontSize: 13 }}>
+            <div style={{ marginTop: 6, color: 'var(--text-3)', fontSize: 13 }}>
               (publishable but not yet approved)
             </div>
           )}
           {!isApproved && !isRejected && !canReview && short.status === "completed" && (
-            <div style={{ marginTop: 6, color: "#888", fontSize: 13 }}>
+            <div style={{ marginTop: 6, color: 'var(--text-3)', fontSize: 13 }}>
               Not approved
             </div>
           )}
         </div>
       </div>
 
+      <div className="detail-cols">
+      <div className="detail-media">
       {/* Video preview */}
       {short.output_path ? (
         <div style={{ marginBottom: 20 }}>
@@ -786,7 +854,12 @@ export default function ShortDetailClient({
             key={short.id}
             controls
             src={`${API}/shorts/${shortId}/media/video`}
-            style={{ width: "100%", maxWidth: 480, background: "#000" }}
+            style={{
+              width: "100%",
+              background: "var(--bg)",
+              borderRadius: "var(--radius-lg)",
+              border: "1px solid var(--border)",
+            }}
           />
           <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
             <a
@@ -798,7 +871,7 @@ export default function ShortDetailClient({
               Open Video
             </a>
             <a
-              className="btn secondary"
+              className="btn secondary sm"
               href={`${API}/shorts/${shortId}/media/video?download=1`}
             >
               Download MP4
@@ -812,14 +885,16 @@ export default function ShortDetailClient({
                 display: "block",
                 marginTop: 8,
                 maxWidth: 240,
-                border: "1px solid #ccc",
+                border: '1px solid var(--border)',
               }}
             />
           ) : null}
         </div>
       ) : (
-        <p style={{ color: "#888" }}>No output yet.</p>
+        <p style={{ color: 'var(--text-3)' }}>No output yet.</p>
       )}
+      </div>
+      <div className="detail-body">
 
       {/* Tabs */}
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
@@ -830,8 +905,8 @@ export default function ShortDetailClient({
             style={{
               fontWeight: tab === t ? "bold" : "normal",
               borderBottom:
-                tab === t ? "2px solid #0066cc" : "2px solid transparent",
-              background: "none",
+                tab === t ? "2px solid var(--accent)" : "2px solid transparent",
+              background: 'transparent',
               border: "none",
               cursor: "pointer",
               fontSize: 14,
@@ -851,7 +926,8 @@ export default function ShortDetailClient({
       {tab === "review" && (
         <div>
           {/* Metadata row */}
-          <table style={{ fontSize: 13, marginBottom: 16, width: "100%" }}>
+          <Details title="Technical details">
+          <table style={{ fontSize: 13, width: "100%" }}>
             <tbody>
               {[
                 ["Pipeline status", short.status],
@@ -891,7 +967,7 @@ export default function ShortDetailClient({
                 ],
               ].map(([label, value]) => (
                 <tr key={label as string}>
-                  <td style={{ color: "#555", paddingRight: 12, whiteSpace: "nowrap" }}>
+                  <td style={{ color: 'var(--text-2)', paddingRight: 12, whiteSpace: "nowrap" }}>
                     {label}
                   </td>
                   <td>{value}</td>
@@ -899,13 +975,14 @@ export default function ShortDetailClient({
               ))}
             </tbody>
           </table>
+          </Details>
 
           {/* Publishability */}
           {publishable && !publishable.publishable && (
             <div
               style={{
-                background: "#fff8f0",
-                border: "1px solid #f90",
+                background: 'var(--warn-dim)',
+                border: '1px solid var(--warn)',
                 borderRadius: 4,
                 padding: "8px 12px",
                 marginBottom: 16,
@@ -1012,7 +1089,7 @@ export default function ShortDetailClient({
               <button
                 onClick={retryShort}
                 disabled={busy}
-                style={{ background: "#fff3cd", borderColor: "#856404", color: "#856404" }}
+                className="secondary"
                 title="Re-enter the pipeline at the first incomplete stage"
               >
                 {busy ? "Queuing…" : "Retry"}
@@ -1031,38 +1108,37 @@ export default function ShortDetailClient({
                   <button
                     onClick={approve}
                     disabled={busy}
-                    style={{ background: "#d4edda", borderColor: "green" }}
                   >
                     Approve
                   </button>
                   <button
                     onClick={doReject}
                     disabled={busy}
-                    style={{ background: "#f8d7da", borderColor: "crimson" }}
+                    className="btn danger"
                   >
                     Reject
                   </button>
-                  <button onClick={doRequestChanges} disabled={busy}>
-                    Request Changes
+                  <button className="secondary" onClick={doRequestChanges} disabled={busy}>
+                    Needs Changes
                   </button>
                 </>
               )}
               {short.status === "completed" && (
-                <button onClick={updateNotes} disabled={busy}>
+                <button className="secondary" onClick={updateNotes} disabled={busy}>
                   Save Notes
                 </button>
               )}
               <button
                 onClick={regenerate}
                 disabled={busy}
-                style={{ color: "#555" }}
+                className="btn ghost secondary sm"
               >
                 Regenerate
               </button>
               <button
                 onClick={rerender}
                 disabled={busy}
-                style={{ color: "#555" }}
+                style={{ color: 'var(--text-2)' }}
                 title="New version with the same script — unchanged artifacts are reused"
               >
                 Re-render
@@ -1071,7 +1147,7 @@ export default function ShortDetailClient({
                 <button
                   onClick={regenCaptions}
                   disabled={busy}
-                  style={{ color: "#555" }}
+                  className="btn ghost secondary sm"
                 >
                   Regenerate Captions
                 </button>
@@ -1080,7 +1156,7 @@ export default function ShortDetailClient({
                 <button
                   onClick={regenThumbnail}
                   disabled={busy}
-                  style={{ color: "#555" }}
+                  className="btn ghost secondary sm"
                 >
                   Regenerate Thumbnail
                 </button>
@@ -1090,12 +1166,12 @@ export default function ShortDetailClient({
 
           {/* Feedback */}
           {actionMsg && (
-            <p style={{ color: "green", fontSize: 13, marginTop: 8 }}>
+            <p style={{ color: 'var(--ok)', fontSize: 13, marginTop: 8 }}>
               {actionMsg}
             </p>
           )}
           {actionError && (
-            <p style={{ color: "crimson", fontSize: 13, marginTop: 8 }}>
+            <p style={{ color: 'var(--err)', fontSize: 13, marginTop: 8 }}>
               {actionError}
             </p>
           )}
@@ -1105,7 +1181,7 @@ export default function ShortDetailClient({
             <div
               style={{
                 marginTop: 24,
-                borderTop: "1px solid #ddd",
+                borderTop: "1px solid var(--border)",
                 paddingTop: 16,
               }}
             >
@@ -1118,16 +1194,16 @@ export default function ShortDetailClient({
                   style={{
                     color:
                       ytPanelState === "Published"
-                        ? "green"
+                        ? "var(--ok)"
                         : ytPanelState === "Failed"
-                          ? "crimson"
-                          : "#333",
+                          ? "var(--err)"
+                          : "var(--text)",
                   }}
                 >
                   {ytPanelState}
                 </strong>
                 {activeSchedule && (
-                  <span style={{ color: "#555" }}>
+                  <span style={{ color: 'var(--text-2)' }}>
                     {" "}
                     &middot; v{activeSchedule.version_number} at{" "}
                     {new Date(activeSchedule.scheduled_at_utc).toLocaleString()}{" "}
@@ -1135,7 +1211,7 @@ export default function ShortDetailClient({
                   </span>
                 )}
               </p>
-              {!ytConn && <p style={{ color: "#888", fontSize: 13 }}>Loading…</p>}
+              {!ytConn && <p style={{ color: 'var(--text-3)', fontSize: 13 }}>Loading…</p>}
               {ytConn?.status !== "connected" && (
                 <p style={{ fontSize: 13 }}>
                   Not connected.{" "}
@@ -1143,7 +1219,7 @@ export default function ShortDetailClient({
                 </p>
               )}
               {ytConn?.status === "connected" && !isPublishable && (
-                <p style={{ fontSize: 13, color: "#a60" }}>
+                <p style={{ fontSize: 13, color: 'var(--warn)' }}>
                   Upload disabled — this version is not publishable. See the
                   reasons above.
                 </p>
@@ -1175,7 +1251,7 @@ export default function ShortDetailClient({
                   <button
                     onClick={() => cancelSchedule(activeSchedule.id)}
                     disabled={ytBusy}
-                    style={{ color: "crimson" }}
+                    style={{ color: 'var(--err)' }}
                   >
                     Cancel Schedule
                   </button>
@@ -1184,7 +1260,7 @@ export default function ShortDetailClient({
               {showSchedule && (
                 <div
                   style={{
-                    border: "1px solid #ccc",
+                    border: '1px solid var(--border)',
                     borderRadius: 6,
                     padding: 12,
                     marginTop: 8,
@@ -1222,7 +1298,7 @@ export default function ShortDetailClient({
                   {schedDate && schedTime && (
                     <p style={{ marginTop: 8 }}>
                       {!schedUtcPreview ? (
-                        <span style={{ color: "crimson" }}>
+                        <span style={{ color: 'var(--err)' }}>
                           Invalid time or timezone — server would reject.
                         </span>
                       ) : (
@@ -1235,7 +1311,7 @@ export default function ShortDetailClient({
                           {" · Shows as in your browser: "}
                           {schedUtcPreview.toLocaleString()}
                           <br />
-                          <span style={{ color: "#888" }}>
+                          <span style={{ color: 'var(--text-3)' }}>
                             The server recomputes the UTC time — this preview
                             is advisory only.
                           </span>
@@ -1257,10 +1333,10 @@ export default function ShortDetailClient({
                 </div>
               )}
               {ytMsg && (
-                <p style={{ color: "green", fontSize: 13 }}>{ytMsg}</p>
+                <p style={{ color: 'var(--ok)', fontSize: 13 }}>{ytMsg}</p>
               )}
               {ytError && (
-                <p style={{ color: "crimson", fontSize: 13 }}>{ytError}</p>
+                <p style={{ color: 'var(--err)', fontSize: 13 }}>{ytError}</p>
               )}
               {ytUploads && ytUploads.length > 0 && (
                 <table style={{ fontSize: 13, width: "100%", marginTop: 8 }}>
@@ -1278,7 +1354,7 @@ export default function ShortDetailClient({
                         <td>
                           {u.status}
                           {u.failure_reason && (
-                            <span title={u.failure_reason} style={{ color: "crimson" }}>
+                            <span title={u.failure_reason} style={{ color: 'var(--err)' }}>
                               {" "}⚠ {u.error_kind}
                             </span>
                           )}
@@ -1334,11 +1410,11 @@ export default function ShortDetailClient({
                       <tr key={sc.id}>
                         <td>
                           {new Date(sc.scheduled_at_utc).toLocaleString()}{" "}
-                          <span style={{ color: "#888" }}>({sc.timezone})</span>
+                          <span style={{ color: 'var(--text-3)' }}>({sc.timezone})</span>
                           {sc.failure_reason && (
                             <span
                               title={sc.failure_reason}
-                              style={{ color: "crimson" }}
+                              style={{ color: 'var(--err)' }}
                             >
                               {" "}⚠ {sc.error_kind}
                             </span>
@@ -1381,18 +1457,26 @@ export default function ShortDetailClient({
       {tab === "script" && (
         <div>
           {scriptSegments.length === 0 ? (
-            <p style={{ color: "#888" }}>No narration segments.</p>
+            <p style={{ color: 'var(--text-3)' }}>No narration segments.</p>
           ) : (
             <>
-              <p style={{ fontSize: 13, color: "#555", marginBottom: 8 }}>
+              <p style={{ fontSize: 13, color: 'var(--text-2)', marginBottom: 8 }}>
                 Edit segment text. Timings will be recomputed when you save.
               </p>
               {scriptSegments.map((text, i) => (
                 <div key={i} style={{ marginBottom: 8 }}>
                   <label
-                    style={{ fontSize: 12, color: "#555", display: "block" }}
+                    style={{ fontSize: 12, color: 'var(--text-2)', display: "block" }}
                   >
                     Segment {i + 1}
+                    {segmentRoles[i] ? (
+                      <span
+                        className={`role-tag ${segmentRoles[i]}`}
+                        style={{ marginLeft: 8 }}
+                      >
+                        {segmentRoles[i].toUpperCase()}
+                      </span>
+                    ) : null}
                   </label>
                   <textarea
                     value={text}
@@ -1407,18 +1491,18 @@ export default function ShortDetailClient({
                 </div>
               ))}
               {editError && (
-                <p style={{ color: "crimson", fontSize: 13 }}>{editError}</p>
+                <p style={{ color: 'var(--err)', fontSize: 13 }}>{editError}</p>
               )}
               <button onClick={doEditScript} disabled={busy}>
                 Save Script &amp; Start New Version
               </button>
               {actionMsg && (
-                <p style={{ color: "green", fontSize: 13, marginTop: 8 }}>
+                <p style={{ color: 'var(--ok)', fontSize: 13, marginTop: 8 }}>
                   {actionMsg}
                 </p>
               )}
               {actionError && (
-                <p style={{ color: "crimson", fontSize: 13, marginTop: 8 }}>
+                <p style={{ color: 'var(--err)', fontSize: 13, marginTop: 8 }}>
                   {actionError}
                 </p>
               )}
@@ -1431,9 +1515,9 @@ export default function ShortDetailClient({
       {tab === "versions" && (
         <div>
           {!versions ? (
-            <p style={{ color: "#888" }}>Loading…</p>
+            <p style={{ color: 'var(--text-3)' }}>Loading…</p>
           ) : versions.length === 0 ? (
-            <p style={{ color: "#888" }}>No versions.</p>
+            <p style={{ color: 'var(--text-3)' }}>No versions.</p>
           ) : (
             <table style={{ fontSize: 13, width: "100%" }}>
               <thead>
@@ -1474,6 +1558,8 @@ export default function ShortDetailClient({
           )}
         </div>
       )}
+      </div>
+      </div>
     </div>
   );
 }

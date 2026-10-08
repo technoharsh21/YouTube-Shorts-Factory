@@ -436,11 +436,11 @@ export default function BatchesPage() {
                   {batches.data.batches.map((b) => (
                     <tr key={b.id}>
                       <td>
-                        <Link href={`/batches/${b.id}`} title={b.id}>
-                          {b.id.slice(0, 8)}…
+                        <Link href={`/batches/${b.id}`} title={b.id} style={{ fontWeight: 600 }}>
+                          Batch of {b.requested_count} Short{b.requested_count !== 1 ? 's' : ''}
                         </Link>
                         {b.error && (
-                          <div className="muted" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={b.error}>
+                          <div className="muted truncate" style={{ maxWidth: 260, fontSize: 12 }} title={b.error}>
                             {b.error}
                           </div>
                         )}

@@ -1,18 +1,18 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api, fmtClock, useApi } from '@/lib/api';
 import {
   ActionButton,
   Badge,
+  Chip,
   Card,
   EmptyState,
   ErrorState,
   Loading,
   PageHeader,
   ProgressBar,
-  Steps,
   humanize,
 } from '@/components/ui';
 
@@ -492,9 +492,33 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
         }
       />
 
-      {/* Workflow checklist */}
-      <Card title="Workflow">
-        <Steps items={steps} />
+      {/* Workflow — horizontal stepper, derived from real server state */}
+      <Card title="Production workflow">
+        <div className="workflow-steps">
+          {steps.map((st, i) => (
+            <Fragment key={st.label}>
+              {i > 0 && (
+                <div
+                  className={`workflow-step-connector${steps[i - 1].state === 'done' ? ' done' : ''}`}
+                  aria-hidden
+                />
+              )}
+              <div className={`workflow-step ${st.state}`}>
+                <div className="workflow-step-dot" aria-hidden>
+                  {st.state === 'done' ? '✓' : st.state === 'current' ? '●' : i + 1}
+                </div>
+                <div className="workflow-step-label">{st.label}</div>
+                {st.detail ? (
+                  <div className="workflow-step-detail" title={st.detail}>
+                    {st.detail}
+                  </div>
+                ) : (
+                  <div className="workflow-step-detail" aria-hidden />
+                )}
+              </div>
+            </Fragment>
+          ))}
+        </div>
       </Card>
 
       {/* Import form */}
@@ -558,9 +582,10 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                   key={s.id}
                   style={{
                     border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius)',
-                    padding: 14,
+                    borderRadius: 'var(--radius-lg)',
+                    padding: 16,
                     marginBottom: 14,
+                    background: 'var(--panel-2)',
                   }}
                 >
                   {/* Source header */}
@@ -569,21 +594,26 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      marginBottom: 6,
+                      gap: 10,
+                      marginBottom: 8,
                     }}
                   >
-                    <h2 style={{ margin: 0 }}>{s.filename}</h2>
+                    <h2 style={{ margin: 0, fontSize: 'var(--text-md)' }} className="truncate">
+                      {s.filename}
+                    </h2>
                     <Badge status={s.status} />
                   </div>
 
-                  <p className="muted" style={{ fontSize: 12, margin: '0 0 6px' }}>
-                    {s.sha256 ? `sha256 ${s.sha256.slice(0, 16)}…` : 'No hash yet'} ·{' '}
-                    {s.size_bytes != null
-                      ? `${(s.size_bytes / 1024 / 1024).toFixed(1)} MB`
-                      : '? bytes'}{' '}
-                    · {s.duration_s != null ? `${s.duration_s.toFixed(0)}s` : '—'} ·{' '}
-                    imported {fmtClock(s.created_at)}
-                  </p>
+                  <div className="flex items-center gap-2" style={{ flexWrap: 'wrap', marginBottom: mediaInfo?.video ? 6 : 10 }}>
+                    <Chip>{s.size_bytes != null ? `${(s.size_bytes / 1024 / 1024).toFixed(1)} MB` : 'size —'}</Chip>
+                    <Chip>{s.duration_s != null ? `${Math.round(s.duration_s / 60)} min` : 'duration —'}</Chip>
+                    {s.sha256 && (
+                      <Chip>
+                        <span className="mono" title={s.sha256}>sha {s.sha256.slice(0, 8)}…</span>
+                      </Chip>
+                    )}
+                    <span className="muted" style={{ fontSize: 11 }}>imported {fmtClock(s.created_at)}</span>
+                  </div>
 
                   {mediaInfo?.video && (
                     <p className="muted" style={{ fontSize: 12, margin: '0 0 10px' }}>

@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 /* ── status tone mapping (backend statuses → colors) ─────────────────── */
 
@@ -189,4 +189,110 @@ export function ActionButton({ children, onClick, variant, disabled, title }: {
       {children}
     </button>
   );
+}
+
+/* ── new primitives (design-system phase) ─────────────────────────────── */
+
+/** Segmented tab bar with proper a11y roles. */
+export function Tabs<T extends string>({ tabs, active, onChange }: {
+  tabs: { id: T; label: ReactNode }[];
+  active: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className="tabs" role="tablist">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          type="button"
+          aria-selected={active === t.id}
+          className={active === t.id ? 'tab-btn active' : 'tab-btn'}
+          onClick={() => onChange(t.id)}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Compact inline label. */
+export function Chip({ children, tone }: {
+  children: ReactNode; tone?: 'good' | 'mid' | 'low';
+}) {
+  return (
+    <span className={tone ? `chip score-${tone}` : 'chip'}>{children}</span>
+  );
+}
+
+/** 0..1 score rendered as bar + number. */
+export function ScoreBar({ value, max = 1, label }: {
+  value: number; max?: number; label?: string;
+}) {
+  const frac = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
+  const level = frac >= 0.7 ? 'good' : frac >= 0.4 ? 'mid' : 'low';
+  return (
+    <div className="score-bar-wrap" role="img"
+      aria-label={label ? `${label}: ${value.toFixed(2)} of ${max}` : `${Math.round(frac * 100)}%`}
+    >
+      <div className="score-bar-track">
+        <div className={`score-bar-fill ${level}`} style={{ width: `${frac * 100}%` }} />
+      </div>
+      <span className={`score-bar-val ${level}`}>{value.toFixed(2)}</span>
+    </div>
+  );
+}
+
+/** Collapsible section: title row toggles body. */
+export function Details({ title, children, defaultOpen = false }: {
+  title: ReactNode; children: ReactNode; defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div>
+      <button
+        type="button"
+        className="ghost"
+        style={{ width: '100%', justifyContent: 'space-between', padding: '8px 0' }}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span style={{ color: 'var(--text)', fontWeight: 600 }}>{title}</span>
+        <span className={`collapsible-chevron${open ? ' open' : ''}`} aria-hidden>▼</span>
+      </button>
+      {open ? <div className="collapsible-body">{children}</div> : null}
+    </div>
+  );
+}
+
+/** Loading placeholder block. */
+export function Skeleton({ height = 16, width }: { height?: number; width?: string | number }) {
+  return <div className="skeleton" style={{ height, width: width ?? '100%' }} aria-hidden />;
+}
+
+/** Skeleton rows for tables/lists while loading. */
+export function SkeletonRows({ rows = 3 }: { rows?: number }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {Array.from({ length: rows }, (_, i) => <Skeleton key={i} height={44} />)}
+    </div>
+  );
+}
+
+/**
+ * Batch production dots: filled = done, hollow = remaining.
+ * Purely derived from real counts — no fake progress.
+ */
+export function ProgressDots({ done, total }: { done: number; total: number }) {
+  const d = Math.max(0, Math.min(done, total));
+  return (
+    <span className="mono" style={{ letterSpacing: 2 }} aria-label={`${d} of ${total}`}>
+      {'●'.repeat(d)}{'○'.repeat(Math.max(0, total - d))} {d} / {total}
+    </span>
+  );
+}
+
+export function Warning({ children }: { children: ReactNode }) {
+  return <div className="warning-box">{children}</div>;
 }
