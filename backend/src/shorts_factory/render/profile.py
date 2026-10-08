@@ -277,10 +277,33 @@ _PRODUCTION_SHORTS = RenderProfile(
     ),
 )
 
+_EPISODE_RECAP = RenderProfile(
+    name="episode_recap",
+    layout=LayoutName.PRESENTATION,
+    caption_profile=CaptionProfileRef(
+        enabled=True,
+        bottom_margin_px=480,
+        top_margin_px=144,
+    ),
+    audio_mix=AudioMix(
+        source_volume=0.0,
+        narration_volume=1.0,
+        ducking=False,
+    ),
+)
+
 #: Registry of built-in presets. Names are stable identifiers stored in
 #: settings; unknown names raise so typos fail loudly.
 PRESETS: dict[str, RenderProfile] = {
-    p.name: p for p in (_DEFAULT, _CAPTIONED, _CLEAN, _REFERENCE_MATCHED, _PRODUCTION_SHORTS)
+    p.name: p
+    for p in (
+        _DEFAULT,
+        _CAPTIONED,
+        _CLEAN,
+        _REFERENCE_MATCHED,
+        _PRODUCTION_SHORTS,
+        _EPISODE_RECAP,
+    )
 }
 
 

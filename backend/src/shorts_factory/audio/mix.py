@@ -80,7 +80,7 @@ def compose_audio(
     if narration_wav is not None:
         args += ["-i", str(narration_wav)]
 
-    if narration_wav is not None and source_has_audio:
+    if narration_wav is not None and source_has_audio and cfg.source_volume > 0.0:
         if cfg.ducking:
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}[bed];"

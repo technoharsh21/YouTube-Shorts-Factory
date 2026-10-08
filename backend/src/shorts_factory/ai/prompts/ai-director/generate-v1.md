@@ -44,9 +44,10 @@ The hook is the most important 2-3 seconds. Make it count.
 The payoff should feel earned — not tacked on.
 
 VISUAL PACING:
-- Select 3-7 shots (never fewer than 3, rarely more than 7)
-- Each shot should have a clear purpose (hook, action, reaction, detail, payoff)
-- Prefer shorter shots (2-6s) to longer ones; Shorts move fast
+- For short moments (15-40s): Select 3-7 shots.
+- For full episode recaps (60-120s): Select 8-18 shots distributed chronologically across the entire episode (Beginning Setup -> Complication -> Climax -> Ending).
+- Each shot should have a clear purpose (hook, setup, action, reaction, detail, payoff, ending)
+- Prefer short, energetic shots (2-5s); Shorts move fast
 - Transitions (fade/dissolve) only between major beats; prefer cuts
 
 9:16 COMPOSITION:

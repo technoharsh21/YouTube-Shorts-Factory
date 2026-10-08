@@ -313,3 +313,13 @@ Derived directly from empirical inspection of reference short `/home/web-lp-044/
 3. **Shorts-Native ASS Captions**: Shifted from long 6-8 word paragraphs to 1-3 word bursts (`max_words_per_line=3`), 68pt DejaVu Sans bold italic typography (`\b1\i1`), 6.0px solid black outline (`#000000`), `#FFE600` accent highlights, and 480px bottom safe zone.
 4. **Piper TTS Narrator**: Standardized on `en_US-ryan-high.onnx` (`length_scale=0.92`, 170 WPM) for natural, energetic commentary delivery.
 5. **Multi-Shot AI Director Pacing**: Guided Qwen AI Director to produce 2.0-3.5s editorial cuts synced with narration idea transitions, applying subtle punch-ins (1.15x-1.35x) on hook, character reactions, and payoffs.
+
+## ADR-027 — Full-episode story recap short generation mode
+Status: Accepted (Phase Episode Recap, 2026-10-08)
+
+To support generating 60–120s viral story recap Shorts from full 20-minute cartoon/show episodes:
+1. **Macro Candidate Model (`candidates/recap.py`)**: `generate_episode_recap_candidate()` synthesizes full-episode transcripts into structured macro-candidates (`GenerationMethod = "episode_recap"`) spanning the entire episode duration (e.g. 0 to 1249s) with a configurable Short target duration (60–120s, default ~75s).
+2. **Chronological Narrative Arc Prompting**: `moment-narration/generate-v2.md` structures 6–8 segments covering the full episode narrative (Hook $\rightarrow$ Setup $\rightarrow$ Rising conflict/failures $\rightarrow$ Climax turning point $\rightarrow$ Resolution $\rightarrow$ Moral/Takeaway).
+3. **Multi-Shot Whole-Timeline Montage**: AI Director selects 8–25 chronological montage shots across the entire 20-minute timeline. Shot lengths are normalized against the candidate's planned duration (`candidate.duration_s`) rather than the source episode length.
+4. **Muted Source Audio by Default**: When `source_volume <= 0.0`, `audio/mix.py` bypasses all ambient audio mixing and sidechain compression, producing pure voiceover narration without background noise bleed while keeping support for render-time background music.
+5. **Preset Integration**: `render/profile.py` registers `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`).

@@ -1,0 +1,79 @@
+"""Unit tests for episode recap candidate generation and rendering configuration."""
+
+from datetime import UTC, datetime
+
+from shorts_factory.candidates.recap import generate_episode_recap_candidate
+from shorts_factory.media.scenes import SceneItem, ScenesDocument
+from shorts_factory.media.transcript import TranscriptDocument, TranscriptSegment
+from shorts_factory.render.profile import LayoutName, get_preset
+
+
+def _sample_transcript() -> TranscriptDocument:
+    return TranscriptDocument(
+        source_sha256="a" * 64,
+        source_duration_s=1200.0,
+        language="en",
+        language_probability=0.98,
+        created_at=datetime.now(UTC),
+        segments=[
+            TranscriptSegment(
+                id="s1", start=10.0, end=20.0, text="Nobita finds an odd hammer."
+            ),
+            TranscriptSegment(
+                id="s2", start=250.0, end=270.0, text="Doraemon warns not to abuse it."
+            ),
+            TranscriptSegment(
+                id="s3", start=600.0, end=620.0, text="Giant takes the hammer and wishes big."
+            ),
+            TranscriptSegment(
+                id="s4", start=1100.0, end=1150.0, text="Everything shrinks back to normal."
+            ),
+        ],
+    )
+
+
+def _sample_scenes() -> ScenesDocument:
+    return ScenesDocument(
+        source_sha256="a" * 64,
+        threshold=27.0,
+        min_scene_len=15,
+        source_duration_s=1200.0,
+        created_at=datetime.now(UTC),
+        scenes=[
+            SceneItem(id="sc1", start=0.0, end=50.0, duration=50.0),
+            SceneItem(id="sc2", start=50.0, end=300.0, duration=250.0),
+            SceneItem(id="sc3", start=300.0, end=700.0, duration=400.0),
+            SceneItem(id="sc4", start=700.0, end=1200.0, duration=500.0),
+        ],
+    )
+
+
+def test_generate_episode_recap_candidate_bounds() -> None:
+    tx = _sample_transcript()
+    sc = _sample_scenes()
+
+    cand = generate_episode_recap_candidate(
+        transcript=tx,
+        scenes=sc,
+        source_id="src_123",
+        project_id="proj_123",
+        source_sha256="a" * 64,
+        target_duration_s=75.0,
+    )
+
+    assert cand.generation_method == "episode_recap"
+    assert cand.start_s == 0.0
+    assert cand.end_s == 1200.0
+    assert cand.duration_s == 75.0
+    assert len(cand.transcript_segment_ids) == 4
+    assert len(cand.scene_ids) == 4
+    assert "Nobita finds an odd hammer." in cand.text
+
+
+def test_episode_recap_preset_has_zero_source_audio() -> None:
+    preset = get_preset("episode_recap")
+    assert preset.layout is LayoutName.PRESENTATION
+    assert preset.audio_mix.source_volume == 0.0
+    assert preset.audio_mix.narration_volume == 1.0
+    assert preset.caption_profile.enabled is True
+    assert preset.caption_profile.bottom_margin_px == 480

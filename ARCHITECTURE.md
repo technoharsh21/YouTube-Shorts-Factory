@@ -396,6 +396,15 @@ batches, candidate semantics, shorts review workspace, jobs, youtube,
 AI/models, offline AI, settings — controlled polling, loading/empty/error/
 disabled states, no raw DB IDs, no frontend authorization).
 
+Built in Phase Reference-Matched Short Production Quality & Episode Recap:
+- `production_style.py`: Immutable typed `ProductionStyle` with `reference_matched` preset defining safe zones, ASS subtitle aesthetics, dynamic ducking ratios, and layout discipline.
+- Dynamic sidechain ducking in `audio/mix.py`: Real-time speech-to-source audio compression (`sidechaincompress`) ducking source audio when narration is present.
+- Shorts-native ASS subtitles: High-density 1-3 word bursts, DejaVu Sans bold italic, 68pt scaling, black stroke, yellow accents, and 480px bottom safe zone.
+- `candidates/recap.py`: Full-episode macro-candidate engine (`GenerationMethod = "episode_recap"`) aggregating 20-minute transcripts into 60-120s story arcs.
+- Whole-timeline multi-shot montage: AI Director prompt and engine widened to select 8-25 shots spanning the entire episode duration, normalized against the target candidate duration.
+- Isolated clean voiceover (`source_volume = 0.0`): Guaranteed zero ambient bleed for full-episode recap mode with optional render-time background music support.
+- `render/profile.py`: `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`).
+
 ## Product read layer (Phase 14)
 
 `api/product_routes.py` is a READ-ONLY companion to the domain routers: the

@@ -34,15 +34,15 @@ Hard rules:
    deterministically downstream.
 5. The whole script MUST be speakable within the moment: use at most
    "max_words" words in total across all segments (target ~85% of it).
-6. Write 3-6 segments. Each segment gets one "role" from: hook, context,
-   commentary, payoff, ending. Use the language requested; match the
-   requested tone. Segment text is plain speech (no markdown, no stage
-   directions).
+6. Write 3-8 segments (3-5 for short moments; 6-8 for 60-120s full episode recaps).
+   Each segment gets one "role" from: hook, context, commentary, payoff, ending.
+   Use the language requested; match the requested tone. Segment text is plain
+   speech (no markdown, no stage directions).
 7. Respond with a single JSON object, no prose, no code fences. The
    "candidate_id" MUST exactly equal the candidate_id given in the input.
 
 STORY STRUCTURE — follow this arc:
-  HOOK → SETUP/CONTEXT → COMMENTARY → PAYOFF → ENDING
+  HOOK → SETUP/CONTEXT → ESCALATION/COMMENTARY → CLIMAX/PAYOFF → ENDING
 
 HOOK (most important):
 - First 1-2 sentences. This is what hooks viewers.

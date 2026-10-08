@@ -101,7 +101,7 @@ class ShotPlan(BaseModel):
     narration_segment_id: str = ""
     #: Visual emphasis for caption styling.
     emphasis: Literal["none", "highlight", "keyword"] = "none"
-    #: Transition OUT of this shot (into the next). "" = cut.
+    #: Transition OUT of this shot (into the next). "" = hard cut.
     transition_out: Literal["", "fade", "dissolve"] = ""
     #: 9:16 composition strategy for this shot.
     crop_strategy: CropStrategy = CropStrategy.CENTERED

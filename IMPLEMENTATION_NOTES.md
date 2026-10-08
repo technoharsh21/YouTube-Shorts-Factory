@@ -31,6 +31,22 @@ No implementation phase has been completed in this specification package.
 - Length scale: `0.92` (maps to ~170 WPM delivery)
 - Sentence silence: `0.20s`
 
+## Full-Episode Story Recap Implementation Notes (2026-10-08)
+
+### Macro Candidate Generation (`candidates/recap.py`)
+- `generate_episode_recap_candidate()` synthesizes full-episode transcripts into a single macro-candidate with `GenerationMethod = "episode_recap"`.
+- Candidate boundaries span the entire episode (`start_s = 0.0`, `end_s = total_duration_s`), while `duration_s` specifies the desired Short duration (default 75s, range 60–120s).
+- Full transcript text is formatted chronologically with timestamp stamps `[MM:SS] text` to give the AI model context across the entire 20-minute timeline.
+
+### AI Director Whole-Timeline Montage (`director/generate.py`)
+- `MAX_SHOTS = 25` accommodates 8–20 chronological montage shots across 20-minute episodes.
+- `_normalize_shot_totals()` accepts `candidate_duration` (`candidate.duration_s`) as the normalization target instead of `(candidate_end - candidate_start)`.
+- `_parse_director_response()` normalizes transition strings ("cut", "none", "") into valid `ShotPlan` transitions.
+
+### Isolated Voiceover Mixing (`audio/mix.py`)
+- When `cfg.source_volume <= 0.0`, the mixing pipeline entirely bypasses source audio extraction and sidechain compression, producing pure voiceover narration without background noise bleed.
+- Preserves the optional background music audio path during render.
+
 ## Future implementation requirements
 
 ### Job idempotency

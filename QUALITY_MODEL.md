@@ -209,3 +209,10 @@ approved version.
 - **Shorts-Native Caption Cadence Gate**: Captions must not exceed 3 words per burst (`max_words_per_line=3`), styled with bold italic typography (`\b1\i1`), 6px black outline, and high-contrast yellow accent highlighting.
 - **Sidechain Ducking Quality Gate**: Audio mix must use dynamic sidechain compression (`threshold=0.08`, `ratio=4.0`, `attack=20ms`, `release=250ms`) to avoid static audio drowning while letting background audio breathe smoothly during voiceover pauses.
 - **Editorial Pacing & Cut Gate**: Multi-shot render must enforce synchronized editorial cuts (2.0–3.5s target) with reaction and payoff punch-ins (1.15x–1.35x), preventing unbroken static landscape slices from passing as native Shorts.
+
+## Full-Episode Story Recap Quality Gates (Phase Episode Recap)
+
+- **Whole-Episode Narrative Completeness Gate**: Narration must cover the complete 6-stage narrative arc (Hook $\rightarrow$ Setup $\rightarrow$ Rising conflict/failures $\rightarrow$ Climax turning point $\rightarrow$ Resolution $\rightarrow$ Moral/Takeaway) rather than describing an isolated 30-second scene.
+- **Whole-Timeline Multi-Shot Spread Gate**: AI Director must select shots distributed across the full 20-minute video duration (spanning beginning, middle, turning point, and climax) rather than clustering in a single time window.
+- **Zero-Bleed Clean Audio Gate**: Full-episode recap mode must maintain `source_volume = 0.0` to ensure no background dialogue/effects from the original video bleed into the voiceover narration.
+- **Montage Duration Normalization Gate**: The sum of all montage shots must strictly equal the target Short duration (`candidate.duration_s`, 60–120s), absorbing small model rounding errors into the longest shot.

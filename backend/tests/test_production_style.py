@@ -5,31 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 from shorts_factory.audio.mix import MixConfig, compose_audio
-from shorts_factory.config import Settings
-from shorts_factory.director.model import CropStrategy, ShotPlan, ShotPurpose
+from shorts_factory.director.model import CropStrategy
 from shorts_factory.media.ffmpeg import FFmpegService
 from shorts_factory.render.layouts import build_filter_graph
 from shorts_factory.render.production_style import (
     REFERENCE_STYLE_PROFILE,
-    AudioDuckingSpec,
-    CaptionPosition,
-    CaptionStyleSpec,
     FramingMode,
-    NarratorProfileSpec,
-    ProductionStyle,
-    VisualPacingSpec,
-    ZoomSpec,
 )
 from shorts_factory.render.profile import (
-    AudioMix,
-    CaptionProfileRef,
     LayoutName,
-    RenderProfile,
     get_preset,
-    profile_from_settings,
 )
 from shorts_factory.render.vertical import RenderConfig
 from shorts_factory.subtitles.ass import render_ass
@@ -83,7 +69,11 @@ def test_presentation_filter_graph():
     """Presentation / card layout builds valid filter graph with Lanczos scaling."""
     cfg = RenderConfig(width=1080, height=1920, gblur_sigma=20.0)
     graph = build_filter_graph(cfg, LayoutName.PRESENTATION, subtitle_filter=None)
-    assert "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=28.0[bgblur]" in graph
+    expected_bg = (
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+        "crop=1080:1920,gblur=sigma=28.0[bgblur]"
+    )
+    assert expected_bg in graph
     assert "scale=1014:-2:flags=lanczos[fgs]" in graph
     assert "[bgblur][fgs]overlay=(W-w)/2:(H-h)/2,format=yuv420p[v]" in graph
 
@@ -147,12 +137,48 @@ def test_shorts_native_caption_grouping():
         line_chars=16,
     )
     timed_words = [
-        TimedWord(text="This", start_s=0.0, end_s=0.3, segment_id="s1", origin="narration-segment-word-split"),
-        TimedWord(text="secret", start_s=0.3, end_s=0.6, segment_id="s1", origin="narration-segment-word-split"),
-        TimedWord(text="gadget", start_s=0.6, end_s=0.9, segment_id="s1", origin="narration-segment-word-split"),
-        TimedWord(text="changes", start_s=0.9, end_s=1.3, segment_id="s1", origin="narration-segment-word-split"),
-        TimedWord(text="everything", start_s=1.3, end_s=1.8, segment_id="s1", origin="narration-segment-word-split"),
-        TimedWord(text="forever.", start_s=1.8, end_s=2.3, segment_id="s1", origin="narration-segment-word-split"),
+        TimedWord(
+            text="This",
+            start_s=0.0,
+            end_s=0.3,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="secret",
+            start_s=0.3,
+            end_s=0.6,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="gadget",
+            start_s=0.6,
+            end_s=0.9,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="changes",
+            start_s=0.9,
+            end_s=1.3,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="everything",
+            start_s=1.3,
+            end_s=1.8,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="forever.",
+            start_s=1.8,
+            end_s=2.3,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
     ]
     captions = group_timed_words(timed_words, cfg, source="narration", duration_s=3.0)
     assert len(captions) == 3
@@ -187,7 +213,11 @@ def test_ass_styling_with_bold_and_italic():
         created_at="2026-10-08T20:00:00Z",
     )
     ass_text = render_ass(doc, style, canvas_width=1080, canvas_height=1920)
-    assert "Style: Default,DejaVu Sans,68,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,-1,0,0,0,0,1,5,2,2,96,96,480,-1" in ass_text
+    expected_style = (
+        "Style: Default,DejaVu Sans,68,&H00FFFFFF,&H00FFFFFF,"
+        "&H00000000,&H00000000,-1,-1,0,0,0,0,1,5,2,2,96,96,480,-1"
+    )
+    assert expected_style in ass_text
 
 
 def test_director_crop_strategy_support():

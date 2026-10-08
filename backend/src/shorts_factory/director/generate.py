@@ -26,7 +26,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from ..ai.registry import DIRECTOR_PROMPT_PATH, load_prompt
 from ..ai.router import AIRouter, sanitize_error
@@ -54,8 +54,8 @@ MAX_CONTEXT_CHARS = 20_000
 #: Upper bound on scene-boundary text sent to the director model (chars).
 MAX_SCENES_CHARS = 6_000
 
-#: Max shots in a plan.
-MAX_SHOTS = 8
+#: Max shots in a plan (supports both short moments and 60-120s full episode recaps).
+MAX_SHOTS = 25
 
 #: Min shots in a plan.
 MIN_SHOTS = 3
@@ -409,10 +409,11 @@ def _normalize_shot_totals(
     raw_shots: list[dict[str, Any]],
     candidate_start: float,
     candidate_end: float,
+    candidate_duration: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Make the shot list total the candidate window, using real footage only.
+    """Make the shot list total the candidate target duration, using real footage only.
 
-    Narration and captions are both generated against the candidate window,
+    Narration and captions are both generated against the candidate window/duration,
     so the picture has to be exactly that long. A modest length gap is
     absorbed by the longest shot — extended forward into the real frames that
     follow it, or backward if it already sits at the end of the window. A
@@ -421,7 +422,11 @@ def _normalize_shot_totals(
     """
     if not raw_shots:
         return raw_shots
-    target = candidate_end - candidate_start
+    target = (
+        candidate_duration
+        if candidate_duration is not None
+        else (candidate_end - candidate_start)
+    )
     durations = [
         float(s["source_end_s"]) - float(s["source_start_s"]) for s in raw_shots
     ]
@@ -498,13 +503,21 @@ def _parse_director_response(
         scenes,
     )
     repaired_shots = _normalize_shot_totals(
-        repaired_shots, candidate.start_s, candidate.end_s
+        repaired_shots, candidate.start_s, candidate.end_s, candidate.duration_s
     )
 
     # Build ShotPlan objects
     shot_plans: list[ShotPlan] = []
     for i, s in enumerate(repaired_shots):
         try:
+            raw_trans = str(s.get("transition_out", "")).strip().lower()
+            trans: Literal["", "fade", "dissolve"] = (
+                "fade"
+                if raw_trans == "fade"
+                else "dissolve"
+                if raw_trans == "dissolve"
+                else ""
+            )
             shot = ShotPlan(
                 shot_id=s.get("shot_id", f"s{i+1}"),
                 source_start_s=float(s.get("source_start_s", 0)),
@@ -512,7 +525,7 @@ def _parse_director_response(
                 purpose=ShotPurpose(s.get("purpose", "action")),
                 narration_segment_id=s.get("narration_segment_id", ""),
                 emphasis=s.get("emphasis", "none"),
-                transition_out=s.get("transition_out", ""),
+                transition_out=trans,
                 crop_strategy=CropStrategy(s.get("crop_strategy", "centered")),
                 punch_in_scale=float(s.get("punch_in_scale", 1.0)),
                 rationale=s.get("rationale", ""),

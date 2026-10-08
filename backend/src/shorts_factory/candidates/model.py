@@ -30,7 +30,7 @@ VALID_CANDIDATE_STATUSES: Final[frozenset[str]] = frozenset({
     "selected", "rejected",
 })
 
-GenerationMethod = Literal["transcript_window"]
+GenerationMethod = Literal["transcript_window", "episode_recap"]
 
 _ZERO_SUM_TOLERANCE = 1e-6
 
@@ -112,10 +112,21 @@ class Candidate(BaseModel):
             raise ValueError(
                 f"candidate {self.candidate_id}: end_s ({self.end_s}) "
                 f"must be > start_s ({self.start_s})")
-        if abs(self.duration_s - (self.end_s - self.start_s)) > _ZERO_SUM_TOLERANCE:
+        if (
+            self.generation_method != "episode_recap"
+            and abs(self.duration_s - (self.end_s - self.start_s)) > _ZERO_SUM_TOLERANCE
+        ):
             raise ValueError(
                 f"candidate {self.candidate_id}: duration_s "
-                f"{self.duration_s} != end_s - start_s")
+                f"{self.duration_s} != end_s - start_s"
+            )
+        if self.generation_method == "episode_recap" and (
+            self.duration_s <= 0 or self.duration_s > (self.end_s - self.start_s)
+        ):
+            raise ValueError(
+                f"candidate {self.candidate_id}: episode_recap duration_s "
+                f"{self.duration_s} must be > 0 and <= total source duration"
+            )
         if self.status in ("scored", "ranked", "selected") and self.final_score is None:
             raise ValueError(
                 f"status {self.status!r} requires final_score")

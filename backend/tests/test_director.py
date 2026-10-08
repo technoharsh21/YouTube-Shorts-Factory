@@ -40,6 +40,7 @@ from shorts_factory.ai.routing import AICapability, ModelProfile
 from shorts_factory.candidates.model import Candidate
 from shorts_factory.candidates.requirements import ShortRequirements
 from shorts_factory.director.generate import (
+    MAX_SHOTS,
     _build_payload_parts,
     _normalize_shot_totals,
     _parse_director_response,
@@ -404,9 +405,9 @@ class TestShotOverlap:
         errors = _quality_gate_shots([{"shot_id": "s1", "source_start_s": 10.0,
                                        "source_end_s": 30.0}], c.start_s, c.end_s)
         assert any("too few" in e for e in errors)
-        # 9 shots: too many
+        # > MAX_SHOTS shots: too many
         many = [{"shot_id": f"s{i}", "source_start_s": i * 2.0,
-                 "source_end_s": i * 2.0 + 2.5} for i in range(9)]
+                 "source_end_s": i * 2.0 + 2.5} for i in range(MAX_SHOTS + 1)]
         errors = _quality_gate_shots(many, c.start_s, c.end_s)
         assert any("too many" in e for e in errors)
 

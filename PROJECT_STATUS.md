@@ -1,10 +1,20 @@
 # Project Status
 
 ## Current Phase
-Reference-Matched Short Production Quality (COMPLETE)
+Full-Episode Story Recap & Reference-Matched Production Quality (COMPLETE)
 
 ## Current Task
-None. Phase Reference-Matched Short Production Quality finished and verified — the application now produces Shorts matching the editorial standards, framing discipline, visual pacing, native subtitle styling, audio dynamics, and storytelling rhythm of the reference video (`/home/web-lp-044/Downloads/2.mp4`). Suite: **1,078 passed, 5 skipped**; full real E2E run on `/home/web-lp-044/Downloads/test1.mp4` completed and verified. Details in `PHASE_REFERENCE_MATCHED_QUALITY_REPORT.md`.
+None. Full-Episode Story Recap mode and Reference-Matched Production Quality completed and verified — the application can now ingest a full 20-minute cartoon/episode and generate a high-retention 60–120s story recap Short covering the entire narrative arc (hook, setup, escalating conflict, climax, resolution, moral) with 100% clean voiceover narration (`source_volume = 0.0`), multi-shot montage cuts across the whole episode timeline, punch-in emphasis, and native fast-paced ASS subtitles. Suite: **1,080 passed, 5 skipped**; verified with real E2E run on `/home/web-lp-044/Downloads/test1.mp4` producing a 67.13s Short.
+
+## Full-Episode Story Recap Mode Summary — COMPLETE
+
+- **Macro Candidate Engine**: Implemented `generate_episode_recap_candidate()` in `candidates/recap.py` with `GenerationMethod = "episode_recap"`. Synthesizes full 20-minute transcripts into 60–120s macro-candidates covering the whole video timeline.
+- **Narrative Arc Narration Prompt**: Upgraded `moment-narration/generate-v2.md` to structure 6–8 chronological narrative segments (Hook -> Setup -> Rising Conflict -> Climax -> Resolution -> Moral) explaining the complete story arc rather than a single isolated scene.
+- **Whole-Timeline Multi-Shot Assembly**: AI Director prompt (`ai-director/generate-v1.md`) and engine widened to support 8–25 chronological montage shots spanning the 20-minute episode, normalized against planned candidate duration.
+- **Isolated Clean Voiceover**: Guaranteed pure clean voiceover audio (`source_volume = 0.0`) in `audio/mix.py` by bypassing ambient mixing when source volume is 0.0, avoiding background noise bleed while preserving optional render-time music integration.
+- **Episode Recap Preset**: Registered `episode_recap` preset (`source_volume=0.0`, `narration_volume=1.0`, `layout=PRESENTATION`) in `render/profile.py`.
+- **Real E2E Verification**: Generated 67.13s 1080x1920 @ 30fps MP4 from `/home/web-lp-044/Downloads/test1.mp4` with 11 montage cuts across 1249s of footage, 70 ASS subtitle bursts, and Piper Ryan-high TTS narration.
+- **Test Suite**: **1,080 passed, 5 skipped** across all backend tests.
 
 ## Phase Reference-Matched Short Production Quality Summary — COMPLETE
 
