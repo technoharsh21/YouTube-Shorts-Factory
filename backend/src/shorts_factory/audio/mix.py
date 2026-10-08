@@ -36,6 +36,11 @@ class MixConfig:
     sample_rate: int = 48000
     channels: int = 2
     timeout_s: float = 600.0
+    ducking: bool = False
+    ducking_threshold: float = 0.08
+    ducking_ratio: float = 4.0
+    ducking_attack_ms: float = 20.0
+    ducking_release_ms: float = 250.0
 
 
 def compose_audio(
@@ -76,11 +81,25 @@ def compose_audio(
         args += ["-i", str(narration_wav)]
 
     if narration_wav is not None and source_has_audio:
-        args += ["-filter_complex",
-                 f"[0:a]volume={cfg.source_volume:.4f}[bed];"
-                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
-                 "[bed][voice]amix=inputs=2:duration=longest:normalize=0[mix]",
-                 "-map", "[mix]"]
+        if cfg.ducking:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[voice]asplit=2[voice_out][voice_side];"
+                f"[bed][voice_side]sidechaincompress="
+                f"threshold={cfg.ducking_threshold:.4f}:"
+                f"ratio={cfg.ducking_ratio:.2f}:"
+                f"attack={cfg.ducking_attack_ms:.1f}:"
+                f"release={cfg.ducking_release_ms:.1f}[ducked_bed];"
+                f"[ducked_bed][voice_out]amix=inputs=2:duration=longest:normalize=0[mix]"
+            )
+        else:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[bed][voice]amix=inputs=2:duration=longest:normalize=0[mix]"
+            )
+        args += ["-filter_complex", filter_str, "-map", "[mix]"]
     elif narration_wav is not None:
         args += ["-filter_complex",
                  f"[1:a]volume={cfg.narration_volume:.4f}[voice]",

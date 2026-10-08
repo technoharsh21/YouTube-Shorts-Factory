@@ -224,6 +224,9 @@ class CaptionStyle(BaseModel):
     #: ASS Outline width in px.
     outline_width: int = Field(default=4, ge=0, le=20)
     shadow: bool = True
+    bold: bool = True
+    italic: bool = False
+    highlight_color: str = "#FFE600"
     #: ASS BorderStyle 3 = opaque box behind text (off by default).
     background: bool = False
     #: Horizontal alignment; vertical placement via the safe-area margins.

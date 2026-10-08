@@ -303,3 +303,13 @@ look-checks cached under their own fingerprint, never validated, never
 publishable. Stage-meta key discipline: the render burn marker got its own
 key (`captions_burned`) after flat-merge overwriting of the caption stage's
 dict caused real crashes.
+
+## ADR-026 — Reference-matched editorial framing, sidechain ducking, and typography styling
+Status: Accepted (Phase Reference Matched Quality, 2026-10-08)
+
+Derived directly from empirical inspection of reference short `/home/web-lp-044/Downloads/2.mp4`:
+1. **Presentation & Card Layouts**: Replaced ugly 3x digital stretch/blowups with a sharp presentation card layout centering 16:9 source content while rendering a smooth Gaussian-blurred ambient canvas behind it (`gblur_sigma=20.0`), preserving full original resolution and subject visibility.
+2. **Dynamic Sidechain Ducking**: Replaced static volume attenuation with FFmpeg's `sidechaincompress` filter graph (threshold=0.08, ratio=4.0, attack=20ms, release=250ms), allowing the source background bed (0.20 volume) to duck cleanly beneath active narration and breathe during speech pauses.
+3. **Shorts-Native ASS Captions**: Shifted from long 6-8 word paragraphs to 1-3 word bursts (`max_words_per_line=3`), 68pt DejaVu Sans bold italic typography (`\b1\i1`), 6.0px solid black outline (`#000000`), `#FFE600` accent highlights, and 480px bottom safe zone.
+4. **Piper TTS Narrator**: Standardized on `en_US-ryan-high.onnx` (`length_scale=0.92`, 170 WPM) for natural, energetic commentary delivery.
+5. **Multi-Shot AI Director Pacing**: Guided Qwen AI Director to produce 2.0-3.5s editorial cuts synced with narration idea transitions, applying subtle punch-ins (1.15x-1.35x) on hook, character reactions, and payoffs.

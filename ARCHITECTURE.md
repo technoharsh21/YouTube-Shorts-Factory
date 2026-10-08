@@ -250,18 +250,24 @@ Implemented per ADR-010/011/012/013/014/015/016/017/018/019/020:
     (never `shell=True`), atomic `.part`→rename, config-derived
     fingerprint over text hash + voice + params; `MockTTS` emits silent
     WAVs at the deterministic estimated duration).
-  - `audio/` (Phase 4) — `mix` (FFmpeg amix of source bed + narration
-    WAV with configurable volumes, `MixConfig` fingerprinted; honest
-    silent path when neither input exists).
-  - `render/` (Phase 4, Phase 5) — vertical 9:16 renderer: blurred-enlarged
-    background + sharp centered 16:9 foreground, H.264 CRF/preset/fps
-    configurable (reference 1080x1920@30 CRF18 slow), AAC, `+faststart`,
-    argv-list FFmpeg only; `RenderConfig.fingerprint()` feeds the render
-    fingerprint. Phase 5 smart framing (`render_framing=smart`): validated
-    `ReframingPlan` → subject-tracking crop window; crop x/y expressions are
-    built by the renderer's own piecewise-linear string builder from
-    validated integer keyframes (plan carries geometry, never commands);
-    `plan=None` composes the exact Phase 4 graph.
+  - `audio/` (Phase 4, Phase Reference Matched) — `mix` (FFmpeg amix and
+    dynamic `sidechaincompress` ducking of source bed + narration WAV with
+    configurable volumes, attack, release, and threshold; `MixConfig`
+    fingerprinted; honest silent path when neither input exists).
+  - `render/` (Phase 4, Phase 5, Phase 14, Phase Reference Matched) —
+    vertical 9:16 renderer: `production_style` (`ProductionStyle` typed
+    specification, `REFERENCE_STYLE_PROFILE`, safe zones), `layouts`
+    (centered, smart, full_bleed, top_bottom, presentation, card), H.264
+    CRF/preset/fps configurable (reference 1080x1920@30 CRF18 slow), AAC,
+    `+faststart`, argv-list FFmpeg only; `RenderConfig.fingerprint()` feeds
+    the render fingerprint. Phase 5 smart framing (`render_framing=smart`):
+    validated `ReframingPlan` → subject-tracking crop window; crop x/y
+    expressions are built by the renderer's own piecewise-linear string
+    builder from validated integer keyframes (plan carries geometry, never
+    commands); `plan=None` composes the exact Phase 4 graph. Presentation
+    layout scales 16:9 content sharply into a center card against a smooth
+    Gaussian-blurred background, preserving 144px top and 480px bottom safe
+    zones.
   - `vision/` (Phase 5, ADR-017, optional — OFF by default, bit-identical
     to Phase 4 when off) — `sampling` (JPEG frames at configured fps,
     scene-boundary aware), `detectors` (`basic` = deterministic

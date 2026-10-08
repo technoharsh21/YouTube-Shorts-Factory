@@ -44,6 +44,8 @@ class LayoutName(StrEnum):
     FULL_BLEED = "full_bleed"              # foreground fills canvas, crop
     BLURRED_BACKGROUND = "blurred_background"  # alias of centered with explicit blur
     TOP_BOTTOM = "top_bottom"              # foreground top, caption space below
+    PRESENTATION = "presentation"          # clean card presentation with header/caption safe zones
+    CARD = "card"                          # alias of presentation
 
 
 #: Layouts that render without a reframing plan. SMART additionally requires
@@ -51,6 +53,7 @@ class LayoutName(StrEnum):
 PLANLESS_LAYOUTS = frozenset({
     LayoutName.CENTERED, LayoutName.FULL_BLEED,
     LayoutName.BLURRED_BACKGROUND, LayoutName.TOP_BOTTOM,
+    LayoutName.PRESENTATION, LayoutName.CARD,
 })
 
 
@@ -244,10 +247,40 @@ _CLEAN = RenderProfile(
     caption_profile=CaptionProfileRef(enabled=False),
 )
 
+_REFERENCE_MATCHED = RenderProfile(
+    name="reference_matched",
+    layout=LayoutName.PRESENTATION,
+    caption_profile=CaptionProfileRef(
+        enabled=True,
+        bottom_margin_px=480,
+        top_margin_px=144,
+    ),
+    audio_mix=AudioMix(
+        source_volume=0.20,
+        narration_volume=1.0,
+        ducking=True,
+    ),
+)
+
+_PRODUCTION_SHORTS = RenderProfile(
+    name="production_shorts",
+    layout=LayoutName.SMART,
+    caption_profile=CaptionProfileRef(
+        enabled=True,
+        bottom_margin_px=480,
+        top_margin_px=144,
+    ),
+    audio_mix=AudioMix(
+        source_volume=0.20,
+        narration_volume=1.0,
+        ducking=True,
+    ),
+)
+
 #: Registry of built-in presets. Names are stable identifiers stored in
 #: settings; unknown names raise so typos fail loudly.
 PRESETS: dict[str, RenderProfile] = {
-    p.name: p for p in (_DEFAULT, _CAPTIONED, _CLEAN)
+    p.name: p for p in (_DEFAULT, _CAPTIONED, _CLEAN, _REFERENCE_MATCHED, _PRODUCTION_SHORTS)
 }
 
 

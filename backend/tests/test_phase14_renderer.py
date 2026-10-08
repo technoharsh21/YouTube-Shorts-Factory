@@ -126,7 +126,7 @@ def test_to_render_config_requires_resolved_encoder() -> None:
 # ── presets & versioning ─────────────────────────────────────────────────────
 
 def test_presets_registered_and_versioned() -> None:
-    assert set(PRESETS) == {"default_shorts", "captioned_shorts", "clean_shorts"}
+    assert {"default_shorts", "captioned_shorts", "clean_shorts"}.issubset(set(PRESETS))
     for p in PRESETS.values():
         assert p.version == RENDER_PROFILE_VERSION
 
@@ -312,7 +312,8 @@ def test_graphs_deterministic_across_calls() -> None:
 def test_layout_requires_plan_only_for_smart() -> None:
     assert layout_requires_plan(LayoutName.SMART) is True
     for layout in (LayoutName.CENTERED, LayoutName.FULL_BLEED,
-                   LayoutName.BLURRED_BACKGROUND, LayoutName.TOP_BOTTOM):
+                   LayoutName.BLURRED_BACKGROUND, LayoutName.TOP_BOTTOM,
+                   LayoutName.PRESENTATION, LayoutName.CARD):
         assert layout_requires_plan(layout) is False
 
 

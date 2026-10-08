@@ -1,6 +1,18 @@
 # Changelog
 
 
+## Reference-Matched Short Production Quality (2026-10-08)
+
+Added:
+- **Production Style System** (`render/production_style.py`): Typed, validated, fingerprinted `ProductionStyle` dataclass and default `REFERENCE_STYLE_PROFILE` derived from empirical analysis of `/home/web-lp-044/Downloads/2.mp4`.
+- **Dynamic Sidechain Ducking** (`audio/mix.py`): FFmpeg `sidechaincompress` audio filter graph with configurable threshold (0.08), ratio (4.0), attack (20ms), and release (250ms), allowing background audio bed (0.20 volume) to duck under narration and breathe during pauses.
+- **Shorts-Native ASS Subtitle Styling** (`subtitles/ass.py`, `subtitles/model.py`): Added bold italic typography support, 68pt DejaVu Sans font, 6.0px solid black outline, `#FFE600` keyword accent coloring, and 480px bottom safe zone.
+- **Card and Presentation Render Layouts** (`render/layouts.py`, `render/profile.py`): Added `LayoutName.PRESENTATION` and `LayoutName.CARD` with Gaussian-blurred ambient background fill (`sigma=20.0`) and sharp Lanczos video scaling, eliminating blurry 3x digital stretch artifacts. Registered `reference_matched` and `production_shorts` presets.
+- **AI Director Pacing & Crop Strategies** (`director/model.py`, `ai/prompts/ai-director/generate-v1.md`): Extended `CropStrategy` with `presentation` and `card` options; updated AI Director prompt with 2.0-3.5s target cut pacing and reaction/payoff punch-in multipliers (1.15x-1.35x).
+- **Voiceover Upgrade**: Integrated `en_US-ryan-high.onnx` Piper voice model at `length_scale=0.92` (170 WPM) for natural, energetic Shorts narrator delivery.
+- **Unit & Regression Tests** (`tests/test_production_style.py`): 7 new comprehensive unit tests covering production style validation, sidechain ducking filter synthesis, layout graphs, and ASS typography generation. Full backend suite passes (1,078 tests).
+- **Real E2E Verification**: Real Short generated from `test1.mp4` (`reference_matched_short.mp4`, 1080x1920 @ 30fps, 30.67s) with frame extraction and quality inspection.
+
 ## Stabilize & Harden (2026-10-08)
 
 Fixed:

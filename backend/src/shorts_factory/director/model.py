@@ -71,6 +71,9 @@ class CropStrategy(StrEnum):
     CENTERED = "centered"
     #: Foreground pinned to top, blurred fill below for caption space
     TOP_BOTTOM = "top_bottom"
+    #: Elevated card presentation with dedicated safe zones
+    PRESENTATION = "presentation"
+    CARD = "card"
 
 
 # ────────────────────────────────────────────────────────────────────────────

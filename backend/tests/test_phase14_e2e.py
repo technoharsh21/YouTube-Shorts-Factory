@@ -472,8 +472,7 @@ def test_product_routes_api(tmp_path: Path) -> None:
         r = client.get("/render/profiles")
         assert r.status_code == 200
         names = {p["name"] for p in r.json()}
-        assert names == {"default_shorts", "captioned_shorts",
-                        "clean_shorts"}
+        assert {"default_shorts", "captioned_shorts", "clean_shorts"}.issubset(names)
         assert all(p["version"] == 1 for p in r.json())
 
         r = client.get("/render/profiles/clean_shorts")

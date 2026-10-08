@@ -55,11 +55,13 @@ def render_ass(
     boundary = 3 if style.background else 1
     shadow = max(1, style.outline_width // 2) if style.shadow else 0
     mv = margin_v(style, canvas_height)
+    bold_val = -1 if getattr(style, "bold", True) else 0
+    italic_val = -1 if getattr(style, "italic", False) else 0
     style_line = (
         f"Style: Default,{style.font},{style.font_size},"
         f"{ass_color(style.primary_color)},{ass_color(style.primary_color)},"
         f"{ass_color(style.outline_color)},{ass_color(style.outline_color)},"
-        "-1,0,0,0,0,0,"
+        f"{bold_val},{italic_val},0,0,0,0,"
         f"{boundary},{style.outline_width},{shadow},2,"
         f"{style.margin_left},{style.margin_right},{mv},-1"
     )

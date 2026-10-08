@@ -50,21 +50,22 @@ VISUAL PACING:
 - Transitions (fade/dissolve) only between major beats; prefer cuts
 
 9:16 COMPOSITION:
-Prefer in this order:
-  1. SMART crop when visual signals show strong subject presence
-  2. FULL_BLEED when the foreground fills the frame well
-  3. TOP_BOTTOM when captions need space below
-  4. CENTERED (blurred bg) only when subject framing is weak
-Avoid blurred background as the default — make it a deliberate choice.
+Choose the composition that best highlights the subject:
+  1. PRESENTATION / CARD: clean framed video presentation with dedicated safe zones for captions
+  2. SMART: subject-aware crop when visual signals show strong subject presence
+  3. FULL_BLEED: when the foreground fills the frame well and subject is centered
+  4. TOP_BOTTOM: when captions need dedicated space below
+  5. CENTERED: when background blur is preferred
 
 NARRATION-AWARE EDITING:
 - Associate each shot with its primary narration segment
 - Strongest visual → strongest narration beat
 - Avoid static visuals during commentary; prefer reaction/action shots
+- Zooms/Punch-ins (1.15 to 1.35): use on hook, key reactions, important objects, and payoff
 
 HOOK EXAMPLES (style guidance only):
   WEAK:  "Here is a gadget reveal."
-  BETTER: "This might be one of the most underrated gadgets in the show."
+  BETTER: "This might be one of the most underrated moments in the whole show."
   BETTER: "It looks ordinary — but that's exactly why it's interesting."
 
 PAYOFF EXAMPLES:
@@ -88,21 +89,21 @@ PLAN STRUCTURE:
       "narration_segment_id": "<segment_id or ''>",
       "emphasis": "none|highlight|keyword",
       "transition_out": "|fade|dissolve",
-      "crop_strategy": "smart|full_bleed|centered|top_bottom",
-      "punch_in_scale": <1.0 to 3.0>,
+      "crop_strategy": "presentation|card|smart|full_bleed|centered|top_bottom",
+      "punch_in_scale": <1.0 to 1.5>,
       "rationale": "<why this shot was chosen>"
     }
   ],
   "caption_plan": [
     {
       "segment_id": "<segment_id>",
-      "display_grouping": "<2-6 words to show per beat>",
+      "display_grouping": "<1-3 words to show per beat>",
       "position": "lower-middle|lower-third",
       "emphasis": "none|highlight|keyword"
     }
   ],
   "narration_aligned": <true if shots map to narration segments>,
-  "default_crop": "smart|full_bleed|centered|top_bottom",
+  "default_crop": "presentation|smart|full_bleed|centered|top_bottom",
   "planned_duration_s": <sum of shot durations>
 }
 

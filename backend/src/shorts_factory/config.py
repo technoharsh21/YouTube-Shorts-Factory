@@ -221,6 +221,9 @@ class Settings(BaseSettings):
     caption_outline_color: str = "#000000"
     caption_outline_width: int = Field(default=4, ge=0, le=20)
     caption_shadow: bool = True
+    caption_bold: bool = True
+    caption_italic: bool = False
+    caption_highlight_color: str = "#FFE600"
     caption_background: bool = False
     caption_position: Literal["lower-middle", "lower-third"] = "lower-middle"
     # Safe-area margins in render pixels (1080x1920 reference).
@@ -430,6 +433,9 @@ class Settings(BaseSettings):
             outline_color=self.caption_outline_color,
             outline_width=self.caption_outline_width,
             shadow=self.caption_shadow,
+            bold=self.caption_bold,
+            italic=self.caption_italic,
+            highlight_color=self.caption_highlight_color,
             background=self.caption_background,
             position=self.caption_position,
             margin_left=self.caption_margin_left,

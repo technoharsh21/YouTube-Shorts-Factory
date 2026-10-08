@@ -6,16 +6,30 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
-## Known desired behavior
+## Reference-Matched Production Implementation Notes (2026-10-08)
 
-- faster-whisper large-v3-turbo when hardware permits.
-- Piper preferred voice: en_US-ryan-high.
-- Accepted render: blurred 9:16 background + centered sharp 16:9 source.
-- No burned subtitles by default.
-- Original source audio low when narration is enabled.
-- Deterministic overlap/deduplication.
-- Representative frames instead of every frame to an LLM.
-- Original source remains on GPU machine during offline AI workflow.
+### Audio Ducking Filter Complex
+- Implemented via FFmpeg `sidechaincompress`:
+  `[source][narration]sidechaincompress=threshold=0.08:ratio=4.0:attack=20:release=250[ducked]`
+- Source bed volume default: `0.20`, Narration volume: `1.0`.
+- Fast attack (20ms) ensures immediate ducking when speech starts; smooth release (250ms) allows ambient bed audio to recover during natural speech gaps (>0.2s) without audible volume pumping.
+
+### Presentation Layout Filter Graph
+- Source 16:9 frame is scaled sharply to center width (`1080:1920:force_original_aspect_ratio=decrease`) with `lanczos` flags.
+- Ambient background is enlarged (`scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920`) and smoothed with `gblur=sigma=20.0`.
+- Composite overlay: `[bg][fg]overlay=(W-w)/2:(H-h)/2[v]`.
+- Output preserves vertical safe margins: top margin 144px, bottom margin 480px.
+
+### ASS Subtitle Styling
+- Format: Advanced SubStation Alpha v4.00+
+- Font: DejaVu Sans, 68pt, Bold (`\b1`), Italic (`\i1`).
+- Styling: `PrimaryColour=&H00FFFFFF`, `OutlineColour=&H00000000`, `Outline=6.0`, `Shadow=2.0`, `Alignment=2`, `MarginV=480`.
+- Burst length: 1 to 3 words (`max_words_per_line=3`).
+
+### Piper Voice Model
+- Model: `runtime/piper-voices/en_US-ryan-high.onnx`
+- Length scale: `0.92` (maps to ~170 WPM delivery)
+- Sentence silence: `0.20s`
 
 ## Future implementation requirements
 

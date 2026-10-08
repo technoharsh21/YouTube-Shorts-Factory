@@ -1,16 +1,20 @@
 # Project Status
 
 ## Current Phase
-Stabilize & Harden (COMPLETE)
+Reference-Matched Short Production Quality (COMPLETE)
 
 ## Current Task
-None. Stabilize & Harden finished and verified — the six audit-driven items
-(queue claim race, typed scoring weights, mypy --strict, requirements config
-UI, offline workflow tests, per-job retry) are done with 92 new tests, no new
-features. Suite: **985 passed, 5 skipped**; ruff, mypy --strict (130 files),
-tsc, production build all clean. Details:
-`PHASE_STABILIZE_HARDEN_REPORT.md`; origin audit:
-`PRODUCT_COMPLETION_AUDIT_V2.md`.
+None. Phase Reference-Matched Short Production Quality finished and verified — the application now produces Shorts matching the editorial standards, framing discipline, visual pacing, native subtitle styling, audio dynamics, and storytelling rhythm of the reference video (`/home/web-lp-044/Downloads/2.mp4`). Suite: **1,078 passed, 5 skipped**; full real E2E run on `/home/web-lp-044/Downloads/test1.mp4` completed and verified. Details in `PHASE_REFERENCE_MATCHED_QUALITY_REPORT.md`.
+
+## Phase Reference-Matched Short Production Quality Summary — COMPLETE
+
+- **Reference Analysis & Production Style**: Analyzed reference video `/home/web-lp-044/Downloads/2.mp4` and created typed, immutable `ProductionStyle` in `production_style.py` with `reference_matched` preset.
+- **Dynamic Audio Sidechain Ducking**: Integrated FFmpeg `sidechaincompress` filter into `audio/mix.py` (threshold=0.08, ratio=4.0, attack=20ms, release=250ms) to allow source background audio to duck under voiceover and breathe in pauses.
+- **Shorts-Native ASS Captions**: Updated subtitle engine with 1-3 word bursts (`max_words_per_line=3`), 68pt DejaVu Sans bold italic font, 6px black outline, yellow accent highlights, and 480px bottom safe zone.
+- **Voiceover Upgrade**: Integrated Piper `en_US-ryan-high.onnx` at `length_scale=0.92` (170 WPM) for natural, confident narrator cadence.
+- **Presentation Framing & Multi-Shot Pacing**: Added `presentation` and `card` layouts to prevent blurry 3x stretch, with safe margins and reaction/payoff punch-ins (1.15x-1.35x).
+- **Real E2E Verification**: Successfully processed `test1.mp4` through FasterWhisper, PySceneDetect, live Qwen AI Director, Qwen Narration, Piper Ryan-high TTS, ASS captions, sidechain ducking, and multi-shot render, validating 1080x1920 @ 30fps output MP4 and representative frames.
+- **Test Suite**: 1,078 passed, 5 skipped, 0 failures across all backend tests.
 
 ## Stabilize & Harden Summary — COMPLETE
 

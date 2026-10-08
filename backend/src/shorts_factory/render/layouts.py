@@ -47,8 +47,20 @@ def build_filter_graph(
         # Sharp foreground fills the whole canvas: scale-to-cover + center
         # crop. No background layer — deterministic, no letterbox.
         return (
-            f"[0:v]{pre}scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"[0:v]{pre}scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={w}:{h}{tail}"
+        )
+
+    if layout in (LayoutName.PRESENTATION, LayoutName.CARD):
+        # Presentation / Card layout: foreground is framed cleanly at 94% canvas width
+        # with Lanczos scaling, centered vertically on a deeply blurred background canvas.
+        w_card = int(w * 0.94 // 2 * 2)
+        return (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
+            f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma + 8.0}[bgblur];"
+            f"[fg]{pre}scale={w_card}:-2:flags=lanczos[fgs];"
+            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{tail}"
         )
 
     if layout is LayoutName.TOP_BOTTOM:

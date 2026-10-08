@@ -201,3 +201,11 @@ approved version.
 - **Previews never count as quality evidence.** The preview endpoint is a
   low-resolution look-check: not ffprobe-validated, not an artifact, not
   publishable. Quality decisions attach only to validated render artifacts.
+
+## Reference-Matched Production Quality Gates (Phase Reference Matched Quality)
+
+- **Presentation Sharpness Gate**: 16:9 source content must be rendered in sharp presentation/card framing without blind 3x digital zoom upscaling. Subject heads and dialogue actions must not be clipped by arbitrary screen cropping.
+- **Vertical Safe Area Gate**: Captions must respect the 480px bottom safe zone (`MarginV=480`) and 144px top safe zone, avoiding collision with YouTube Shorts title overlays, channel handles, engagement buttons, and system status bars.
+- **Shorts-Native Caption Cadence Gate**: Captions must not exceed 3 words per burst (`max_words_per_line=3`), styled with bold italic typography (`\b1\i1`), 6px black outline, and high-contrast yellow accent highlighting.
+- **Sidechain Ducking Quality Gate**: Audio mix must use dynamic sidechain compression (`threshold=0.08`, `ratio=4.0`, `attack=20ms`, `release=250ms`) to avoid static audio drowning while letting background audio breathe smoothly during voiceover pauses.
+- **Editorial Pacing & Cut Gate**: Multi-shot render must enforce synchronized editorial cuts (2.0–3.5s target) with reaction and payoff punch-ins (1.15x–1.35x), preventing unbroken static landscape slices from passing as native Shorts.

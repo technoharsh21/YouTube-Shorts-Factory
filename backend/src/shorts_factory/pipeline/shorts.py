@@ -666,9 +666,13 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short["source_id"], ARTIFACT_KIND["tts"], deps,
             fingerprint=short["tts_fingerprint"])
 
+    from ..render.profile import profile_from_settings
+
+    profile = profile_from_settings(deps.settings)
     mix_cfg = MixConfig(
-        source_volume=deps.settings.source_audio_volume,
-        narration_volume=deps.settings.narration_audio_volume,
+        source_volume=profile.audio_mix.source_volume,
+        narration_volume=profile.audio_mix.narration_volume,
+        ducking=profile.audio_mix.ducking,
     )
     fp = stable_fingerprint({
         "source_sha256": source["sha256"],
@@ -1063,6 +1067,8 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "full_bleed": LayoutName.FULL_BLEED,
                 "centered": LayoutName.CENTERED,
                 "top_bottom": LayoutName.TOP_BOTTOM,
+                "presentation": LayoutName.PRESENTATION,
+                "card": LayoutName.CARD,
             }
             shot_specs = [
                 ShotRenderSpec(
