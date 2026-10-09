@@ -152,6 +152,70 @@ def make_tts(provider: str) -> TTSAdapter:
     raise TTSError(f"unknown tts provider: {provider!r} (expected piper|mock|none)")
 
 
+def _synthesize_segmented_piper(
+    adapter: TTSAdapter,
+    script: NarrationScript,
+    out_path: Path,
+    cfg: TTSConfig,
+) -> None:
+    """Synthesize each segment and composite with scheduled inter-segment silence."""
+    temp_files: list[Path] = []
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    part = out_path.with_suffix(out_path.suffix + ".part")
+    try:
+        seg_data: list[tuple[float, bytes, int, int, int]] = []
+        for i, seg in enumerate(script.segments):
+            if not seg.text.strip():
+                continue
+            tmp_seg = out_path.with_name(f"{out_path.stem}_seg{i}.part.wav")
+            temp_files.append(tmp_seg)
+            adapter.synthesize(seg.text, tmp_seg, cfg)
+            with wave.open(str(tmp_seg), "rb") as w:
+                sr = w.getframerate()
+                ch = w.getnchannels()
+                frames = w.readframes(w.getnframes())
+                n_frames = w.getnframes()
+            seg_data.append((seg.relative_start_s, frames, n_frames, sr, ch))
+
+        if not seg_data:
+            adapter.synthesize(script.full_text, out_path, cfg)
+            return
+
+        base_sr = seg_data[0][3]
+        base_ch = seg_data[0][4]
+        base_sw = 2
+        silence_unit = b"\x00" * base_sw * base_ch
+        out_frames = bytearray()
+        total_samples = 0
+
+        for start_s, frames, n_frames, sr, ch in seg_data:
+            target_start_sample = int(start_s * base_sr)
+            if target_start_sample > total_samples:
+                silence_samples = target_start_sample - total_samples
+                out_frames.extend(silence_unit * silence_samples)
+                total_samples += silence_samples
+            elif total_samples > 0:
+                # Minimum 0.15s pause between segments if speech ran over target
+                min_silence = int(0.15 * base_sr)
+                out_frames.extend(silence_unit * min_silence)
+                total_samples += min_silence
+
+            out_frames.extend(frames)
+            total_samples += n_frames
+
+        with wave.open(str(part), "wb") as out_w:
+            out_w.setnchannels(base_ch)
+            out_w.setsampwidth(base_sw)
+            out_w.setframerate(base_sr)
+            out_w.writeframes(bytes(out_frames))
+        part.replace(out_path)
+    finally:
+        part.unlink(missing_ok=True)
+        for tf in temp_files:
+            tf.unlink(missing_ok=True)
+
+
 def synthesize_script(
     adapter: TTSAdapter,
     script: NarrationScript,
@@ -167,9 +231,13 @@ def synthesize_script(
     if script.narration_disabled or not script.full_text.strip():
         raise TTSError("cannot synthesize an empty/disabled narration script")
     fp = cfg.fingerprint(script.full_text)
-    adapter.synthesize(script.full_text, out_path, cfg)
+    if len(script.segments) > 1 and adapter.name == "piper":
+        _synthesize_segmented_piper(adapter, script, out_path, cfg)
+    else:
+        adapter.synthesize(script.full_text, out_path, cfg)
     inspect_wav(out_path)
     return fp, True
+
 
 
 def inspect_wav(path: Path) -> float:

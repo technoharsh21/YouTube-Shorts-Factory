@@ -76,6 +76,18 @@ def apply_timing(
             f"{int(script.candidate_duration_s * max_words_per_minute / 60.0)} words"
         )
 
+    # If there is ample headroom in the candidate window, distribute the gaps
+    # proportionally across segments so narration spans the full Short instead
+    # of bunching at the start and leaving a large dead silence at the end.
+    eff_gap = gap
+    if len(words) > 1 and wpm == words_per_minute:
+        speech_s = total_words * 60.0 / wpm
+        slack = script.candidate_duration_s - speech_s
+        if slack > gap * (len(words) - 1):
+            end_buffer = max(0.5, min(2.0, slack * 0.08))
+            distributed = (slack - end_buffer) / (len(words) - 1)
+            eff_gap = max(gap, min(distributed, 3.5))
+
     timed = []
     cursor = 0.0
     for i, seg in enumerate(script.segments):
@@ -96,14 +108,15 @@ def apply_timing(
                 }
             )
         )
-        cursor = end + gap
+        cursor = end + eff_gap
 
     return script.model_copy(
         update={
             "segments": timed,
-            "estimated_duration_s": round(cursor - gap, 3),
+            "estimated_duration_s": round(cursor - eff_gap, 3),
             "word_count": total_words,
             "full_text": " ".join(seg.text for seg in script.segments),
             "words_per_minute": wpm,
         }
     )
+

@@ -234,10 +234,10 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
     return None
 
 
-def _after_time(deps: ShortDeps) -> str | None:
-    """Sidecar that sits INSIDE the chain after ``time`` when enabled:
-    captions need the timed narration (and the transcript), and must exist
-    before ``render`` burns them. TTS inputs are untouched either way."""
+def _after_tts(deps: ShortDeps) -> str | None:
+    """Sidecar that sits INSIDE the chain after ``tts`` when enabled:
+    captions need the synthesized narration audio (and transcript) to produce
+    precise word-aligned sidecars before ``compose`` and ``render``."""
     # Profile-aware: a named preset (captioned_shorts) chains the caption
     # sidecar even when the legacy captions_enabled flag is off.
     from ..render.profile import profile_from_settings
@@ -245,6 +245,7 @@ def _after_time(deps: ShortDeps) -> str | None:
     return ("caption"
             if profile_from_settings(deps.settings).caption_profile.enabled
             else None)
+
 
 
 def _chain(
@@ -531,7 +532,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["timing"]:
         log.info("timing stage already done", extra={"context": {"short": short["id"]}})
         queue.complete(job.id, {"short_id": short["id"], "reused": True})
-        _chain(queue, short, "time", _after_time(deps))
+        _chain(queue, short, "time")
         return
 
     if short["status"] in ("failed", "cancelled"):
@@ -551,7 +552,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         # Nothing to time; jump straight to compose. Status already narrating.
         deps.shorts.set_status(short["id"], "timing")
         queue.complete(job.id, {"short_id": short["id"], "skipped": True})
-        _chain(queue, short, "time", _after_time(deps))
+        _chain(queue, short, "time")
         return
 
     try:
@@ -583,7 +584,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     queue.complete(job.id, {"short_id": short["id"], "timed": True,
                              "wpm": timed.words_per_minute,
                              "est_s": timed.estimated_duration_s})
-    _chain(queue, short, "time", _after_time(deps))
+    _chain(queue, short, "time")
 
 
 def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -595,7 +596,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         log.info("tts stage already done", extra={"context": {"short": short["id"]}})
         queue.complete(job.id, {"short_id": short["id"], "reused": True,
                                  "fingerprint": short.get("tts_fingerprint")})
-        _chain(queue, short, "tts")
+        _chain(queue, short, "tts", _after_tts(deps))
         return
 
     if short["status"] in ("failed", "cancelled"):
@@ -616,7 +617,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                                      meta={"tts_skipped": True})
         deps.shorts.set_status(short["id"], "tts")
         queue.complete(job.id, {"short_id": short["id"], "skipped": True})
-        _chain(queue, short, "tts")
+        _chain(queue, short, "tts", _after_tts(deps))
         return
 
     tts_adapter = make_tts(deps.settings.tts_provider)
@@ -643,13 +644,15 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         deps.shorts.set_status(short["id"], "tts")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
-        _chain(queue, short, "tts")
+        _chain(queue, short, "tts", _after_tts(deps))
         return
 
     paths = deps.storage.project_paths(short["project_id"])
     wav_path = paths.narration / f"tts_{short['id']}.wav"
+    from ..tts.engine import synthesize_script
+
     try:
-        tts_adapter.synthesize(script.full_text, wav_path, cfg)
+        synthesize_script(tts_adapter, script, wav_path, cfg)
     except Exception as exc:
         deps.shorts.set_status(short["id"], "failed", f"TTS: {exc}")
         queue.complete(job.id, {"status": "failed", "error": str(exc)})
@@ -673,7 +676,8 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     deps.shorts.set_status(short["id"], "tts")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(wav_path)})
-    _chain(queue, short, "tts")
+    _chain(queue, short, "tts", _after_tts(deps))
+
 
 
 def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -831,7 +835,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if not profile_from_settings(deps.settings).caption_profile.enabled:
         queue.complete(job.id, {"short_id": short["id"],
                                "skipped": "captions disabled"})
-        _chain(queue, short, "caption", next_stage="tts")
+        _chain(queue, short, "caption", next_stage="compose")
         return
 
     def fail(reason: str) -> None:
@@ -845,6 +849,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     timing_fp: str
     transcript = None
+    tts_wav: Path | None = None
     if s.caption_source == "narration":
         if script is None or script.narration_disabled or not script.segments:
             fail(
@@ -856,6 +861,10 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             fail("no narration fingerprint; run the narrate stage first")
             return
         timing_fp = str(short["narration_fingerprint"])
+        if short.get("tts_fingerprint"):
+            tts_wav = _artifact_for(
+                short["source_id"], ARTIFACT_KIND["tts"], deps,
+                fingerprint=short["tts_fingerprint"])
     else:
         from ..media.transcript import TranscriptDocument
 
@@ -895,6 +904,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             transcript=transcript,
             candidate_start_s=candidate.start_s,
             job_id=job.id,
+            tts_audio_path=tts_wav,
         )
     except CaptionError as exc:
         fail(str(exc))
@@ -908,7 +918,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     queue.complete(job.id, {"short_id": short["id"],
                             "fingerprint": arts.fingerprint,
                             "captions": len(arts.document.captions)})
-    _chain(queue, short, "caption", next_stage="tts")
+    _chain(queue, short, "caption", next_stage="compose")
 
 
 def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:

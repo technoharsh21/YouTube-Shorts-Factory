@@ -31,7 +31,12 @@ from shorts_factory.subtitles.model import (
     CaptionWord,
 )
 from shorts_factory.subtitles.srt import render_srt, write_srt
-from shorts_factory.subtitles.timing import TimedWord, narration_words, split_words
+from shorts_factory.subtitles.timing import (
+    TimedWord,
+    narration_words,
+    narration_words_from_audio,
+    split_words,
+)
 from shorts_factory.subtitles.validate import (
     assert_caption_document_renderable,
     validate_caption_document,
@@ -240,6 +245,27 @@ class TestNarrationWords:
             words_per_minute=150.0,
         )
         assert narration_words(script) == []
+
+
+class TestNarrationWordsFromAudio:
+    def test_fallback_when_file_missing(self) -> None:
+        script = NarrationScript(
+            script_id="s1", candidate_id="c1", project_id="p1",
+            source_id="src1", language="en", narration_disabled=False,
+            segments=[
+                NarrationSegment(
+                    segment_id="s1", text="one two three",
+                    role="hook", relative_start_s=0.0,
+                    relative_end_s=1.5, word_count=3),
+            ],
+            estimated_duration_s=1.5, candidate_duration_s=1.5,
+            origin="generated", words_per_minute=150.0,
+        )
+        words = narration_words_from_audio("/tmp/non_existent_audio.wav", script)
+        assert len(words) == 3
+        assert words[0].text == "one"
+        assert words[0].origin == "narration-segment-word-split"
+
 
 
 # ---------------------------------------------------------------------------

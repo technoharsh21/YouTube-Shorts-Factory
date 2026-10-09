@@ -34,6 +34,7 @@ CaptionSource = Literal["source", "narration", "none"]
 #: Which timing system the caption words came from (honest provenance).
 CaptionTimingOrigin = Literal[
     "narration-segment-word-split",   # derived: word slots inside a segment
+    "narration-word-timestamps",      # real whisper word timing on synthesized narration
     "transcript-word-timestamps",     # real whisper word timing
     "transcript-segment-word-split",  # derived: word slots inside a segment
 ]

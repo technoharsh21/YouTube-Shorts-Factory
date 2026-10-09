@@ -33,7 +33,8 @@ Hard rules:
 4. Output NO timestamps and NO timing values. Timing is added
    deterministically downstream.
 5. The whole script MUST be speakable within the moment: use at most
-   "max_words" words in total across all segments (target ~85% of it).
+   "max_words" words in total across all segments (target 75-85% of it so
+   narration covers the entire moment comfortably without leaving large silent gaps).
 6. Write 3-8 segments (3-5 for short moments; 6-8 for 60-120s full episode recaps).
    Each segment gets one "role" from: hook, context, commentary, payoff, ending.
    Match the requested tone. Segment text is plain speech (no markdown, no

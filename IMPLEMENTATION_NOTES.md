@@ -47,6 +47,24 @@ No implementation phase has been completed in this specification package.
 - When `cfg.source_volume <= 0.0`, the mixing pipeline entirely bypasses source audio extraction and sidechain compression, producing pure voiceover narration without background noise bleed.
 - Preserves the optional background music audio path during render.
 
+## Voice-Subtitle Synchronization & Segmented Narration Pacing (2026-10-09)
+
+### Whisper Audio-Driven Subtitle Alignment (`subtitles/timing.py`, `subtitles/service.py`)
+- Subtitle timestamps are extracted directly from synthesized TTS WAV audio (`tts_{short_id}.wav`) using `faster-whisper` with `word_timestamps=True`.
+- Replaces mathematical rate estimates (which drifted due to variable neural speech rates) with actual acoustic word boundaries (`origin="narration-word-timestamps"`).
+- Fallback path safely retains `narration_words(script)` if audio is unreadable or whisper is disabled.
+
+### Pipeline Reordering for Accurate Captions (`pipeline/shorts.py`)
+- Stage order: `time` $\rightarrow$ `tts` $\rightarrow$ `caption` $\rightarrow$ `compose` $\rightarrow$ `render`.
+- Moving `caption` execution immediately after `tts` gives the caption generator direct access to the synthesized `tts_{short_id}.wav` file before rendering.
+
+### Segmented Multi-Segment Composite Synthesis (`tts/engine.py`)
+- `_synthesize_segmented_piper()` synthesizes each script segment individually and composites them with exact inter-segment PCM silence corresponding to planned start times.
+- Eliminates the previous problem of continuous unpaused synthesis finishing 20–35s before the video ended.
+
+### Proportional Narration Pacing (`narration/timing.py`)
+- `apply_timing` distributes slack time across inter-segment pauses (capped at natural 3.5s breaks with a 0.5–2.0s ending buffer) so the narration story arc covers the Short from start to finish.
+
 ## Future implementation requirements
 
 ### Job idempotency

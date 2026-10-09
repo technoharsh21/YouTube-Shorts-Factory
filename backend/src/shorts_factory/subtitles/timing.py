@@ -89,6 +89,72 @@ def narration_words(script: NarrationScript) -> list[TimedWord]:
     return out
 
 
+def narration_words_from_audio(
+    audio_path: str | None,
+    script: NarrationScript,
+    *,
+    language: str = "en",
+) -> list[TimedWord]:
+    """Derive exact word timestamps from synthesized narration audio using faster-whisper.
+
+    Falls back cleanly to theoretical narration_words(script) if audio is
+    missing, unreadable, or faster-whisper is not available.
+    """
+    if not audio_path:
+        return narration_words(script)
+    p = str(audio_path)
+    import os
+    if not os.path.isfile(p):
+        return narration_words(script)
+
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+
+        model = WhisperModel("base", device="cpu", compute_type="int8")
+        lang = language if language and language != "auto" else None
+        segments_gen, _ = model.transcribe(
+            p,
+            word_timestamps=True,
+            language=lang,
+        )
+        whisper_words: list[TimedWord] = []
+        seg_list = script.segments or []
+
+        for seg in segments_gen:
+            for w in (seg.words or []):
+                w_text = w.word.strip()
+                if not w_text:
+                    continue
+                w_start = round(float(w.start), 3)
+                w_end = round(float(w.end), 3)
+                if w_end <= w_start:
+                    w_end = round(w_start + 0.1, 3)
+
+                matched_seg_id = seg_list[0].segment_id if seg_list else "s1"
+                for s in seg_list:
+                    if s.relative_start_s - 0.5 <= w_start <= s.relative_end_s + 1.0:
+                        matched_seg_id = s.segment_id
+                        break
+
+                whisper_words.append(
+                    TimedWord(
+                        text=w_text,
+                        start_s=w_start,
+                        end_s=w_end,
+                        segment_id=matched_seg_id,
+                        origin="narration-word-timestamps",
+                    )
+                )
+
+        if whisper_words:
+            return whisper_words
+    except Exception:  # noqa: BLE001 — fallback to theoretical timing
+        pass
+
+    return narration_words(script)
+
+
+
 def transcript_words(
     transcript: TranscriptDocument,
     *,

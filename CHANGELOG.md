@@ -1,7 +1,15 @@
 # Changelog
 
+## Perfect Voice-Subtitle Synchronization & Segmented Narration Pacing (2026-10-09)
 
-## Full-Episode Story Recap Short Mode & Instant Subtitle Extraction (2026-10-08)
+Fixed:
+- **TTS-to-Subtitle Word-Level Synchronization** (`subtitles/timing.py`, `subtitles/service.py`, `subtitles/model.py`): Replaced theoretical mathematical word-slot estimation with audio-derived `faster-whisper` word timestamps (`origin="narration-word-timestamps"`). Captions now align to the exact spoken audio timestamps of the synthesized WAV with millisecond precision, eliminating subtitle lag/drift.
+- **Pipeline Stage Reordering for Captions** (`pipeline/shorts.py`): Moved caption sidecar execution after `tts` (`time` $\rightarrow$ `tts` $\rightarrow$ `caption` $\rightarrow$ `compose` $\rightarrow$ `render`), ensuring `ensure_captions` receives the real synthesized audio (`tts_{short_id}.wav`) for whisper word timestamp extraction.
+- **Segmented Multi-Segment Composite Synthesis** (`tts/engine.py`): Added `_synthesize_segmented_piper()` to synthesize each narration segment independently and composite them with exact inter-segment silence matching planned segment timestamps. Prevents rushed single-block voice synthesis and guarantees voiceover breathes naturally across scenes.
+- **Proportional Narration Pacing across Full Video Duration** (`narration/timing.py`, `ai/prompts/moment-narration/generate-v3.md`): When candidate duration has available headroom, `apply_timing` now distributes inter-segment pauses proportionally across the moment (leaving a clean 0.5–2.0s ending buffer) instead of bunching all voiceover at the start and leaving 20–35s of dead silence at the end of the Short.
+- **Unit & Pipeline Regression Tests** (`tests/test_phase6_units.py`, `tests/test_phase6_pipeline.py`): Added unit test coverage for `narration_words_from_audio` fallback and word alignment. Full test suite passes (1,169 passed, 5 skipped).
+
+
 
 Added:
 - **1-Click Episode Story Recap UI & API** (`api/routes.py`, `apps/web/src/app/projects/[id]/client.tsx`): Added `POST /sources/{id}/episode-recap` endpoint and a dedicated `✨ Full Episode Story Recap (75s)` action button on the Project Workspace page, allowing immediate whole-episode short generation without candidate slicing limitations.

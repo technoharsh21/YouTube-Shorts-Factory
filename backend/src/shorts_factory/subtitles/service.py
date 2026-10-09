@@ -40,7 +40,7 @@ from .model import (
     CaptionStyle,
 )
 from .srt import write_srt
-from .timing import narration_words, transcript_words
+from .timing import narration_words, narration_words_from_audio, transcript_words
 from .validate import assert_caption_document_renderable
 
 log = logging.getLogger("shorts_factory.subtitles")
@@ -138,6 +138,7 @@ def ensure_captions(
     transcript: TranscriptDocument | None = None,
     candidate_start_s: float = 0.0,
     job_id: str | None = None,
+    tts_audio_path: Path | None = None,
 ) -> CaptionArtifacts:
     """Produce (or reuse) validated ASS + SRT sidecars for one short."""
     if caption_source == "none":
@@ -171,13 +172,18 @@ def ensure_captions(
     if caption_source == "narration":
         if script is None:
             raise CaptionError("narration captions require the narration script")
-        words = narration_words(script)
+        if tts_audio_path is not None and Path(tts_audio_path).is_file():
+            words = narration_words_from_audio(
+                str(tts_audio_path), script, language=language)
+        else:
+            words = narration_words(script)
     else:
         if transcript is None:
             raise CaptionError("source captions require the source transcript")
         words = transcript_words(
             transcript, candidate_start_s=candidate_start_s,
             candidate_end_s=candidate_start_s + duration_s)
+
     if not words:
         raise CaptionError(
             f"no timed words for caption source {caption_source!r} "
