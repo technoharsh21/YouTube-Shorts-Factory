@@ -76,17 +76,18 @@ def apply_timing(
             f"{int(script.candidate_duration_s * max_words_per_minute / 60.0)} words"
         )
 
-    # If there is ample headroom in the candidate window, distribute the gaps
-    # proportionally across segments so narration spans the full Short instead
-    # of bunching at the start and leaving a large dead silence at the end.
+    # If there is headroom in the candidate window, distribute pauses between segments
+    # proportionally (up to 1.8s per gap) so the voiceover breathes naturally with visual
+    # cuts across the entire Short, leaving a clean 2-5s ending buffer.
     eff_gap = gap
     if len(words) > 1 and wpm == words_per_minute:
         speech_s = total_words * 60.0 / wpm
         slack = script.candidate_duration_s - speech_s
         if slack > gap * (len(words) - 1):
-            end_buffer = max(0.5, min(2.0, slack * 0.08))
+            end_buffer = max(1.5, min(4.0, slack * 0.15))
             distributed = (slack - end_buffer) / (len(words) - 1)
-            eff_gap = max(gap, min(distributed, 3.5))
+            max_allowed_gap = max(gap, 1.8)
+            eff_gap = max(gap, min(distributed, max_allowed_gap))
 
     timed = []
     cursor = 0.0

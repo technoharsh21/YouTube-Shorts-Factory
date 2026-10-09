@@ -9,15 +9,19 @@ Wraps generate_narration with router integration:
 
 from __future__ import annotations
 
-import json
-import math
 import uuid
 from datetime import UTC, datetime
 
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..logging_setup import get_logger
-from ..narration.generate import NarrationOutcome, word_budget
+from ..narration.generate import (
+    NarrationOutcome,
+    _build_payload,
+    min_word_budget,
+    target_word_budget,
+    word_budget,
+)
 from ..narration.model import NarrationScript, NarrationSegment, count_words
 from ..narration.timing import estimate_duration_s
 from .registry import NARRATE_PROMPT_PATH, load_prompt
@@ -33,34 +37,6 @@ from .schemas import NarrationResponse, extract_json_object
 log = get_logger("ai.routed_narration")
 
 MAX_PROMPT_CHARS = 24_000
-
-
-def _build_payload(
-    candidate: Candidate,
-    requirements: ShortRequirements,
-    words_per_minute: float,
-    max_words_per_minute: float,
-) -> str:
-    """Build the candidate JSON for the narration prompt."""
-    budget = math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
-    payload = {
-        "candidate": {
-            "candidate_id": candidate.candidate_id,
-            "duration_s": round(candidate.duration_s, 3),
-            "language": requirements.language,
-            "tone": requirements.tone or "neutral",
-            "max_words": budget,
-            "transcript": candidate.text,
-        },
-        "requirements": {
-            "tone": requirements.tone or "",
-            "language": requirements.language,
-            "subject": requirements.subject or "",
-            "topic": requirements.topic or "",
-            "custom_instruction": requirements.custom_instruction or "",
-        },
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=1)
 
 
 def generate_narration_routed(
@@ -166,6 +142,14 @@ def generate_narration_routed(
                     f"{budget}-word budget for this "
                     f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
                     "keeping only the strongest lines")
+            min_words = min_word_budget(candidate, words_per_minute)
+            target_words = target_word_budget(candidate, words_per_minute)
+            if total_words < min_words:
+                errors.append(
+                    f"narration too short: {total_words} words is too brief for a "
+                    f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
+                    f"target {target_words} words) — expand the narrative commentary "
+                    "across more segments to cover the full duration")
             last_errors = errors
             if not errors:
                 break

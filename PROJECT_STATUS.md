@@ -1,21 +1,10 @@
 # Project Status
 
 ## Current Phase
-AI Metadata & Real YouTube Publishing (COMPLETE — real-API upload pending credentials)
+High-Retention Storytelling & Full-Timeline Narration Pacing (COMPLETE)
 
 ## Current Task
-None. Approved Shorts now get an AI-generated YouTube title/description/
-tags built strictly from their own narration + transcript (never invented
-plot), stored with provenance, editable by a human before anything
-publishes; approval auto-queues a draft. `/youtube/status` and the UI now
-state which client is wired — `fake` simulator vs real Google API — and
-OAuth endpoint errors scrub submitted credentials before they can leak.
-Suite: **1,168 passed, 5 skipped**; ruff + mypy --strict (139 files) + tsc
-+ Next.js build all clean; metadata generation verified end-to-end against
-the live Qwen gateway (worker job → stored draft → browser editor) on
-2026-10-09. Real YouTube upload/scheduling remains fake-verified only —
-`.env` has no `SSF_YT_*` credentials; run the opt-in smoke test when real
-ones exist. Details: `PHASE_AI_METADATA_REPORT.md`.
+None. Enhanced voiceover narration generation with active-voice cinematic storytelling (`moment-narration/generate-v3`), duration-proportional word budgeting (`min_word_budget`, `target_word_budget`), and natural scene-cut timing distribution (`apply_timing` with max 1.8s breath pauses). Prevents dead audio tails at the end of Shorts and ensures continuous, high-energy narration across 30–120s videos. Backend suite: **1,169 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean. Verified live with Gemini Flash Lite on 75s and 100s full episode recaps.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

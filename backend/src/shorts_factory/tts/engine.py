@@ -189,7 +189,7 @@ def _synthesize_segmented_piper(
         out_frames = bytearray()
         total_samples = 0
 
-        for start_s, frames, n_frames, sr, ch in seg_data:
+        for start_s, frames, n_frames, _sr, _ch in seg_data:
             target_start_sample = int(start_s * base_sr)
             if target_start_sample > total_samples:
                 silence_samples = target_start_sample - total_samples

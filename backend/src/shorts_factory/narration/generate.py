@@ -53,6 +53,31 @@ def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
     return math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
 
 
+def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
+    """Minimum acceptable word count to avoid awkward silence tails."""
+    if candidate.duration_s < 15.0:
+        return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.25))
+    if candidate.duration_s < 45.0:
+        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.55))
+    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.68))
+
+
+def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
+    """Target word count for natural, continuous narration coverage (~85% of window)."""
+    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.85))
+
+
+def recommended_segment_count(duration_s: float) -> str:
+    """Recommended segment count based on moment duration."""
+    if duration_s <= 35.0:
+        return "3 to 4 segments (each 18-25 words)"
+    if duration_s <= 65.0:
+        return "5 to 6 segments (each 22-30 words)"
+    if duration_s <= 85.0:
+        return "6 to 8 segments (each 25-32 words)"
+    return "8 to 10 segments (each 25-35 words)"
+
+
 def _build_payload(
     candidate: Candidate,
     requirements: ShortRequirements,
@@ -61,17 +86,23 @@ def _build_payload(
 ) -> str:
     """Build the candidate JSON for the narration prompt.
 
-    The AI needs the transcript, context, and an explicit word budget derived
-    from the candidate duration and the fastest admissible TTS rate.
+    The AI needs the transcript, context, explicit min/target/max word budgets
+    derived from candidate duration and TTS speech rates.
     """
     budget = word_budget(candidate, max_words_per_minute)
+    target_words = target_word_budget(candidate, words_per_minute)
+    min_words = min_word_budget(candidate, words_per_minute)
+    seg_count = recommended_segment_count(candidate.duration_s)
     payload = {
         "candidate": {
             "candidate_id": candidate.candidate_id,
             "duration_s": round(candidate.duration_s, 3),
             "language": requirements.language,
             "tone": requirements.tone or "neutral",
+            "min_words": min_words,
+            "target_words": target_words,
             "max_words": budget,
+            "target_segments": seg_count,
             "transcript": candidate.text,
         },
         "requirements": {
@@ -170,6 +201,15 @@ def generate_narration(
                 f"{budget}-word budget for this "
                 f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
                 "keeping only the strongest lines"
+            )
+        min_words = min_word_budget(candidate, words_per_minute)
+        target_words = target_word_budget(candidate, words_per_minute)
+        if total_words < min_words:
+            errors.append(
+                f"narration too short: {total_words} words is too brief for a "
+                f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
+                f"target {target_words} words) — expand the narrative commentary "
+                "across more segments to cover the full duration"
             )
         last_errors = errors
         if not errors:
