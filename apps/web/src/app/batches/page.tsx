@@ -5,6 +5,10 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader, ProgressBar } from '@/components/ui';
+import {
+  GenerateConfigFields,
+  useGenerateConfigForm,
+} from '@/components/generate-config';
 import { api, fmtAgo, useApi } from '@/lib/api';
 
 /* ── shapes mirrored from batch_routes.py / schemas.py ────────────────── */
@@ -108,6 +112,11 @@ export default function BatchesPage() {
   const [showWeights, setShowWeights] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // Shared Generate Short configuration (style / narration / audio /
+  // options) — same form and semantics as single-Short generation.
+  // Duration, tone and custom instruction stay in the batch requirements
+  // fields above, so those are skipped here.
+  const genForm = useGenerateConfigForm();
 
   const sources = useApi<Source[]>(
     projectId ? `/sources/project/${encodeURIComponent(projectId)}` : null,
@@ -150,6 +159,10 @@ export default function BatchesPage() {
         return;
       }
     }
+    if (genForm.error) {
+      setFormError(genForm.error);
+      return;
+    }
     const requirements: Record<string, unknown> = {
       min_duration_s: minDur,
       max_duration_s: maxDur,
@@ -161,11 +174,18 @@ export default function BatchesPage() {
       exclude: excludeText.split(',').map((s) => s.trim()).filter(Boolean),
       scoring_weights: { ...weights },
     };
+    const config = genForm.build({ skipDuration: true, skipScript: true });
     setCreating(true);
     try {
       const res = await api<BatchStartResponse>('/batches/', {
         method: 'POST',
-        json: { source_id: sourceId, run_id: runId, count, requirements },
+        json: {
+          source_id: sourceId,
+          run_id: runId,
+          count,
+          requirements,
+          ...(config ? { config } : {}),
+        },
       });
       router.push(`/batches/${res.batch.id}`);
     } catch (e) {
@@ -336,6 +356,23 @@ export default function BatchesPage() {
                 placeholder="politics, sponsored segment" />
             </div>
           </div>
+
+          {/* Shared Generate Short configuration — identical to the
+              single-Short form (style, voice, speed, audio balance,
+              options). Only changed values are sent to the server. */}
+          <h3 style={{ margin: '16px 0 4px' }}>Generation configuration</h3>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            Duration, tone and custom instruction above take precedence —
+            everything here applies to every Short in the batch.
+          </div>
+          {genForm.optionsLoading && <div className="hint">Loading generation options…</div>}
+          <GenerateConfigFields
+            form={genForm.form}
+            onChange={genForm.setForm}
+            options={genForm.options}
+            showDuration={false}
+            showScriptFields={false}
+          />
 
           <div className="field">
             <button

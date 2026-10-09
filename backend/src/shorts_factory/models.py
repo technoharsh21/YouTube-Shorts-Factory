@@ -73,6 +73,9 @@ class SourceVideo(BaseModel):
     duration_s: float | None = None
     size_bytes: int | None = None
     media_info: dict[str, Any] = Field(default_factory=dict)
+    #: Transcript-source choice (subtitle track vs audio transcription).
+    #: {} = not chosen yet. See subtitles/detect.py.
+    subtitle_selection: dict[str, Any] = Field(default_factory=dict)
     status: str = "registered"
     created_at: datetime
     updated_at: datetime

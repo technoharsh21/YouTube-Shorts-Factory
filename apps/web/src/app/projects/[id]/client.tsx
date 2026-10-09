@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ApiError,
   api,
   fmtBytes,
   fmtClock,
@@ -22,6 +23,15 @@ import {
   ProgressBar,
   humanize,
 } from '@/components/ui';
+import {
+  GenerateShortModal,
+  type GenerationConfig,
+} from '@/components/generate-config';
+import {
+  SubtitlePickerModal,
+  subtitleNote,
+  type StoredSelection,
+} from '@/components/subtitle-picker';
 
 /** "source.validate" → "Source Validate" */
 function fmtStage(stage: string): string {
@@ -40,6 +50,8 @@ type Source = {
   duration_s: number | null;
   status: string;
   media_info: Record<string, unknown>;
+  /** Persisted transcript-source choice ({} until chosen). */
+  subtitle_selection?: StoredSelection | Record<string, unknown>;
   created_at: string;
   updated_at: string;
 };
@@ -252,6 +264,15 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   const [publishableIds, setPublishableIds] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
+  // Which "Generate Short" configuration form is open (null = closed).
+  const [genFor, setGenFor] = useState<
+    | { kind: 'short'; candidate: Candidate; sourceId: string }
+    | { kind: 'recap'; sourceId: string }
+    | null
+  >(null);
+  const [genBusy, setGenBusy] = useState(false);
+  // Transcript-source picker open for a source (analyze gate 409).
+  const [subFor, setSubFor] = useState<{ sourceId: string } | null>(null);
   const [picked, setPicked] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{
     sent: number;
@@ -412,16 +433,39 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
       await api(`/sources/${id}/analyze`, { method: 'POST' });
       await refresh();
     } catch (e) {
+      // Multiple subtitle tracks and no choice yet → open the picker, then
+      // re-run the exact same analyze automatically once a choice is saved.
+      if (
+        e instanceof ApiError &&
+        e.status === 409 &&
+        typeof e.detail === 'object' &&
+        e.detail !== null &&
+        (e.detail as { reason?: string }).reason ===
+          'subtitle_choice_required'
+      ) {
+        setSubFor({ sourceId: id });
+        return;
+      }
       setActionError(e instanceof Error ? e.message : String(e));
     }
   }
 
-  async function generateEpisodeRecap(id: string, durationS: number = 75) {
+  async function subtitleChosen(id: string) {
+    setSubFor(null);
+    await refresh();
+    await analyze(id);
+  }
+
+  async function generateEpisodeRecap(
+    id: string,
+    durationS: number = 75,
+    config?: GenerationConfig,
+  ) {
     setActionError(null);
     try {
       await api(`/sources/${id}/episode-recap`, {
         method: 'POST',
-        json: { duration_s: durationS },
+        json: { duration_s: durationS, ...(config ? { config } : {}) },
       });
       await refresh();
     } catch (e) {
@@ -442,16 +486,32 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     }
   }
 
-  async function renderShort(candidateId: string) {
+  async function renderShort(candidateId: string, config?: GenerationConfig) {
     setActionError(null);
     try {
       await api('/shorts/', {
         method: 'POST',
-        json: { candidate_id: candidateId },
+        json: { candidate_id: candidateId, ...(config ? { config } : {}) },
       });
       await refresh();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** The configuration modal confirmed → run the chosen flow, then close. */
+  async function submitGenerate(config: GenerationConfig | undefined) {
+    if (!genFor) return;
+    setGenBusy(true);
+    try {
+      if (genFor.kind === 'short') {
+        await renderShort(genFor.candidate.id, config);
+      } else {
+        await generateEpisodeRecap(genFor.sourceId, 75, config);
+      }
+      setGenFor(null);
+    } finally {
+      setGenBusy(false);
     }
   }
 
@@ -537,9 +597,15 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
             : `${allSources.length} source${allSources.length !== 1 ? 's' : ''} · ${completedRuns.length} moment run${completedRuns.length !== 1 ? 's' : ''} · ${selectableCandidates.length} ready`
         }
         actions={
-          <button className="secondary" onClick={() => void refresh()}>
-            Refresh
-          </button>
+          <>
+            <Link className="btn" href={`/projects/${projectId}/create`}
+              title="Guided one-line flow: upload → configure → pick → review">
+              Create a Short (guided)
+            </Link>
+            <button className="secondary" onClick={() => void refresh()}>
+              Refresh
+            </button>
+          </>
         }
       />
 
@@ -772,6 +838,15 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                     </p>
                   )}
 
+                  {subtitleNote(s.subtitle_selection) && (
+                    <p
+                      className="muted"
+                      style={{ fontSize: 12, margin: '0 0 10px' }}
+                    >
+                      {subtitleNote(s.subtitle_selection)}
+                    </p>
+                  )}
+
                   <div className="btn-row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                     <ActionButton
                       onClick={() => void analyze(s.id)}
@@ -786,15 +861,15 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                     </ActionButton>
 
                     <ActionButton
-                      onClick={() => void generateEpisodeRecap(s.id, 75)}
+                      onClick={() => setGenFor({ kind: 'recap', sourceId: s.id })}
                       disabled={!analysisComplete(s)}
                       title={
                         analysisComplete(s)
-                          ? 'Generate a full 20-minute episode story recap Short (60-120s)'
+                          ? 'Configure and generate a full episode story recap Short (75s)'
                           : 'Analysis must complete before generating episode recap'
                       }
                     >
-                      ✨ Full Episode Story Recap (75s)
+                      Full Episode Story Recap (75s)
                     </ActionButton>
 
                     <ActionButton
@@ -837,11 +912,21 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                             </td>
                             <td className="muted">
                               {st.error ? (
-                                <span style={{ color: 'var(--err)' }}>
-                                  {st.error.split('\n')[0].slice(0, 120)}
+                                <span
+                                  className="clamp-cell"
+                                  style={{ color: 'var(--err)' }}
+                                  title={st.error}
+                                >
+                                  {st.error.split('\n')[0]}
                                 </span>
                               ) : st.output && Object.keys(st.output).length > 0 ? (
-                                JSON.stringify(st.output).slice(0, 120)
+                                <span
+                                  className="clamp-cell"
+                                  title={JSON.stringify(
+                                    st.output, null, 2)}
+                                >
+                                  {JSON.stringify(st.output)}
+                                </span>
                               ) : (
                                 '—'
                               )}
@@ -965,8 +1050,14 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                                     <td>
                                       {SELECTABLE.has(c.status) && (
                                         <ActionButton
-                                          onClick={() => void renderShort(c.id)}
-                                          title="Render this candidate into a Short"
+                                          onClick={() =>
+                                            setGenFor({
+                                              kind: 'short',
+                                              candidate: c,
+                                              sourceId: s.id,
+                                            })
+                                          }
+                                          title="Configure and render this candidate into a Short"
                                         >
                                           Render short
                                         </ActionButton>
@@ -1094,6 +1185,53 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
           )}
         </Card>
       </div>
+
+      {genFor && (
+        <GenerateShortModal
+          title={
+            genFor.kind === 'short'
+              ? 'Generate Short — configuration'
+              : 'Full Episode Story Recap — configuration'
+          }
+          confirmLabel={
+            genFor.kind === 'short' ? 'Generate Short' : 'Generate Recap'
+          }
+          note={
+            [
+              genFor.kind === 'short'
+                ? 'Defaults are the server settings — only changed values are sent.'
+                : 'The recap narrates the full episode story (75s); style, voice and audio below apply to it.',
+              subtitleNote(
+                allSources.find((x) => x.id === genFor.sourceId)
+                  ?.subtitle_selection,
+              ),
+            ]
+              .filter(Boolean)
+              .join(' ')
+          }
+          showDuration={genFor.kind === 'short'}
+          durationHint={
+            genFor.kind === 'short'
+              ? `This candidate window is ${genFor.candidate.duration_s.toFixed(0)}s — the range must include it.`
+              : undefined
+          }
+          busy={genBusy}
+          onConfirm={(cfg) => void submitGenerate(cfg)}
+          onClose={() => setGenFor(null)}
+        />
+      )}
+
+      {subFor && (
+        <SubtitlePickerModal
+          sourceId={subFor.sourceId}
+          filename={
+            allSources.find((x) => x.id === subFor.sourceId)?.filename ??
+            'this video'
+          }
+          onDone={() => void subtitleChosen(subFor.sourceId)}
+          onClose={() => setSubFor(null)}
+        />
+      )}
     </>
   );
 }

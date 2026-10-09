@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from ..candidates.scoring import ScoringWeights
+from ..generation import GenerationConfig
 from ..review.model import ReviewChecklist, ReviewNote
 
 
@@ -100,9 +101,25 @@ class SourceVideoResponse(BaseModel):
     duration_s: float | None
     size_bytes: int | None = None
     media_info: dict[str, Any]
+    #: Persisted transcript-source choice ({} = not chosen yet).
+    subtitle_selection: dict[str, Any] = Field(default_factory=dict)
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class SubtitleSelectionCreate(BaseModel):
+    """Choose the transcript source for one analyzed source.
+
+    ``subtitle_track`` uses the named detected track (embedded stream or
+    external sidecar); ``transcription`` forces faster-whisper on the audio
+    (also the only route when the source has no subtitles).
+    """
+
+    method: Literal["subtitle_track", "transcription"]
+    #: Track id from GET /sources/{id}/subtitle-tracks (required when
+    #: method=subtitle_track).
+    track_id: str | None = None
 
 
 class SourceImportRequest(BaseModel):
@@ -238,11 +255,14 @@ class ReviewResponse(BaseModel):
 
 
 class ShortCreate(BaseModel):
-    """Request a short for a selected candidate. Requirements come from the
-    originating candidate run (not caller-supplied) so the short stays
-    traceable to the exact selection criteria."""
+    """Request a short for a selected candidate. Base requirements come from
+    the originating candidate run (not caller-supplied) so the short stays
+    traceable to the exact selection criteria; ``config`` carries the
+    Generate Short configuration form (duration bounds, video style,
+    narration, audio balance, generation options) on top of them."""
 
     candidate_id: str
+    config: GenerationConfig | None = None
 
 
 class EpisodeRecapCreate(BaseModel):
@@ -250,6 +270,10 @@ class EpisodeRecapCreate(BaseModel):
 
     duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
     custom_instruction: str = ""
+    #: Optional style/narration/audio choices (same form as single Shorts
+    #: and batches). Recap duration is carried by ``duration_s``; duration
+    #: fields in ``config`` are ignored here.
+    config: GenerationConfig | None = None
 
 
 class ShortResponse(BaseModel):
@@ -593,6 +617,14 @@ class BatchCreate(BaseModel):
     selection_config: BatchSelectionConfigSchema | None = Field(
         default=None,
         description="Override selection algorithm config",
+    )
+    #: Style/narration/audio/option choices from the shared Generate Short
+    #: form. Applied to EVERY short the batch produces (stored on the batch
+    #: requirements, which each short row inherits) — single-Short and batch
+    #: generation therefore run through the identical config path.
+    config: GenerationConfig | None = Field(
+        default=None,
+        description="Generation settings applied to all shorts in the batch",
     )
 
 

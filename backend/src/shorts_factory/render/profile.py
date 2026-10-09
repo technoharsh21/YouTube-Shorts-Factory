@@ -323,6 +323,10 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
     pre-Phase-14 behavior, including the captions/crf interplay and the
     render_framing layout).
     """
+    # Per-request caption override (GenerationConfig.apply_to): wins over
+    # the preset's own choice when set; None = untouched (legacy behavior).
+    caption_override = getattr(settings, "render_caption_override", None)
+
     if getattr(settings, "render_profile", ""):
         preset = get_preset(settings.render_profile)
         # Encoder policy and audio levels always come from the (possibly
@@ -332,10 +336,22 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
                        narration_volume=settings.narration_audio_volume)
         if policy != preset.encoder_policy or mix != preset.audio_mix:
             preset = _replace(preset, encoder_policy=policy, audio_mix=mix)
+        if (caption_override is not None
+                and preset.caption_profile.enabled != caption_override):
+            from dataclasses import replace
+
+            preset = replace(
+                preset,
+                caption_profile=CaptionProfileRef(
+                    enabled=caption_override,
+                    bottom_margin_px=preset.caption_profile.bottom_margin_px,
+                    top_margin_px=preset.caption_profile.top_margin_px))
         return preset
 
     layout = (LayoutName.SMART if settings.render_framing == "smart"
               else LayoutName.CENTERED)
+    captions_on = (settings.captions_enabled if caption_override is None
+                   else caption_override)
     return RenderProfile(
         name="default_shorts",
         width=settings.render_width,
@@ -347,7 +363,7 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
         layout=layout,
         background_blur_sigma=settings.render_gblur_sigma,
         caption_profile=CaptionProfileRef(
-            enabled=settings.captions_enabled),
+            enabled=captions_on),
         audio_mix=AudioMix(
             source_volume=settings.source_audio_volume,
             narration_volume=settings.narration_audio_volume),

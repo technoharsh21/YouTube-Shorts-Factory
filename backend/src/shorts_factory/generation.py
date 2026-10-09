@@ -1,0 +1,281 @@
+"""Per-request generation configuration (single Shorts + batches).
+
+A ``GenerationConfig`` is the typed, validated form of the options exposed
+by the "Generate Short" / "New batch" configuration step. It exists so ONE
+configuration surface drives both flows and actually reaches the render:
+
+* duration fields merge into the stored ``requirements`` (the same
+  ``ShortRequirements`` fields batch already uses — no second duration
+  mechanism);
+* every other field merges into the process ``Settings`` **per short** via
+  :meth:`GenerationConfig.apply_to`, so the existing pipeline stages
+  (director, narration, TTS, mix, render, captions) pick the choices up
+  through the exact code paths they already honor — nothing is re-implemented.
+
+Unset fields stay ``None`` and inherit the server default configuration,
+which keeps existing behavior byte-identical when no config is supplied.
+
+The config is persisted inside the short's ``requirements`` JSON under the
+``"generation"`` key (``ShortRequirements`` ignores extra keys, so
+fingerprints and validation of the historical fields are untouched). The
+render/TTS/mix fingerprints already cover the knobs this config changes
+(piper model + length scale, mix levels, render profile identity, captions),
+so a changed config can never silently reuse a stale cached artifact.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+if TYPE_CHECKING:
+    from .config import Settings
+
+#: Key under which a GenerationConfig dict is stored inside requirements JSON.
+GENERATION_KEY = "generation"
+
+
+class GenerationConfigError(ValueError):
+    """Config references an unknown preset/voice or is otherwise unusable."""
+
+
+class GenerationConfig(BaseModel):
+    """Validated generation options for one Short or one batch.
+
+    All fields optional; ``None`` = inherit the server-side default.
+    Mirrored (labels, ranges, defaults) by the web UI form component.
+    """
+
+    # ── Duration (same semantics as BatchRequirements / ShortRequirements) ──
+    # Upper bound matches ShortRequirements (a Short, by definition, is
+    # ≤180s — stored requirements must stay ShortRequirements-valid).
+    min_duration_s: float | None = Field(default=None, gt=0, le=180)
+    max_duration_s: float | None = Field(default=None, gt=0, le=180)
+
+    # ── Video style (render profile subsystem — presets are the vocabulary) ──
+    #: Named render preset name (see render/profile.PRESETS): controls
+    #: captions, framing/layout, audio ducking and pacing defaults.
+    render_profile: str | None = None
+    #: Framing for presets that don't pin a layout (legacy per-knob path).
+    render_framing: Literal["centered", "smart"] | None = None
+    render_encoder: Literal["cpu", "nvenc", "auto"] | None = None
+    #: Explicit caption on/off. Applied ONLY on top of the style: presets
+    #: carry their own caption choice; this override wins when set.
+    captions_enabled: bool | None = None
+
+    # ── Narration (voice, speed, commentary style) ──────────────────────
+    #: Piper voice id (file stem under ``piper_voices_dir``, e.g.
+    #: "en_US-ryan-high"). Resolved against the voices directory at the API
+    #: boundary — unknown voices are a 422, never a silent fallback.
+    narration_voice: str | None = None
+    #: Speaking-rate multiplier: 1.0 = normal, 1.25 = 25% faster. Mapped to
+    #: Piper ``--length-scale`` (inverse) AND the timing words-per-minute so
+    #: narration budget and audio stay coherent.
+    speech_rate: float | None = Field(default=None, ge=0.5, le=2.0)
+    #: Commentary style / tone fed to the narration prompt (requirement
+    #: field — same ``tone`` batch already exposes).
+    tone: str | None = None
+    custom_instruction: str | None = None
+
+    # ── Audio balance (same knobs as the global audio mix settings) ─────
+    source_audio_volume: float | None = Field(default=None, ge=0, le=1)
+    narration_audio_volume: float | None = Field(default=None, ge=0, le=2)
+
+    # ── Generation options ────────────────────────────────────────────────
+    #: AI Director editorial planning on/off (default = server setting).
+    ai_director_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def _coherent(self) -> GenerationConfig:
+        if (self.min_duration_s is not None
+                and self.max_duration_s is not None
+                and self.min_duration_s >= self.max_duration_s):
+            raise ValueError(
+                f"min_duration_s ({self.min_duration_s}) must be < "
+                f"max_duration_s ({self.max_duration_s})")
+        if self.render_profile:
+            from .render.profile import RenderProfileError, get_preset
+
+            try:
+                get_preset(self.render_profile)
+            except RenderProfileError as exc:
+                raise ValueError(str(exc)) from exc
+        return self
+
+    # ── Requirement merge (duration + editorial intent) ─────────────────
+
+    def merged_requirements(self, base: dict[str, Any]) -> dict[str, Any]:
+        """Return ``base`` requirements with this config applied.
+
+        Duration/tone/custom_instruction overwrite the top-level fields the
+        candidate/narration subsystems already read; the full config rides
+        along under :data:`GENERATION_KEY` for the pipeline's settings merge.
+        """
+        merged = dict(base)
+        updates: dict[str, Any] = {}
+        if self.min_duration_s is not None:
+            updates["min_duration_s"] = self.min_duration_s
+        if self.max_duration_s is not None:
+            updates["max_duration_s"] = self.max_duration_s
+        if self.tone is not None:
+            updates["tone"] = self.tone
+        if self.custom_instruction is not None:
+            updates["custom_instruction"] = self.custom_instruction
+        # Keep min/max coherent when only one bound is provided — the stored
+        # requirements must stay ShortRequirements-valid (min < max).
+        if "min_duration_s" in updates and "max_duration_s" not in updates:
+            cur_max = float(merged.get("max_duration_s", 60.0))
+            if updates["min_duration_s"] >= cur_max:
+                updates["max_duration_s"] = min(
+                    updates["min_duration_s"] * 2, 179.9)
+        if "max_duration_s" in updates and "min_duration_s" not in updates:
+            cur_min = float(merged.get("min_duration_s", 15.0))
+            if updates["max_duration_s"] <= cur_min:
+                updates["min_duration_s"] = updates["max_duration_s"] / 2
+        merged.update(updates)
+        merged[GENERATION_KEY] = self.model_dump(mode="json",
+                                                 exclude_none=True)
+        return merged
+
+    # ── Settings merge (the knobs that actually reach the render) ───────
+
+    def apply_to(self, settings: "Settings") -> "Settings":
+        """Return a copy of ``settings`` with this config's set fields.
+
+        Pure data operation (no validation side-effects): every target
+        field is already range-validated by pydantic here or by the
+        Settings/profile validators on use.
+        """
+        update: dict[str, Any] = {}
+        if self.render_profile:
+            update["render_profile"] = self.render_profile
+        if self.render_framing is not None:
+            update["render_framing"] = self.render_framing
+        if self.render_encoder is not None:
+            update["render_encoder"] = self.render_encoder
+        if self.captions_enabled is not None:
+            update["render_caption_override"] = self.captions_enabled
+        if self.narration_voice:
+            voice = resolve_voice_model(settings, self.narration_voice)
+            update["piper_model"] = voice.path
+            # Drop any global .onnx.json so Piper re-derives the sidecar
+            # belonging to the SELECTED voice (a stale config .json against
+            # a different model .onnx mispronounces or fails).
+            update["piper_config"] = None
+        if self.speech_rate is not None:
+            # Piper length-scale is a duration multiplier (inverse of rate).
+            update["piper_length_scale"] = round(1.0 / self.speech_rate, 4)
+            # Keep the deterministic timing budget in step with the actual
+            # audio speed, else narration may not fit the window.
+            update["narration_words_per_minute"] = round(
+                settings.narration_words_per_minute * self.speech_rate, 2)
+            update["narration_max_words_per_minute"] = round(
+                settings.narration_max_words_per_minute * self.speech_rate, 2)
+        if self.source_audio_volume is not None:
+            update["source_audio_volume"] = self.source_audio_volume
+        if self.narration_audio_volume is not None:
+            update["narration_audio_volume"] = self.narration_audio_volume
+        if self.ai_director_enabled is not None:
+            update["ai_director_enabled"] = self.ai_director_enabled
+        if not update:
+            return settings
+        return settings.model_copy(update=update)
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Voice discovery / resolution
+# ────────────────────────────────────────────────────────────────────────────
+
+
+class VoiceInfo(BaseModel):
+    """One selectable Piper voice (public shape — paths are server-local)."""
+
+    id: str
+    label: str
+    is_default: bool = False
+    #: Server-local model file. Excluded from API responses (never exposed).
+    path: Path | None = Field(default=None, exclude=True)
+
+
+def available_voices(settings: "Settings") -> list[VoiceInfo]:
+    """Piper voices on disk (``piper_voices_dir`` + the configured default)."""
+    voices: dict[str, VoiceInfo] = {}
+    default_path = (str(settings.piper_model) if settings.piper_model
+                    else None)
+    root = settings.piper_voices_dir
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    candidates: list[Path] = []
+    if root.is_dir():
+        candidates.extend(sorted(root.glob("*.onnx")))
+    if default_path:
+        p = Path(default_path)
+        if p.is_file() and p not in candidates:
+            candidates.append(p)
+    for path in candidates:
+        vid = path.stem  # e.g. en_US-ryan-high (from en_US-ryan-high.onnx)
+        voices[vid] = VoiceInfo(
+            id=vid,
+            label=_voice_label(path, vid),
+            path=path.resolve(),
+            is_default=(default_path is not None
+                        and str(path.resolve())
+                        == str(Path(default_path).resolve())),
+        )
+    return sorted(voices.values(), key=lambda v: v.id)
+
+
+def _voice_label(path: Path, vid: str) -> str:
+    meta = path.with_suffix("").with_suffix(".onnx.json")
+    try:
+        import json
+
+        doc = json.loads(meta.read_text(encoding="utf-8"))
+        spec = doc.get("audio", {}).get("speaker", {})
+        name = spec.get("name") or vid
+        qual = ""
+        if "high" in vid.lower():
+            qual = " (high quality)"
+        elif "medium" in vid.lower():
+            qual = " (medium)"
+        return f"{name.replace('_', ' ')}{qual}"
+    except Exception:  # noqa: BLE001 — label is cosmetic, never fatal
+        return vid
+
+
+def resolve_voice_model(settings: "Settings", voice_id: str) -> VoiceInfo:
+    """Resolve a voice id to an existing on-disk model, loudly.
+
+    Raises :class:`GenerationConfigError` for unknown ids — the API turns
+    that into a 422 so a typo can never silently keep the old voice.
+    """
+    if not voice_id or Path(voice_id).name != voice_id:
+        raise GenerationConfigError(
+            f"invalid narration voice id {voice_id!r}")
+    for v in available_voices(settings):
+        if v.id == voice_id:
+            return v
+    raise GenerationConfigError(
+        f"unknown narration voice {voice_id!r}; available: "
+        + ", ".join(v.id for v in available_voices(settings)) or "none")
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Requirements → config (pipeline side)
+# ────────────────────────────────────────────────────────────────────────────
+
+
+def generation_from_requirements(
+        requirements: dict[str, Any] | None) -> GenerationConfig | None:
+    """Parse the stored generation config from a short's requirements.
+
+    Invalid stored configs fail LOUD at stage time (raise) rather than
+    silently rendering with defaults — the API boundary validates first, so
+    this only fires for hand-edited DB rows.
+    """
+    raw = (requirements or {}).get(GENERATION_KEY)
+    if not raw:
+        return None
+    return GenerationConfig.model_validate(raw)

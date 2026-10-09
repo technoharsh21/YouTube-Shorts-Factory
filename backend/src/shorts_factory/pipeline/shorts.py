@@ -171,6 +171,25 @@ def _requirements(short: dict[str, Any],
     return ShortRequirements.model_validate(short["requirements"])
 
 
+def _effective_deps(short: dict[str, Any],
+                    deps: ShortDeps) -> ShortDeps:
+    """Deps with the short's stored generation config applied to settings.
+
+    The Generate Short configuration form persists a ``GenerationConfig``
+    inside the short's requirements. Every stage re-derives its deps from
+    the short through this helper, so director/narration/TTS/mix/caption/
+    render choices flow through the exact settings paths they already
+    honor — no parallel config mechanism. Shorts without a stored config
+    keep the process-wide settings untouched (byte-identical behavior).
+    """
+    from ..generation import generation_from_requirements
+
+    cfg = generation_from_requirements(short.get("requirements"))
+    if cfg is None:
+        return deps
+    return dataclasses.replace(deps, settings=cfg.apply_to(deps.settings))
+
+
 def _source(source_id: str, deps: ShortDeps) -> dict[str, Any]:
     s = deps.sources.get(source_id)
     if s is None:
@@ -186,16 +205,27 @@ def _has_audio(source: dict[str, Any]) -> bool:
 
 def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
                   fingerprint: str | None = None) -> Path | None:
-    """Return artifact path only if file exists and fingerprint matches."""
-    art = deps.artifacts.latest_for_source(source_id, kind)
-    if art is None or not art.storage_path:
-        return None
-    p = Path(art.storage_path)
-    if not p.is_file():
-        return None
-    if fingerprint is not None and art.meta.get("fingerprint") != fingerprint:
-        return None
-    return p
+    """Return artifact path only if file exists and fingerprint matches.
+
+    With a fingerprint, ANY matching artifact qualifies (newest first) —
+    per-short generation configs legitimately produce SEVERAL mixes/renders
+    for one source, and the newest artifact may belong to a different
+    config. Without one, the newest artifact is the answer (legacy reuse).
+    """
+    arts = ([deps.artifacts.latest_for_source(source_id, kind)]
+            if fingerprint is None else
+            list(reversed(deps.artifacts.list_for_source(source_id, kind))))
+    for art in arts:
+        if art is None or not art.storage_path:
+            continue
+        p = Path(art.storage_path)
+        if not p.is_file():
+            continue
+        if (fingerprint is not None
+                and art.meta.get("fingerprint") != fingerprint):
+            continue
+        return p
+    return None
 
 
 def _after_time(deps: ShortDeps) -> str | None:
@@ -248,6 +278,7 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     default single-shot plan when ai_director_enabled=false.
     """
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["directing"]:
@@ -382,6 +413,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     ai_fallback_enabled=true.
     """
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard: outputs already exist.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["narrating"]:
@@ -487,6 +519,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
 def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["timing"]:
@@ -549,6 +582,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
 def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["tts"]:
@@ -638,6 +672,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
 def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["composing"]:
@@ -783,6 +818,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     not ask for.
     """
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
     s = deps.settings
     from ..render.profile import profile_from_settings
 
@@ -877,6 +913,7 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     fine; ``completed`` is also a terminal status this code may not undo).
     """
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
     s = deps.settings
     if not s.thumbnails_enabled:
         queue.complete(job.id, {"short_id": short["id"],
@@ -1010,6 +1047,7 @@ def _smart_plan(
 
 def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["rendering"]:
@@ -1230,6 +1268,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
 def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
+    deps = _effective_deps(short, deps)
 
     # Reuse guard: completed means validate already succeeded.
     if short["status"] == "completed":
@@ -1471,8 +1510,16 @@ def regenerate_short(
         note = f"Reviewer feedback for regeneration: {feedback}"
         merged = f"{prefix}\n{note}".strip() if prefix else note
         reqs = reqs.model_copy(update={"custom_instruction": merged})
-    new_row = shorts.create_version(
-        short, requirements=reqs.model_dump(mode="json"))
+    payload = reqs.model_dump(mode="json")
+    # ShortRequirements ignores undeclared keys on validation — carry the
+    # stored generation config (video style / narration / audio choices) and
+    # the chosen transcript source across to the new version explicitly, or a
+    # regenerate would silently fall back to server defaults / re-decide.
+    stored = short.get("requirements") or {}
+    for key in ("generation", "subtitle_selection"):
+        if stored.get(key):
+            payload[key] = stored[key]
+    new_row = shorts.create_version(short, requirements=payload)
     job = enqueue_short(queue, new_row)
     return new_row, job
 

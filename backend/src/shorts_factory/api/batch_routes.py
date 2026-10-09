@@ -157,6 +157,14 @@ def create_batch(body: BatchCreate) -> BatchStartResponse:
     req_dict = body.requirements.model_dump()
     req_dict["count"] = body.count  # batch-level count
 
+    # Shared Generate Short configuration form (style, narration, audio,
+    # options) — identical merge/validation as single-Short generation, and
+    # it persists on the batch requirements that every batch short inherits.
+    from .routes import _merge_generation, _with_subtitle_provenance
+
+    req_dict = _with_subtitle_provenance(
+        _merge_generation(req_dict, body.config), src)
+
     try:
         req = BatchRequirements.model_validate(req_dict)
     except ValidationError as exc:
@@ -185,12 +193,17 @@ def create_batch(body: BatchCreate) -> BatchStartResponse:
     )
     req_fingerprint = short_req.config_fingerprint()
 
-    # Idempotency: check for existing batch with same inputs
+    # Idempotency: check for existing batch with same inputs. The
+    # generation config is part of identity — same content requirements with
+    # a different style/voice/audio must NOT be folded onto the old batch.
     fingerprint = stable_fingerprint({
         "source_id": body.source_id,
         "run_id": body.run_id,
         "requirements_fingerprint": req_fingerprint,
         "requested_count": body.count,
+        "generation_config": (
+            body.config.model_dump(mode="json", exclude_none=True)
+            if body.config else None),
     })
     existing = batch_repo.get_by_fingerprint(fingerprint)
     if existing and existing["status"] not in {"failed", "cancelled"}:
@@ -209,6 +222,7 @@ def create_batch(body: BatchCreate) -> BatchStartResponse:
         requirements=req_dict,
         requirements_fingerprint=req_fingerprint,
         selection_config=sel_cfg_dict,
+        fingerprint=fingerprint,
     )
 
     # Override provenance with fingerprint

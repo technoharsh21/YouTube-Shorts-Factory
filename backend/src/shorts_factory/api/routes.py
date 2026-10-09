@@ -17,6 +17,7 @@ from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.database import Database
+from ..generation import GenerationConfig, GenerationConfigError
 from ..db.repos import (
     AiJobRepository,
     ArtifactRepository,
@@ -82,6 +83,7 @@ from .schemas import (
     SourceVideoRegister,
     SourceVideoResponse,
     StageStatusResponse,
+    SubtitleSelectionCreate,
     VersionInfo,
 )
 
@@ -117,6 +119,7 @@ def _source_response(src: SourceVideo) -> SourceVideoResponse:
         storage_path=src.storage_path, sha256=src.sha256,
         duration_s=src.duration_s, size_bytes=src.size_bytes,
         media_info=src.media_info, status=src.status,
+        subtitle_selection=src.subtitle_selection,
         created_at=src.created_at, updated_at=src.updated_at,
     )
 
@@ -438,15 +441,122 @@ def get_source(source_id: str) -> SourceVideoResponse:
     return _source_response(src)
 
 
+def _subtitle_choice(src: SourceVideo) -> tuple[
+        list[Any], str, SubtitleSelection | None]:
+    """(tracks, choice_status, persisted_selection) for one source."""
+    from ..subtitles.detect import (
+        choice_status,
+        detect_subtitle_tracks,
+        selection_from_json,
+    )
+
+    tracks = detect_subtitle_tracks(src)
+    return tracks, choice_status(tracks), selection_from_json(
+        src.subtitle_selection)
+
+
+@_sources.get("/{source_id}/subtitle-tracks")
+def subtitle_tracks(source_id: str) -> dict[str, Any]:
+    """Detected subtitle sources + the current choice.
+
+    ``status`` is what the UI keys off: ``no_subtitles`` (explain + offer
+    audio transcription), ``single`` (sensible default, pre-selected) or
+    ``multiple`` (the user MUST pick a language/track — or pick audio
+    transcription — before analysis/generation proceeds)."""
+    assert _db is not None
+    src = SourceVideoRepository(_db).get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    tracks, status_value, sel = _subtitle_choice(src)
+    return {
+        "tracks": [t.model_dump() for t in tracks],
+        "status": status_value,
+        "selection": sel.model_dump() if sel else None,
+        "audio_transcription_available": True,
+    }
+
+
+@_sources.post("/{source_id}/subtitle-selection",
+               response_model=SourceVideoResponse)
+def set_subtitle_selection(source_id: str,
+                           body: SubtitleSelectionCreate) -> SourceVideoResponse:
+    """Persist the transcript-source choice BEFORE analysis (422 on an
+    unknown/non-selectable track). Reruns reuse it — no re-deciding."""
+    assert _db is not None
+    repo = SourceVideoRepository(_db)
+    src = repo.get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    from datetime import UTC, datetime
+
+    from ..subtitles.detect import SubtitleSelection, find_track
+
+    track = None
+    if body.method == "subtitle_track":
+        if not body.track_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="track_id is required for method=subtitle_track")
+        tracks, _, _ = _subtitle_choice(src)
+        track = find_track(tracks, body.track_id)
+        if track is None or not track.extractable:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"unknown or non-selectable subtitle track "
+                       f"{body.track_id!r}")
+    sel = SubtitleSelection(
+        method=body.method, track=track,
+        selected_at=datetime.now(UTC).isoformat())
+    src = repo.set_subtitle_selection(source_id,
+                                      sel.model_dump(mode="json"))
+    return _source_response(src)
+
+
 @_sources.post("/{source_id}/analyze", response_model=JobResponse,
                status_code=status.HTTP_202_ACCEPTED)
 def analyze_source(source_id: str) -> JobResponse:
-    """Start (or join) the analysis pipeline for an imported source."""
+    """Start (or join) the analysis pipeline for an imported source.
+
+    Subtitle gate: when the source has MULTIPLE usable subtitle tracks and
+    no choice was made, analysis is refused (409) — the wrong language
+    silently picked would poison every downstream Short. Exactly one track
+    or none gets an automatic, persisted choice (provenance shows it was
+    automatic) so reruns are reproducible.
+    """
     assert _db is not None and _queue is not None
     src = SourceVideoRepository(_db).get(source_id)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="source not found")
+
+    tracks, status_value, sel = _subtitle_choice(src)
+    if sel is None:
+        from datetime import UTC, datetime
+
+        from ..subtitles.detect import SubtitleSelection, auto_selection
+
+        auto = auto_selection(tracks) if status_value == "single" else None
+        if status_value == "multiple" and auto is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "reason": "subtitle_choice_required",
+                    "message": (
+                        "This video has multiple subtitle tracks. Choose "
+                        "which language/track to use (or audio "
+                        "transcription) before analyzing."),
+                    "tracks": [t.model_dump() for t in tracks
+                               if t.extractable],
+                })
+        if status_value in ("single", "no_subtitles"):
+            sel = auto or SubtitleSelection(method="transcription",
+                                            auto=True)
+            sel = sel.model_copy(update={
+                "selected_at": datetime.now(UTC).isoformat()})
+            src = SourceVideoRepository(_db).set_subtitle_selection(
+                source_id, sel.model_dump(mode="json"))
     job = enqueue_analysis(_queue, source_id, src.project_id)
     return JobResponse(
         id=job.id, project_id=job.project_id, type=job.type,
@@ -567,6 +677,14 @@ def start_episode_recap(
         "custom_instruction": req_body.custom_instruction,
         "narration_preference": "narrated",
     }
+    # Same Generate Short configuration form as candidate Shorts (style,
+    # narration voice/speed, audio balance, options). Duration is owned by
+    # duration_s here, so duration fields in the config are not merged.
+    if req_body.config is not None:
+        cfg = req_body.config.model_copy(
+            update={"min_duration_s": None, "max_duration_s": None})
+        reqs = _merge_generation(reqs, cfg)
+    reqs = _with_subtitle_provenance(reqs, src)
     from ..media.hashing import stable_fingerprint
 
     run = run_repo.create(
@@ -939,6 +1057,56 @@ def _run_review(
     return _review_response(review)
 
 
+def _with_subtitle_provenance(
+    requirements: dict[str, Any], src: SourceVideo | None
+) -> dict[str, Any]:
+    """Stamp the source's chosen transcript source (subtitle track or audio
+    transcription) into short/batch/recap requirements. Reruns and regenerations
+    then provably use the same transcript source the user picked."""
+    selection = (src.subtitle_selection if src else None) or {}
+    if selection:
+        requirements = {**requirements, "subtitle_selection": selection}
+    return requirements
+
+
+def _merge_generation(
+    base_requirements: dict[str, Any],
+    config: GenerationConfig | None,
+    *,
+    candidate_duration_s: float | None = None,
+) -> dict[str, Any]:
+    """Validate the Generate-Short config and merge it into requirements.
+
+    Single Shorts, episode recaps and batches all route through here, so the
+    configuration experience and the resulting stored ``requirements`` are
+    identical across flows. 422 on any invalid choice (unknown preset/voice,
+    duration outside the candidate window).
+    """
+    assert _settings is not None
+    if config is None:
+        return dict(base_requirements)
+    try:
+        # Exercises voice/preset resolution (raises GenerationConfigError
+        # for unknown ids) without keeping the derived copy.
+        config.apply_to(_settings)
+    except GenerationConfigError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=str(exc)) from exc
+    if (candidate_duration_s is not None
+            and (config.min_duration_s is not None
+                 or config.max_duration_s is not None)
+            and not (
+                (config.min_duration_s or 0) <= candidate_duration_s
+                <= (config.max_duration_s or float("inf")))):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"candidate window ({candidate_duration_s:.1f}s) is "
+                   f"outside the requested duration range "
+                   f"[{config.min_duration_s}, {config.max_duration_s}] — "
+                   "pick another moment or widen the range")
+    return config.merged_requirements(base_requirements)
+
+
 @_shorts.post("/", response_model=ShortStartResponse,
               status_code=status.HTTP_202_ACCEPTED)
 def create_short(body: ShortCreate) -> ShortStartResponse:
@@ -982,10 +1150,15 @@ def create_short(body: ShortCreate) -> ShortStartResponse:
                     short=_short_response(existing),
                     job=_job_response(active))
 
+    requirements = _with_subtitle_provenance(
+        _merge_generation(
+            run["requirements"], body.config,
+            candidate_duration_s=cand.duration_s),
+        src)
     short = shorts.create(
         project_id=cand.project_id, source_id=cand.source_id,
         candidate_id=cand.candidate_id, run_id=cand.run_id,
-        requirements=run["requirements"])
+        requirements=requirements)
     job = enqueue_short(_queue, short)
     log.info("short requested", extra={"context": {
         "short_id": short["id"], "candidate_id": cand.candidate_id}})

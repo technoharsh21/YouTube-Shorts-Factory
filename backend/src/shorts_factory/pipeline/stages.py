@@ -310,6 +310,26 @@ def handle_audio_extract(
                             "size_bytes": size})
 
 
+def _read_track_as_srt(deps: StageDeps, src_file: Path, track: Any) -> str:
+    """SRT text for a selected track: embedded stream (ffmpeg map) or an
+    external sidecar (read directly when .srt, converted otherwise)."""
+    if track.origin == "embedded":
+        return deps.media.extract_subtitles(
+            src_file, stream_index=track.stream_index or 0
+        )
+    path = src_file.parent / (track.filename or "")
+    if not path.is_file():
+        raise FFmpegError(f"sidecar subtitle file missing: {track.filename}")
+    if path.suffix.lower() == ".srt":
+        return path.read_text(encoding="utf-8", errors="replace")
+    result = deps.media.run(
+        deps.media.ffmpeg_path,
+        ["-y", "-v", "error", "-i", str(path), "-f", "srt", "-"],
+        timeout_s=60.0,
+    )
+    return result.stdout or ""
+
+
 def handle_transcribe(
     job: Job, queue: JobQueue, deps: StageDeps
 ) -> None:
@@ -367,82 +387,153 @@ def handle_transcribe(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f"{sid}.transcript.json.part")
 
-    # Fast path: Check for embedded subtitle tracks in the source video container.
+    # Subtitle-first transcription: the transcript comes from the track the
+    # USER selected (persisted on the source) — or, with no selection, from
+    # the single automatically-usable track. Multiple tracks without a
+    # choice are a hard stop (never silently pick a language). Selecting
+    # method="transcription" skips subtitles entirely (explicit whisper).
+    from ..subtitles.detect import (
+        auto_selection,
+        detect_subtitle_tracks,
+        extractable_tracks,
+        selection_from_json,
+    )
+
     src_file = Path(src.storage_path)
-    if src_file.is_file():
+    tracks = detect_subtitle_tracks(src)
+    sel = selection_from_json(src.subtitle_selection)
+    if sel is None:
+        usable = extractable_tracks(tracks)
+        if len(usable) > 1:
+            queue.fail(
+                job.id,
+                "subtitle_choice_required: this source has multiple "
+                "subtitle tracks ("
+                + ", ".join(f"{t.id} [{t.language or '?'}]"
+                            for t in usable)
+                + ") — choose one via POST /sources/{}/subtitle-selection"
+                " (or method=transcription for audio)".format(sid))
+            return
+        sel = auto_selection(tracks)
+
+    if (sel is not None and sel.method == "subtitle_track"
+            and sel.track is not None and src_file.is_file()):
+        track = sel.track
+        method = ("embedded_subtitles" if track.origin == "embedded"
+                  else "external_subtitle")
+        # Reuse a transcript already extracted from THIS exact track.
+        for art in reversed(deps.artifacts.list_for_source(
+                sid, ARTIFACT_KIND["transcribe"])):
+            if (art.storage_path and art.meta.get("track_id") == track.id
+                    and Path(art.storage_path).is_file()
+                    and _checksum_ok(Path(art.storage_path),
+                                     art.checksum_sha256 or "")):
+                doc = json.loads(Path(art.storage_path).read_text())
+                _report(queue, job.id, "transcribe", 1.0)
+                _chain(queue, sid, proj_id, "transcribe",
+                       job.input.get("pipeline", False))
+                queue.complete(
+                    job.id,
+                    {"source_id": sid, "skipped": False,
+                     "language": doc.get("language", ""),
+                     "segments": len(doc.get("segments", [])),
+                     "method": method, "track_id": track.id,
+                     "reused": True},
+                )
+                return
         try:
-            info = deps.media.probe(src_file)
-            if info.subtitles:
-                target_lang = (deps.settings.whisper_language or "en").lower()
-                default_or_first = next(
-                    (s for s in info.subtitles if s.is_default or s.is_forced),
-                    info.subtitles[0],
-                )
-                chosen_sub = next(
-                    (s for s in info.subtitles if s.language and target_lang in s.language),
-                    default_or_first,
-                )
-                srt_data = deps.media.extract_subtitles(
-                    src_file, stream_index=chosen_sub.stream_index
-                )
-                if srt_data.strip():
-                    raw_sub = parse_srt_to_raw_transcription(
-                        srt_data,
-                        language=chosen_sub.language or target_lang,
-                        duration_s=info.duration_s,
-                    )
-                    if raw_sub.segments:
-                        doc = build_transcript_document(
-                            raw_sub,
-                            source_sha256=src.sha256 or "",
-                            provenance={
-                                "model": "embedded_subtitle_stream",
-                                "stream_index": chosen_sub.stream_index,
-                                "language": chosen_sub.language or target_lang,
-                            },
-                        )
-                        tmp_path.write_text(
-                            json.dumps(doc.to_json_dict(), indent=2, ensure_ascii=False),
-                            encoding="utf-8",
-                        )
-                        os.replace(tmp_path, out_path)
-                        size = int(out_path.stat().st_size)
-                        sha = sha256_file(out_path)
-                        sub_fp = f"subtitles:{chosen_sub.stream_index}:{sha[:16]}"
-                        deps.artifacts.record(
-                            kind=ARTIFACT_KIND["transcribe"],
-                            storage_path=str(out_path),
-                            project_id=proj_id,
-                            source_id=sid,
-                            checksum_sha256=sha,
-                            size_bytes=size,
-                            meta={
-                                "stage": "transcribe",
-                                "fingerprint": sub_fp,
-                                "extraction_method": "embedded_subtitles",
-                                "language": doc.language,
-                                "segments": len(doc.segments),
-                            },
-                        )
-                        _report(queue, job.id, "transcribe", 1.0)
-                        _chain(queue, sid, proj_id, "transcribe", job.input.get("pipeline", False))
-                        queue.complete(
-                            job.id,
-                            {
-                                "source_id": sid,
-                                "skipped": False,
-                                "language": doc.language,
-                                "segments": len(doc.segments),
-                                "size_bytes": size,
-                                "method": "embedded_subtitles",
-                            },
-                        )
-                        return
-        except Exception as exc:
-            log.warning(
-                "embedded subtitle extraction skipped/failed, falling back to whisper",
-                extra={"context": {"source": sid, "error": str(exc)}},
+            srt_data = _read_track_as_srt(deps, src_file, track)
+            info_lang = track.language or (
+                deps.settings.whisper_language or "en")
+            duration_s = src.duration_s
+            if duration_s is None:
+                duration_s = deps.media.probe(src_file).duration_s
+            raw_sub = parse_srt_to_raw_transcription(
+                srt_data, language=info_lang, duration_s=duration_s,
             )
+        except Exception as exc:  # noqa: BLE001 — explicit choice → loud
+            if sel.auto:
+                srt_data = ""
+                raw_sub = None
+                log.warning(
+                    "automatic subtitle track extraction failed, falling "
+                    "back to audio transcription",
+                    extra={"context": {"source": sid,
+                                       "error": str(exc)[:200]}},
+                )
+            else:
+                queue.fail(
+                    job.id,
+                    f"selected subtitle track {track.id} could not be "
+                    f"extracted: {exc} — re-choose the transcript source "
+                    "(POST /sources/{}/subtitle-selection)".format(sid))
+                return
+        if raw_sub is not None and srt_data.strip() and raw_sub.segments:
+            doc = build_transcript_document(
+                raw_sub,
+                source_sha256=src.sha256 or "",
+                provenance={
+                    "model": "subtitle_track",
+                    "track_id": track.id,
+                    "origin": track.origin,
+                    "codec": track.codec,
+                    "language": info_lang,
+                    "selection_auto": sel.auto,
+                },
+            )
+            tmp_path.write_text(
+                json.dumps(doc.to_json_dict(), indent=2,
+                           ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, out_path)
+            size = int(out_path.stat().st_size)
+            sha = sha256_file(out_path)
+            # Fingerprint keyed to the SELECTED track: switching tracks (or
+            # switching to audio transcription) invalidates reuse exactly.
+            sub_fp = f"subtitles:{track.id}:{sha[:16]}"
+            deps.artifacts.record(
+                kind=ARTIFACT_KIND["transcribe"],
+                storage_path=str(out_path),
+                project_id=proj_id,
+                source_id=sid,
+                checksum_sha256=sha,
+                size_bytes=size,
+                meta={
+                    "stage": "transcribe",
+                    "fingerprint": sub_fp,
+                    "extraction_method": method,
+                    "track_id": track.id,
+                    "track_language": track.language,
+                    "selection_auto": sel.auto,
+                    "language": doc.language,
+                    "segments": len(doc.segments),
+                },
+            )
+            _report(queue, job.id, "transcribe", 1.0)
+            _chain(queue, sid, proj_id, "transcribe",
+                   job.input.get("pipeline", False))
+            queue.complete(
+                job.id,
+                {
+                    "source_id": sid,
+                    "skipped": False,
+                    "language": doc.language,
+                    "segments": len(doc.segments),
+                    "size_bytes": size,
+                    "method": method,
+                    "track_id": track.id,
+                },
+            )
+            return
+        if not sel.auto:
+            # Explicit track produced no usable timed text: fail loudly —
+            # silently switching to whisper would violate the choice.
+            queue.fail(
+                job.id,
+                f"selected subtitle track {track.id} contains no usable "
+                "timed text — re-choose the transcript source")
+            return
 
     try:
         raw: RawTranscription = transcriber.transcribe(audio_path)

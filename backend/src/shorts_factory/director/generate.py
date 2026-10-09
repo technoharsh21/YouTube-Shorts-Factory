@@ -63,7 +63,8 @@ MIN_SHOTS = 3
 #: Finished Short must be this close to the candidate window (seconds). The
 #: narration and caption timing are both generated against the candidate
 #: window, so a plan that changes the total length desyncs picture from
-#: voice — the render validator's own tolerance is 0.35s.
+#: voice — the render validator allows 0.75s on the probed file to absorb
+#: frame-quantization and boundary-snapping drift on top of this plan bound.
 MAX_TOTAL_ERROR_S = 0.35
 
 #: Largest share of the window a single shot may absorb to close a length gap.
@@ -613,8 +614,13 @@ def generate_director_plan(
         "CRITICAL: All timestamps must be real source timestamps within the "
         "candidate window."
     )
+    reqs_json = (
+        requirements.model_dump_json()
+        if hasattr(requirements, "model_dump_json")
+        else json.dumps(requirements)
+    )
     base_user = prompt.render(
-        requirements=requirements.model_dump_json(),
+        requirements=reqs_json,
         candidate_json=candidate_json,
         scenes_json=scenes_json,
         context_json=context_json,
@@ -777,23 +783,39 @@ def generate_director_plan(
 def make_default_plan(candidate: Candidate) -> DirectorPlan:
     """Produce a minimal DirectorPlan when AI Director is disabled.
 
-    Uses the full candidate window as one centered shot. The pipeline then
-    falls back to the existing narration-first behavior.
+    Uses the full candidate window as one centered shot for standard moments,
+    or a multi-shot montage across the whole timeline for recap macro-candidates.
     """
     plan_id = f"dir_{uuid.uuid4().hex[:12]}"
-    return DirectorPlan(
-        schema_version=DIRECTOR_SCHEMA_VERSION,
-        plan_id=plan_id,
-        candidate_id=candidate.candidate_id,
-        project_id=candidate.project_id,
-        source_id=candidate.source_id,
-        candidate_start_s=round(candidate.start_s, 3),
-        candidate_end_s=round(candidate.end_s, 3),
-        hook="[AI Director disabled — hook not generated]",
-        story_arc="Single-shot centered render of the candidate window.",
-        payoff="[AI Director disabled — payoff not generated]",
-        ending="[AI Director disabled — ending not generated]",
-        shots=[
+    total_window = max(1.0, candidate.end_s - candidate.start_s)
+    target_dur = round(candidate.duration_s, 3)
+
+    if total_window > target_dur + 0.5:
+        num_shots = min(8, max(4, int(target_dur / 12.0)))
+        shot_len = target_dur / num_shots
+        step = (total_window - shot_len) / max(1, num_shots - 1)
+        shots = []
+        for i in range(num_shots):
+            st = candidate.start_s + i * step
+            en = st + shot_len
+            shots.append(
+                ShotPlan(
+                    shot_id=f"s{i+1}",
+                    source_start_s=round(st, 3),
+                    source_end_s=round(en, 3),
+                    purpose=ShotPurpose.ACTION,
+                    narration_segment_id="",
+                    emphasis="none",
+                    transition_out="",
+                    crop_strategy=CropStrategy.PRESENTATION,
+                    punch_in_scale=1.0,
+                    rationale="Default montage shot (AI Director disabled)",
+                )
+            )
+        planned_duration = round(sum(s.duration_s for s in shots), 3)
+        default_crop = CropStrategy.PRESENTATION
+    else:
+        shots = [
             ShotPlan(
                 shot_id="s1",
                 source_start_s=round(candidate.start_s, 3),
@@ -806,11 +828,27 @@ def make_default_plan(candidate: Candidate) -> DirectorPlan:
                 punch_in_scale=1.0,
                 rationale="Default single-shot plan (AI Director disabled)",
             )
-        ],
+        ]
+        planned_duration = target_dur
+        default_crop = CropStrategy.CENTERED
+
+    return DirectorPlan(
+        schema_version=DIRECTOR_SCHEMA_VERSION,
+        plan_id=plan_id,
+        candidate_id=candidate.candidate_id,
+        project_id=candidate.project_id,
+        source_id=candidate.source_id,
+        candidate_start_s=round(candidate.start_s, 3),
+        candidate_end_s=round(candidate.end_s, 3),
+        hook="[AI Director disabled — hook not generated]",
+        story_arc="Chronological render of the candidate window.",
+        payoff="[AI Director disabled — payoff not generated]",
+        ending="[AI Director disabled — ending not generated]",
+        shots=shots,
         caption_plan=[],
         narration_aligned=False,
-        default_crop=CropStrategy.CENTERED,
-        planned_duration_s=round(candidate.duration_s, 3),
+        default_crop=default_crop,
+        planned_duration_s=planned_duration,
         prompt_id="default",
         prompt_version=0,
         provider="none",

@@ -296,6 +296,79 @@ def render_profile(name: str) -> RenderProfileSchema:
     return _to_schema(p, _settings)
 
 
+# ─── Generate Short configuration (single + batch share this) ───────────────
+
+class VoiceSchema(BaseModel):
+    id: str
+    label: str
+    is_default: bool
+
+
+@router.get("/render/voices", response_model=list[VoiceSchema])
+def render_voices() -> list[VoiceSchema]:
+    """Selectable Piper narration voices (never exposes server paths)."""
+    if _settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "settings not ready")
+    from ..generation import available_voices
+
+    return [VoiceSchema(id=v.id, label=v.label, is_default=v.is_default)
+            for v in available_voices(_settings)]
+
+
+@router.get("/generation/config-options")
+def generation_config_options() -> dict[str, Any]:
+    """Everything the Generate Short / New batch form needs in one call:
+    the style presets, the narration voices, and the EFFECTIVE server
+    defaults the form pre-fills with (so the form always mirrors reality)."""
+    if _settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "settings not ready")
+    from ..generation import GenerationConfig, available_voices
+
+    s = _settings
+    default_voice = ""
+    voices = available_voices(s)
+    if s.piper_model:
+        for v in voices:
+            if v.is_default:
+                default_voice = v.id
+                break
+    presets = []
+    for p in PRESETS.values():
+        presets.append({
+            "name": p.name,
+            "version": p.version,
+            "layout": p.layout.value,
+            "caption_enabled": p.caption_profile.enabled,
+            "source_volume": p.audio_mix.source_volume,
+            "narration_volume": p.audio_mix.narration_volume,
+            "ducking": p.audio_mix.ducking,
+        })
+    return {
+        "profiles": presets,
+        "voices": [v.model_dump() for v in voices],
+        "defaults": {
+            "min_duration_s": s.candidate_min_duration_s,
+            "max_duration_s": s.candidate_max_duration_s,
+            "render_profile": s.render_profile or "",
+            "render_framing": s.render_framing,
+            "render_encoder": s.render_encoder,
+            "captions_enabled": (
+                profile_from_settings(s).caption_profile.enabled),
+            "narration_voice": default_voice,
+            "speech_rate": round(1.0 / s.piper_length_scale, 3)
+            if s.piper_length_scale else 1.0,
+            "tone": "",
+            "custom_instruction": "",
+            "source_audio_volume": s.source_audio_volume,
+            "narration_audio_volume": s.narration_audio_volume,
+            "ai_director_enabled": s.ai_director_enabled,
+        },
+        "limits": GenerationConfig().model_dump(),  # field inventory
+    }
+
+
 @router.get("/settings/render")
 def effective_render_settings() -> dict[str, Any]:
     """The EFFECTIVE render configuration (no secrets, ever)."""

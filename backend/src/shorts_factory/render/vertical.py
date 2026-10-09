@@ -487,7 +487,7 @@ def validate_render(
     path: Path,
     cfg: RenderConfig,
     expected_duration_s: float,
-    duration_tolerance_s: float = 0.35,
+    duration_tolerance_s: float = 0.75,
     expect_audio: bool = True,
 ) -> MediaInfo:
     """Post-render validation. Raises RenderError with ALL problems found.

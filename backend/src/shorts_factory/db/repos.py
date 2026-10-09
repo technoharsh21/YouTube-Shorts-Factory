@@ -196,6 +196,10 @@ def _row_to_source(row: Any) -> SourceVideo:
         duration_s=row["duration_s"],
         size_bytes=row["size_bytes"] if "size_bytes" in keys else None,
         media_info=json.loads(row["media_info_json"]),
+        subtitle_selection=(
+            json.loads(row["subtitle_selection_json"])
+            if "subtitle_selection_json" in keys
+            and row["subtitle_selection_json"] else {}),
         status=row["status"],
         created_at=datetime.fromisoformat(row["created_at"]),
         updated_at=datetime.fromisoformat(row["updated_at"]),
@@ -354,6 +358,23 @@ class SourceVideoRepository:
                 "UPDATE source_videos SET status=?, updated_at=? WHERE id=?",
                 (status, _utcnow_iso(), source_id),
             )
+        src = self.get(source_id)
+        assert src is not None
+        return src
+
+    def set_subtitle_selection(
+        self, source_id: str, selection: dict[str, Any]
+    ) -> SourceVideo:
+        """Persist the transcript-source choice for a source (see
+        ``subtitles.detect.SubtitleSelection``). Reruns reuse it verbatim."""
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE source_videos SET subtitle_selection_json =?,"
+                " updated_at=? WHERE id=?",
+                (json.dumps(selection), _utcnow_iso(), source_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"unknown source_id: {source_id}")
         src = self.get(source_id)
         assert src is not None
         return src

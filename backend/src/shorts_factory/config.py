@@ -127,6 +127,9 @@ class Settings(BaseSettings):
     piper_executable: str = "piper"
     piper_model: Path | None = None  # .onnx model file
     piper_config: Path | None = None  # optional .onnx.json (auto-derived)
+    #: Directory of Piper ``.onnx`` voices offered in the Generate Short
+    #: configuration form (per-short voice overrides resolve here).
+    piper_voices_dir: Path = Path("runtime/piper-voices")
     #: Piper --length-scale: >1 slower, <1 faster (NOT a speed multiplier).
     piper_length_scale: float = Field(default=1.0, gt=0, le=3)
     piper_sentence_silence: float = Field(default=0.2, ge=0, le=2)
@@ -143,6 +146,10 @@ class Settings(BaseSettings):
     #: clean_shorts). EMPTY = derive the profile field-by-field from the
     #: legacy per-knob render settings below (byte-compatible behavior).
     render_profile: str = ""
+    #: Per-request caption on/off override applied ON TOP of the selected
+    #: style (GenerationConfig). NONE = the preset's own caption choice.
+    #: Never set from the environment — only by GenerationConfig.apply_to.
+    render_caption_override: bool | None = None
     render_width: int = Field(default=1080, gt=0)
     render_height: int = Field(default=1920, gt=0)
     render_fps: int = Field(default=30, gt=0, le=120)

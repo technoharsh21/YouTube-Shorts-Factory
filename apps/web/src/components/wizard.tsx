@@ -1,0 +1,1340 @@
+'use client';
+
+/**
+ * Guided "Create a Short" wizard — the main production line:
+ *
+ *   home (everything in this project, revisit anytime)
+ *   upload → configure (transcript source + short type + generation
+ *   settings on ONE screen) → analyze (auto) → moments (auto) → pick
+ *   candidates (multi-select = many Shorts) → generate (live, per short)
+ *   → review queue (approve / request-changes each) → done.
+ *
+ * Pure frontend orchestration over the existing API; every step's POST is
+ * idempotent server-side, so Retry always re-issues the same call safely.
+ * A page reload resumes from real DB state (source → analysis → run →
+ * shorts), never from localStorage fiction. Leave mid-flow, open another
+ * project, come back — the same flow reopens.
+ */
+
+import Link from 'next/link';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  ApiError,
+  api,
+  fmtBytes,
+  mediaUrl,
+  uploadErrorMessage,
+  uploadWithProgress,
+  useApi,
+  usePolling,
+} from '@/lib/api';
+import {
+  ActionButton,
+  Badge,
+  Card,
+  Chip,
+  EmptyState,
+  ErrorState,
+  Loading,
+  PageHeader,
+  ProgressBar,
+  ScoreBar,
+} from '@/components/ui';
+import { useGenerateConfigForm, GenerateConfigFields } from '@/components/generate-config';
+import {
+  SubtitleTrackFields,
+  TRANSCRIBE_ID,
+  defaultChoice,
+  selectionBody,
+  useSubtitleTracks,
+  type SubtitleTracksResponse,
+} from '@/components/subtitle-picker';
+
+/* ── Types mirrored from the live API ───────────────────────────────────── */
+
+type Source = {
+  id: string;
+  project_id: string;
+  filename: string;
+  status: string;
+  size_bytes: number | null;
+  duration_s: number | null;
+  created_at: string;
+};
+
+type Stage = {
+  stage: string;
+  status: string | null;
+  progress: number;
+  error: string | null;
+};
+
+type Analysis = { source_id: string; source_status: string; stages: Stage[] };
+
+type CandidateRun = {
+  id: string;
+  status: string;
+  error: string | null;
+  created_at: string;
+};
+
+type Candidate = {
+  id: string;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  text: string;
+  status: string;
+  final_score: number | null;
+  rank: number | null;
+  ai_evaluation: { reasoning?: string } | null;
+};
+
+type Review = {
+  status: string;
+  checklist?: Record<string, boolean>;
+};
+
+type ShortFull = {
+  id: string;
+  status: string;
+  error: string | null;
+  source_id: string;
+  created_at: string;
+  review?: Review | null;
+  meta?: { review?: Review } | null;
+};
+
+/* ── Constants ───────────────────────────────────────────────────────────── */
+
+type Phase =
+  | 'home' | 'upload' | 'configure' | 'analyze' | 'moments' | 'pick'
+  | 'generate' | 'review' | 'done';
+
+const PHASE_INDEX: Record<Phase, number> = {
+  home: 0, upload: 0, configure: 1, analyze: 2, moments: 3, pick: 4,
+  generate: 5, review: 6, done: 7,
+};
+const STEP_LABELS = ['Upload', 'Configure', 'Analyze', 'Moments', 'Pick', 'Generate', 'Review', 'Done'];
+
+const RUN_DONE = new Set(['completed', 'failed', 'cancelled']);
+const SHORT_DONE = new Set(['completed', 'failed', 'cancelled']);
+const SELECTABLE = new Set(['selected', 'ranked']);
+
+const CHECKLIST: [string, string][] = [
+  ['narration_clear', 'Narration is clear'],
+  ['narration_matches_moment', 'Narration matches the moment'],
+  ['hook_strong', 'Hook is strong'],
+  ['captions_readable', 'Captions are readable'],
+  ['captions_safe_area', 'Captions stay in the safe area'],
+  ['framing_ok', 'Framing looks right'],
+  ['thumbnail_ok', 'Thumbnail looks right'],
+  ['audio_balanced', 'Audio is balanced'],
+  ['no_render_errors', 'No render errors'],
+  ['duration_ok', 'Duration is right'],
+  ['requirements_met', 'Meets what I asked for'],
+];
+
+/* ── Stepper header (reuses workspace .workflow-steps styling) ──────────── */
+
+function Stepper({ phase, recapMode, hasSource }: {
+  phase: Phase | null; recapMode: boolean; hasSource: boolean;
+}) {
+  const current = phase ? PHASE_INDEX[phase] : 1;
+  return (
+    <div className="workflow-steps">
+      {STEP_LABELS.map((label, i) => {
+        const skipped = recapMode && (i === 3 || i === 4) && current >= 5;
+        let state = skipped || i < current ? 'done' : i === current ? 'current' : 'todo';
+        // On the overview, show real progress: upload done once a source exists.
+        if (phase === 'home') {
+          state = i === 0 ? (hasSource ? 'done' : 'current') : 'todo';
+        }
+        return (
+          <Fragment key={label}>
+            {i > 0 && (
+              <div
+                className={`workflow-step-connector${i - 1 < current || (phase === 'home' && i === 1 && hasSource) ? ' done' : ''}`}
+                aria-hidden
+              />
+            )}
+            <div className={`workflow-step ${state}`}>
+              <div className="workflow-step-dot" aria-hidden>
+                {state === 'done' ? '✓' : state === 'current' ? '●' : i + 1}
+              </div>
+              <div className="workflow-step-label">{label}</div>
+              <div className="workflow-step-detail" aria-hidden />
+            </div>
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ── Main component ───────────────────────────────────────────────────────── */
+
+export default function Wizard({ projectId }: { projectId: string }) {
+  const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
+  const [source, setSource] = useState<Source | null>(null);
+  const [mode, setMode] = useState<'highlights' | 'recap'>('highlights');
+  const [recapS, setRecapS] = useState(75);
+  const [count, setCount] = useState(5);
+  const [minS, setMinS] = useState(15);
+  const [maxS, setMaxS] = useState(60);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // All Shorts in the current flow (multi-pick → many Shorts; versions grow it).
+  const [shortIds, setShortIds] = useState<string[]>([]);
+  const [shortsMap, setShortsMap] = useState<Record<string, ShortFull>>({});
+  const [activeShortId, setActiveShortId] = useState<string | null>(null);
+  const [error, setError] = useState<
+    { message: string; retry: (() => void) | null } | null
+  >(null);
+  const [busy, setBusy] = useState(false);
+
+  // Home overview data
+  const homeSources = useApi<Source[]>(
+    phase === 'home' ? `/sources/project/${projectId}` : null,
+  );
+  const [homeShorts, setHomeShorts] = useState<ShortFull[]>([]);
+  const [homeTick, setHomeTick] = useState(0);
+
+  // Upload state
+  const [picked, setPicked] = useState<File | null>(null);
+  const [uploadStage, setUploadStage] = useState<'idle' | 'uploading' | 'processing'>('idle');
+  const [uploadProgress, setUploadProgress] = useState<{ sent: number; total: number } | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const maxUpload = useApi<{ max_upload_bytes?: number } | null>('/health');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Transcript source (configure step)
+  const sub = useSubtitleTracks(phase === 'configure' && source ? source.id : null);
+  const [choice, setChoice] = useState<string>(TRANSCRIBE_ID);
+  const [subSynced, setSubSynced] = useState(false);
+  useEffect(() => {
+    if (sub.data && !subSynced) {
+      setChoice(defaultChoice(sub.data));
+      setSubSynced(true);
+    }
+  }, [sub.data, subSynced]);
+
+  const gen = useGenerateConfigForm();
+
+  /* ── Short-status polling (list of ids, not one path) ──────────────────── */
+  const idsKey = shortIds.join(',');
+  const refreshShorts = useCallback(async () => {
+    const ids = idsKey ? idsKey.split(',') : [];
+    if (ids.length === 0) return;
+    const res = await Promise.allSettled(
+      ids.map((id) => api<ShortFull>(`/shorts/${id}`)),
+    );
+    const m: Record<string, ShortFull> = {};
+    res.forEach((r, i) => { if (r.status === 'fulfilled') m[ids[i]] = r.value; });
+    setShortsMap(m);
+  }, [idsKey]);
+
+  useEffect(() => {
+    if (phase !== 'generate' && phase !== 'review' && phase !== 'done') return;
+    if (!idsKey) return;
+    void refreshShorts();
+    if (phase !== 'generate') return;
+    const t = setInterval(() => void refreshShorts(), 2000);
+    return () => clearInterval(t);
+  }, [phase, idsKey, refreshShorts]);
+
+  /* ── Resume from real server state on load ─────────────────────────────── */
+  const resumed = useRef(false);
+
+  /** Jump into the right step for one source, using real DB state. */
+  async function resumeFromSource(src: Source, allShorts?: ShortFull[]) {
+    setSource(src);
+    setSubSynced(false);
+    setError(null);
+    try {
+      const [shorts, runs] = await Promise.all([
+        allShorts ?? api<ShortFull[]>(
+          `/shorts/?project_id=${encodeURIComponent(projectId)}`,
+        ),
+        api<CandidateRun[]>(`/sources/${src.id}/candidate-runs`)
+          .catch(() => [] as CandidateRun[]),
+      ]);
+      const mine = shorts
+        .filter((s) => s.source_id === src.id)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+      // Load the latest completed run + candidates even when Shorts already
+      // exist, so "Generate more from this run" works after a revisit.
+      const latestRun = runs.length > 0
+        ? runs.reduce((a, b) => (a.created_at >= b.created_at ? a : b))
+        : null;
+      if (latestRun && latestRun.status === 'completed') {
+        setRunId(latestRun.id);
+        try {
+          const cands = await api<Candidate[]>(`/candidate-runs/${latestRun.id}/candidates`);
+          setCandidates(cands);
+          const top = cands.filter((c) => SELECTABLE.has(c.status))
+            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
+          setSelectedIds(top ? [top.id] : []);
+        } catch { /* pick shows empty state */ }
+      }
+
+      if (mine.length > 0) {
+        setShortIds(mine.map((m) => m.id));
+        if (mine.some((s) => !SHORT_DONE.has(s.status))) { setPhase('generate'); return; }
+        if (mine.some((s) => s.status === 'completed' && s.review?.status !== 'approved')) {
+          setPhase('review');
+          return;
+        }
+        setPhase('done');
+        return;
+      }
+
+      const run = runs.length > 0
+        ? runs.reduce((a, b) => (a.created_at >= b.created_at ? a : b))
+        : null;
+      if (run && run.status === 'completed') {
+        setRunId(run.id);
+        try {
+          const cands = await api<Candidate[]>(`/candidate-runs/${run.id}/candidates`);
+          setCandidates(cands);
+          const top = cands.filter((c) => SELECTABLE.has(c.status))
+            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
+          setSelectedIds(top ? [top.id] : []);
+        } catch { /* pick shows empty state */ }
+        setPhase('pick');
+        return;
+      }
+      if (run && RUN_DONE.has(run.status)) {
+        setPhase('moments');
+        setError({
+          message: run.error ?? 'The moments run failed. Press Start to retry.',
+          retry: () => void startMoments(),
+        });
+        return;
+      }
+      if (run) { setRunId(run.id); setPhase('moments'); return; }
+
+      const analysis = await api<Analysis>(`/sources/${src.id}/analysis`)
+        .catch(() => null);
+      if (analysis && analysis.stages.some(
+        (s) => s.status === 'PENDING' || s.status === 'RUNNING')) {
+        setPhase('analyze');
+        return;
+      }
+      setPhase('configure');
+    } catch {
+      setPhase('home');
+    }
+  }
+
+  useEffect(() => {
+    if (resumed.current) return;
+    resumed.current = true;
+    void (async () => {
+      try {
+        const sources = await api<Source[]>(`/sources/project/${projectId}`);
+        if (sources.length === 0) { setPhase('upload'); return; }
+        const shorts = await api<ShortFull[]>(
+          `/shorts/?project_id=${encodeURIComponent(projectId)}`,
+        ).catch(() => [] as ShortFull[]);
+        // An unfinished Short anywhere reopens that source's flow.
+        const inFlight = shorts.find((s) => !SHORT_DONE.has(s.status));
+        const inReview = shorts.find(
+          (s) => s.status === 'completed' && s.review?.status !== 'approved',
+        );
+        const pickSrc = inFlight ?? inReview;
+        const latest = sources.reduce((a, b) =>
+          a.created_at >= b.created_at ? a : b,
+        );
+        if (pickSrc) {
+          const src = sources.find((s) => s.id === pickSrc.source_id) ?? latest;
+          void resumeFromSource(src, shorts);
+        } else {
+          void resumeFromSource(latest, shorts);
+        }
+      } catch {
+        setPhase('upload');
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  /* ── Home overview refresh ─────────────────────────────────────────────── */
+  useEffect(() => {
+    if (phase !== 'home') return;
+    void api<ShortFull[]>(`/shorts/?project_id=${encodeURIComponent(projectId)}`)
+      .then(setHomeShorts)
+      .catch(() => setHomeShorts([]));
+  }, [phase, projectId, homeTick]);
+
+  /* ── Pollers (only while their step is showing) ────────────────────────── */
+  const analysis = usePolling<Analysis>(
+    phase === 'analyze' && source ? `/sources/${source.id}/analysis` : null,
+    (a) => a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING'),
+  );
+  const runs = usePolling<CandidateRun[]>(
+    phase === 'moments' && source ? `/sources/${source.id}/candidate-runs` : null,
+    (rs) => rs.some((r) => !RUN_DONE.has(r.status)),
+  );
+
+  /* ── Step transitions driven by polled state ───────────────────────────── */
+  const advancedRef = useRef(false);
+  const afterAnalyzeRef = useRef<() => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    if (phase !== 'analyze') { advancedRef.current = false; return; }
+    const a = analysis.data;
+    if (!a || advancedRef.current) return;
+    const failed = a.stages.find((s) => s.status === 'FAILED');
+    if (failed) {
+      setError({
+        message: `Analysis stage "${failed.stage}" failed: ${failed.error ?? 'no detail'}`,
+        retry: () => void startAnalyze(),
+      });
+      return;
+    }
+    const active = a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING');
+    const anyDone = a.stages.some((s) => s.status === 'COMPLETED');
+    if (!active && anyDone) {
+      advancedRef.current = true;
+      void afterAnalyzeRef.current();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, analysis.data]);
+
+  useEffect(() => {
+    if (phase !== 'moments') return;
+    const rs = runs.data;
+    if (!rs || rs.length === 0) return;
+    const run = (runId && rs.find((r) => r.id === runId))
+      || rs.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
+    if (run.status === 'completed') {
+      setRunId(run.id);
+      void (async () => {
+        try {
+          const cands = await api<Candidate[]>(`/candidate-runs/${run.id}/candidates`);
+          setCandidates(cands);
+          const top = cands.filter((c) => SELECTABLE.has(c.status))
+            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
+          setSelectedIds(top ? [top.id] : []);
+          setPhase('pick');
+        } catch (e) {
+          setError({
+            message: e instanceof Error ? e.message : String(e),
+            retry: null,
+          });
+        }
+      })();
+    } else if (RUN_DONE.has(run.status)) {
+      setError({
+        message: run.error ?? 'The moments run failed.',
+        retry: () => void startMoments(),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, runs.data, runId]);
+
+  // Generate → review when every Short reached a terminal state.
+  useEffect(() => {
+    if (phase !== 'generate' || !idsKey) return;
+    const ids = idsKey.split(',');
+    const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
+    if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))) {
+      setPhase('review');
+    }
+  }, [phase, shortsMap, idsKey]);
+
+  // Review → done when nothing un-approved remains (all shorts accounted for).
+  const reviewable = shortIds.filter((id) => {
+    const s = shortsMap[id];
+    return s && s.status === 'completed' && s.review?.status !== 'approved';
+  });
+  useEffect(() => {
+    if (phase !== 'review' || !idsKey) return;
+    const ids = idsKey.split(',');
+    const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
+    if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))
+      && reviewable.length === 0) {
+      setPhase('done');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, shortsMap, idsKey]);
+
+  const activeId = (activeShortId && reviewable.includes(activeShortId))
+    ? activeShortId
+    : reviewable[0] ?? null;
+  const activeShort = activeId ? shortsMap[activeId] ?? null : null;
+  const failedShorts = shortIds
+    .map((id) => shortsMap[id])
+    .filter((s) => s && (s.status === 'failed' || s.status === 'cancelled'));
+
+  /* ── Actions ────────────────────────────────────────────────────────────── */
+
+  function resetAll() {
+    setSource(null);
+    setRunId(null);
+    setCandidates([]);
+    setSelectedIds([]);
+    setShortIds([]);
+    setShortsMap({});
+    setActiveShortId(null);
+    setError(null);
+    setPicked(null);
+    setSubSynced(false);
+    setMode('highlights');
+    setPhase('upload');
+  }
+
+  async function uploadPicked() {
+    if (!picked) return;
+    setError(null);
+    setUploadStage('uploading');
+    setUploadProgress({ sent: 0, total: picked.size });
+    const form = new FormData();
+    form.append('project_id', projectId);
+    form.append('file', picked, picked.name);
+    try {
+      const created = await uploadWithProgress('/sources/upload', form, (sent, total) =>
+        setUploadProgress({ sent, total }),
+      ) as Source | null;
+      setUploadStage('processing');
+      setPicked(null);
+      setUploadProgress(null);
+      let src = created;
+      if (!src || !src.id) {
+        const sources = await api<Source[]>(`/sources/project/${projectId}`);
+        src = sources.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
+      }
+      setSource(src);
+      setSubSynced(false);
+      setRunId(null);
+      setCandidates([]);
+      setShortIds([]);
+      setShortsMap({});
+      setPhase('configure');
+    } catch (e) {
+      setError({
+        message: uploadErrorMessage(e, maxUpload.data?.max_upload_bytes ?? null),
+        retry: () => void uploadPicked(),
+      });
+    } finally {
+      setUploadStage('idle');
+    }
+  }
+
+  async function startConfigure() {
+    if (!source) return;
+    setError(null);
+    if (minS >= maxS) {
+      setError({ message: `Duration range invalid: min (${minS}s) must be less than max (${maxS}s).`, retry: null });
+      return;
+    }
+    setBusy(true);
+    try {
+      // Persist the transcript-source choice BEFORE analyze (the analyze
+      // gate 409s until a choice exists for multi-track sources).
+      if (sub.data) {
+        await api(`/sources/${source.id}/subtitle-selection`, {
+          method: 'POST',
+          json: selectionBody(choice),
+        });
+      }
+      await startAnalyze();
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void startConfigure(),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startAnalyze() {
+    if (!source) return;
+    setError(null);
+    advancedRef.current = false;
+    try {
+      await api(`/sources/${source.id}/analyze`, { method: 'POST' });
+      setPhase('analyze');
+      await analysis.refresh();
+    } catch (e) {
+      if (
+        e instanceof ApiError && e.status === 409 &&
+        (e.detail as { reason?: string })?.reason === 'subtitle_choice_required'
+      ) {
+        setError({
+          message: 'Pick the transcript source first, then press Start.',
+          retry: null,
+        });
+        setPhase('configure');
+        return;
+      }
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void startAnalyze(),
+      });
+    }
+  }
+
+  /* Runs after analysis completes — branches on the short type. */
+  afterAnalyzeRef.current = async () => {
+    if (!source) return;
+    setError(null);
+    try {
+      if (mode === 'recap') {
+        const resp = await api<{ short: { id: string } }>(
+          `/sources/${source.id}/episode-recap`,
+          {
+            method: 'POST',
+            json: {
+              duration_s: recapS,
+              ...(gen.build({ skipDuration: true }) ? { config: gen.build({ skipDuration: true }) } : {}),
+            },
+          },
+        );
+        setShortIds([resp.short.id]);
+        setShortsMap({});
+        setPhase('generate');
+      } else {
+        await startMoments();
+      }
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void afterAnalyzeRef.current(),
+      });
+    }
+  };
+
+  async function startMoments() {
+    if (!source) return;
+    setError(null);
+    try {
+      const resp = await api<{ run: { id: string } }>('/candidate-runs/', {
+        method: 'POST',
+        json: {
+          source_id: source.id,
+          requirements: { count, min_duration_s: minS, max_duration_s: maxS },
+        },
+      });
+      setRunId(resp.run.id);
+      setPhase('moments');
+      await runs.refresh();
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void startMoments(),
+      });
+    }
+  }
+
+  async function generateSelected() {
+    if (selectedIds.length === 0 || !source) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const base = gen.build({ skipDuration: true }) ?? {};
+      const cfg = { ...base, min_duration_s: minS, max_duration_s: maxS };
+      const created: string[] = [];
+      for (const candidateId of selectedIds) {
+        const resp = await api<{ short: { id: string } }>('/shorts/', {
+          method: 'POST',
+          json: { candidate_id: candidateId, config: cfg },
+        });
+        created.push(resp.short.id);
+      }
+      setShortIds((prev) => [...prev, ...created]);
+      setShortsMap({});
+      setSelectedIds([]);
+      setPhase('generate');
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void generateSelected(),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryShort(id: string) {
+    setError(null);
+    try {
+      await api(`/shorts/${id}/retry`, { method: 'POST' });
+      setPhase('generate');
+      await refreshShorts();
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void retryShort(id),
+      });
+    }
+  }
+
+  /* Review (active Short = the one being reviewed from the queue) */
+  const review: Review | null =
+    activeShort?.review ?? activeShort?.meta?.review ?? null;
+  const [checklist, setChecklist] = useState<Record<string, boolean>>({});
+  const [changesText, setChangesText] = useState('');
+  const checklistInitFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (phase === 'review' && activeId && checklistInitFor.current !== activeId) {
+      checklistInitFor.current = activeId;
+      const s = shortsMap[activeId];
+      const stored = s?.review?.checklist ?? s?.meta?.review?.checklist;
+      const hasTrue = stored && Object.values(stored).some(Boolean);
+      setChecklist(
+        hasTrue
+          ? { ...stored }
+          : Object.fromEntries(CHECKLIST.map(([k]) => [k, true])),
+      );
+    }
+  }, [phase, activeId, shortsMap]);
+  const allChecked = CHECKLIST.every(([k]) => checklist[k]);
+
+  async function approveShort() {
+    if (!activeId) return;
+    setError(null);
+    setBusy(true);
+    try {
+      try {
+        await api(`/shorts/${activeId}/review/start`, {
+          method: 'POST',
+          json: { reviewer: 'local-reviewer' },
+        });
+      } catch (e) {
+        // Already past draft → the approve call below decides.
+        if (!(e instanceof ApiError && e.status === 409)) throw e;
+      }
+      await api(`/shorts/${activeId}/review/approve`, {
+        method: 'POST',
+        json: { checklist, reviewer: 'local-reviewer' },
+      });
+      await refreshShorts(); // effect advances the queue or moves to done
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: null,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestChanges() {
+    if (!activeId || !changesText.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await api(`/shorts/${activeId}/review/request-changes`, {
+        method: 'POST',
+        json: {
+          requested_changes: changesText.trim(),
+          reviewer: 'local-reviewer',
+        },
+      });
+      const resp = await api<{ short: { id: string } }>(
+        `/shorts/${activeId}/regenerate`,
+        { method: 'POST', json: { requested_changes: changesText.trim() } },
+      );
+      setShortIds((prev) => [...prev, resp.short.id]);
+      checklistInitFor.current = null;
+      setActiveShortId(null);
+      setChangesText('');
+      setPhase('generate');
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: null,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /* ── Render helpers ─────────────────────────────────────────────────────── */
+
+  const stepError = error && (
+    <ErrorState error={{ message: error.message }}
+      onRetry={error.retry ? () => void error.retry?.() : undefined} />
+  );
+
+  function subtitleStep(data: SubtitleTracksResponse | null) {
+    if (!data) {
+      return sub.error ? (
+        <p className="hint" style={{ color: 'var(--err)' }}>
+          {sub.error}{' '}
+          <button type="button" className="ghost sm" onClick={sub.reload}>retry</button>
+        </p>
+      ) : <p className="hint">Scanning this video for subtitles…</p>;
+    }
+    return <SubtitleTrackFields data={data} choice={choice} onChoice={setChoice} name="wizard-transcript" />;
+  }
+
+  /* ── Render ─────────────────────────────────────────────────────────────── */
+
+  if (phase === null) return <Loading label="Checking where you left off…" />;
+
+  return (
+    <>
+      <PageHeader
+        title="Create a Short"
+        subtitle="Upload → configure once → pick the moments → review. Leave anytime — come back and it reopens right here."
+        actions={
+          <Link className="secondary" href={`/projects/${projectId}`}>
+            Advanced workspace
+          </Link>
+        }
+      />
+
+      <Card>
+        <Stepper phase={phase} recapMode={mode === 'recap'} hasSource={source != null} />
+      </Card>
+
+      <div className="wizard">
+        {/* ── 0. Home / overview ────────────────────────────────────────── */}
+        {phase === 'home' && (
+          <Card title="Your project — pick up anywhere">
+            <div className="btn-row" style={{ marginBottom: 12 }}>
+              <button onClick={() => setPhase('upload')}>
+                New Short — upload a video
+              </button>
+              <button className="ghost" onClick={() => {
+                void homeSources.refresh();
+                setHomeTick((t) => t + 1);
+              }}>Refresh</button>
+            </div>
+
+            <h3 style={{ fontSize: 14, margin: '4px 0 8px' }}>Videos</h3>
+            {!homeSources.data || homeSources.data.length === 0 ? (
+              <EmptyState title="No videos yet"
+                hint="Upload one above to start a Short." />
+            ) : (
+              <table style={{ fontSize: 12 }}>
+                <thead>
+                  <tr><th>File</th><th>Status</th><th>Shorts</th><th /></tr>
+                </thead>
+                <tbody>
+                  {homeSources.data.map((s) => {
+                    const n = homeShorts.filter((x) => x.source_id === s.id).length;
+                    return (
+                      <tr key={s.id}>
+                        <td>{s.filename}</td>
+                        <td><Badge status={s.status} /></td>
+                        <td>{n > 0 ? `${n} Short${n !== 1 ? 's' : ''}` : '—'}</td>
+                        <td>
+                          <ActionButton onClick={() => void resumeFromSource(s)}>
+                            Open
+                          </ActionButton>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+
+            <h3 style={{ fontSize: 14, margin: '16px 0 8px' }}>Shorts</h3>
+            {homeShorts.length === 0 ? (
+              <p className="muted" style={{ fontSize: 12 }}>None yet.</p>
+            ) : (
+              <table style={{ fontSize: 12 }}>
+                <thead>
+                  <tr><th>Short</th><th>Generation</th><th>Review</th><th /></tr>
+                </thead>
+                <tbody>
+                  {homeShorts
+                    .slice()
+                    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+                    .map((s) => (
+                      <tr key={s.id}>
+                        <td className="mono" title={s.id}>{s.id.slice(0, 8)}…</td>
+                        <td><Badge status={s.status} /></td>
+                        <td>{s.review ? <Badge status={s.review.status} /> : '—'}</td>
+                        <td>
+                          <ActionButton onClick={() => void resumeFromSource(
+                            (homeSources.data ?? []).find((x) => x.id === s.source_id)
+                            ?? { id: s.source_id, project_id: projectId, filename: 'video', status: '', size_bytes: null, duration_s: null, created_at: s.created_at },
+                            homeShorts,
+                          )}>
+                            Open
+                          </ActionButton>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        )}
+
+        {/* ── 1. Upload ─────────────────────────────────────────────────── */}
+        {phase === 'upload' && (
+          <Card title="Step 1 · Upload your video">
+            <div
+              className={`dropzone${dragOver ? ' dragover' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                if (e.dataTransfer.files?.[0]) setPicked(e.dataTransfer.files[0]);
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
+              role="button"
+              tabIndex={0}
+              aria-label="Choose a video file to upload"
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*,.mkv,.mov,.webm,.avi,.m4v,.mpg,.mpeg,.ts,.flv,.wmv,.ogv"
+                style={{ display: 'none' }}
+                onChange={(e) => e.target.files?.[0] && setPicked(e.target.files[0])}
+              />
+              {picked ? (
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ fontWeight: 600 }}>{picked.name}</div>
+                  <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                    {fmtBytes(picked.size)} · click to choose a different file
+                  </div>
+                </div>
+              ) : (
+                <div style={{ textAlign: 'center' }} className="muted">
+                  <div style={{ fontWeight: 600, color: 'var(--text)' }}>
+                    Choose a video file
+                  </div>
+                  <div style={{ fontSize: 12, marginTop: 4 }}>
+                    or drag &amp; drop it here — MP4, MOV, MKV, WebM and other
+                    common video formats
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="btn-row" style={{ marginTop: 10 }}>
+              <ActionButton onClick={uploadPicked}
+                disabled={!picked || uploadStage !== 'idle'}>
+                {uploadStage === 'uploading' ? 'Uploading…'
+                  : uploadStage === 'processing' ? 'Verifying…'
+                  : 'Upload and continue'}
+              </ActionButton>
+              <button className="ghost" onClick={() => {
+                setPicked(null);
+                void homeSources.refresh();
+                setHomeTick((t) => t + 1);
+                setPhase('home');
+              }}>
+                Cancel
+              </button>
+            </div>
+            {uploadStage === 'uploading' && uploadProgress && (
+              <div style={{ marginTop: 10 }}>
+                <ProgressBar
+                  fraction={uploadProgress.total > 0 ? uploadProgress.sent / uploadProgress.total : 0}
+                />
+                <div className="hint" style={{ marginTop: 4 }}>
+                  Uploading {fmtBytes(uploadProgress.sent)} of {fmtBytes(uploadProgress.total)}
+                </div>
+              </div>
+            )}
+            {uploadStage === 'processing' && (
+              <div className="hint" style={{ marginTop: 10 }}>
+                Upload finished — server is hashing and verifying the video…
+              </div>
+            )}
+          </Card>
+        )}
+
+        {/* ── 2. Configure (ONE screen) ─────────────────────────────────── */}
+        {phase === 'configure' && source && (
+          <Card title={`Step 2 · Configure — ${source.filename}`}>
+            <fieldset className="gen-config-group">
+              <legend>Transcript source</legend>
+              {subtitleStep(sub.data)}
+            </fieldset>
+
+            <fieldset className="gen-config-group">
+              <legend>What kind of Short?</legend>
+              <label className="field">
+                <input type="radio" name="wizard-mode"
+                  checked={mode === 'highlights'}
+                  onChange={() => setMode('highlights')} />
+                {' '}Find the best ~30s highlight moments — AI ranks candidates
+                and you pick the winners (any number).
+              </label>
+              <label className="field">
+                <input type="radio" name="wizard-mode"
+                  checked={mode === 'recap'}
+                  onChange={() => setMode('recap')} />
+                {' '}Full episode story recap — one narrated story short from
+                the whole episode.
+              </label>
+              {mode === 'recap' && (
+                <div className="field" style={{ maxWidth: 220 }}>
+                  <label htmlFor="wz-recap">Recap duration (s, 30–180)</label>
+                  <input id="wz-recap" type="number" min={30} max={180} step={5}
+                    value={recapS}
+                    onChange={(e) => setRecapS(Number(e.target.value))} />
+                </div>
+              )}
+              {mode === 'highlights' && (
+                <div className="grid cols-3" style={{ marginTop: 6 }}>
+                  <div className="field">
+                    <label htmlFor="wz-count">Candidates to find</label>
+                    <input id="wz-count" type="number" min={1} max={50}
+                      value={count}
+                      onChange={(e) => setCount(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wz-min">Min length (s)</label>
+                    <input id="wz-min" type="number" min={1} max={179}
+                      value={minS}
+                      onChange={(e) => setMinS(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wz-max">Max length (s)</label>
+                    <input id="wz-max" type="number" min={2} max={180}
+                      value={maxS}
+                      onChange={(e) => setMaxS(Number(e.target.value))} />
+                  </div>
+                </div>
+              )}
+            </fieldset>
+
+            <fieldset className="gen-config-group">
+              <legend>Generation settings</legend>
+              {gen.optionsLoading && <p className="hint">Loading options…</p>}
+              <GenerateConfigFields form={gen.form} onChange={gen.setForm}
+                options={gen.options} showDuration={false}
+                durationHint="Length limits come from the moment settings above." />
+            </fieldset>
+
+            {gen.error && (
+              <p className="hint" style={{ color: 'var(--err)' }}>{gen.error}</p>
+            )}
+            {stepError}
+            <div className="btn-row" style={{ marginTop: 12 }}>
+              <button onClick={() => void startConfigure()}
+                disabled={busy || gen.error != null || (mode === 'highlights' && minS >= maxS)}>
+                {busy ? 'Starting…'
+                  : mode === 'recap' ? 'Generate recap' : 'Find my moments'}
+              </button>
+              <button className="ghost" onClick={() => setPhase('home')}
+                disabled={busy}>
+                Save and exit
+              </button>
+            </div>
+          </Card>
+        )}
+
+        {/* ── 3. Analyze ────────────────────────────────────────────────── */}
+        {phase === 'analyze' && (
+          <Card title="Step 3 · Analyzing the video">
+            <p className="muted" style={{ marginTop: 0 }}>
+              Transcribing the chosen transcript source, detecting scenes and
+              extracting metadata. This runs automatically — the next step
+              starts the moment it finishes. You can leave this page; coming
+              back reopens it.
+            </p>
+            {analysis.data ? (
+              <table style={{ fontSize: 12, width: '100%' }}>
+                <thead>
+                  <tr><th>Stage</th><th>Status</th><th>Progress</th></tr>
+                </thead>
+                <tbody>
+                  {analysis.data.stages.map((st) => (
+                    <tr key={st.stage}>
+                      <td>{st.stage.replace(/[._]+/g, ' ')}</td>
+                      <td><Badge status={st.status ?? 'not_started'} /></td>
+                      <td style={{ minWidth: 120 }}>
+                        {st.status === 'RUNNING'
+                          ? <ProgressBar fraction={st.progress} />
+                          : <span className="muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <Loading label="Queuing analysis…" />
+            )}
+            {stepError}
+          </Card>
+        )}
+
+        {/* ── 4. Moments ────────────────────────────────────────────────── */}
+        {phase === 'moments' && (
+          <Card title="Step 4 · Finding the best moments">
+            <p className="muted" style={{ marginTop: 0 }}>
+              The AI is scoring segments and ranking the strongest candidates.
+            </p>
+            {runs.data && runs.data.length > 0 ? (
+              <table style={{ fontSize: 12 }}>
+                <tbody>
+                  {(runId
+                    ? runs.data.filter((r) => r.id === runId)
+                    : runs.data.slice(0, 1)
+                  ).map((r) => (
+                    <tr key={r.id}>
+                      <td>Moment run</td>
+                      <td><Badge status={r.status} /></td>
+                      <td>{!RUN_DONE.has(r.status) && <ProgressBar fraction={0.5} />}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <Loading label="Starting the moments run…" />
+            )}
+            {stepError}
+          </Card>
+        )}
+
+        {/* ── 5. Pick (multi-select → many Shorts) ──────────────────────── */}
+        {phase === 'pick' && (
+          <Card title="Step 5 · Pick the moments to turn into Shorts">
+            <p className="muted" style={{ marginTop: 0 }}>
+              Tick any number of candidates — one Short is generated per tick.
+            </p>
+            {candidates.filter((c) => SELECTABLE.has(c.status)).length === 0 ? (
+              <EmptyState title="No candidates to pick"
+                hint="This run has no ranked highlight candidates (e.g. an episode-recap run). Start a new highlights run from the workspace, or generate more recaps there." />
+            ) : (
+              <div className="wizard-pick">
+                {candidates
+                  .filter((c) => SELECTABLE.has(c.status))
+                  .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))
+                  .map((c) => {
+                    const on = selectedIds.includes(c.id);
+                    return (
+                      <label key={c.id}
+                        className={`wizard-pick-row${on ? ' selected' : ''}`}>
+                        <input type="checkbox" checked={on}
+                          onChange={(e) => setSelectedIds((prev) =>
+                            e.target.checked
+                              ? [...prev, c.id]
+                              : prev.filter((x) => x !== c.id))} />
+                        <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
+                        <span style={{ minWidth: 110 }}>
+                          {c.final_score != null
+                            ? <ScoreBar value={c.final_score} label="score" />
+                            : '—'}
+                        </span>
+                        <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
+                        <span className="wizard-pick-text">
+                          {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
+                          {c.ai_evaluation?.reasoning && (
+                            <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+            )}
+            {stepError}
+            <div className="btn-row" style={{ marginTop: 12 }}>
+              <button onClick={() => void generateSelected()}
+                disabled={busy || selectedIds.length === 0}>
+                {busy ? 'Starting…'
+                  : `Generate ${selectedIds.length || ''} Short${selectedIds.length === 1 ? '' : 's'}`}
+              </button>
+              <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
+                Save and exit
+              </button>
+            </div>
+          </Card>
+        )}
+
+        {/* ── 6. Generate (per-Short live rows) ─────────────────────────── */}
+        {phase === 'generate' && (
+          <Card title="Step 6 · Generating your Shorts">
+            <p className="muted" style={{ marginTop: 0 }}>
+              Narration → speech → edit → captions → render. The review step
+              opens automatically when they complete. Safe to close this page.
+            </p>
+            {shortIds.length === 0 ? <Loading label="Starting generation…" /> : (
+              <table style={{ fontSize: 12 }}>
+                <thead>
+                  <tr><th>Short</th><th>Status</th><th>Detail</th></tr>
+                </thead>
+                <tbody>
+                  {shortIds.map((id, i) => {
+                    const s = shortsMap[id];
+                    return (
+                      <tr key={id}>
+                        <td className="mono" title={id}>#{i + 1} · {id.slice(0, 8)}…</td>
+                        <td><Badge status={s?.status ?? 'pending'} /></td>
+                        <td className="muted">
+                          {s?.error
+                            ? <span style={{ color: 'var(--err)' }}>{s.error.split('\n')[0]}</span>
+                            : s && SHORT_DONE.has(s.status) ? 'done' : 'working…'}
+                          {s && s.status === 'failed' && (
+                            <button className="ghost sm" style={{ marginLeft: 8 }}
+                              onClick={() => void retryShort(id)}>retry</button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            {stepError}
+          </Card>
+        )}
+
+        {/* ── 7. Review queue ───────────────────────────────────────────── */}
+        {phase === 'review' && (
+          <Card title={`Step 7 · Review${shortIds.length > 1 ? ` — ${reviewable.length} left` : ''}`}>
+            {failedShorts.length > 0 && (
+              <div className="hint" style={{ color: 'var(--err)', marginBottom: 10 }}>
+                {failedShorts.length} Short(s) failed generation:{' '}
+                {failedShorts.map((f) => (
+                  <span key={f.id} className="mono">
+                    {f.id.slice(0, 8)}…{' '}
+                    <button className="ghost sm" onClick={() => void retryShort(f.id)}>retry</button>{' '}
+                  </span>
+                ))}
+              </div>
+            )}
+            {!activeShort ? (
+              <Loading label="Checking your Shorts…" />
+            ) : (
+              <>
+                {reviewable.length > 1 && (
+                  <div className="btn-row" style={{ marginBottom: 10 }}>
+                    {reviewable.map((id, i) => (
+                      <button key={id}
+                        className={id === activeId ? '' : 'secondary'}
+                        onClick={() => setActiveShortId(id)}>
+                        Short #{shortIds.indexOf(id) + 1}
+                        {id === activeId ? '' : ` (${i + 1})`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <video
+                  key={activeShort.id}
+                  controls
+                  playsInline
+                  style={{ width: '100%', maxHeight: 420, background: '#000', borderRadius: 'var(--radius-lg)' }}
+                  src={mediaUrl(`/shorts/${activeShort.id}/media/video`)}
+                />
+                <h3 style={{ fontSize: 14, margin: '14px 0 8px' }}>Quality checklist</h3>
+                <div className="wizard-checklist">
+                  {CHECKLIST.map(([key, label]) => (
+                    <label key={key} className="field">
+                      <input type="checkbox" checked={!!checklist[key]}
+                        onChange={(e) =>
+                          setChecklist({ ...checklist, [key]: e.target.checked })} />
+                      {' '}{label}
+                    </label>
+                  ))}
+                </div>
+                {stepError}
+                <div className="btn-row" style={{ marginTop: 12, flexWrap: 'wrap', gap: 8 }}>
+                  <button onClick={() => void approveShort()}
+                    disabled={busy || !allChecked}
+                    title={allChecked ? 'Approve this Short' : 'Uncheck anything that looks wrong first'}>
+                    {busy ? 'Working…' : `Approve ✓${reviewable.length > 1 ? ` (${reviewable.length - 1} next)` : ''}`}
+                  </button>
+                  <div className="field" style={{ flex: 1, minWidth: 220, margin: 0 }}>
+                    <input type="text" value={changesText}
+                      placeholder="What should change? (for a regenerate)"
+                      onChange={(e) => setChangesText(e.target.value)} />
+                  </div>
+                  <button className="secondary"
+                    onClick={() => void requestChanges()}
+                    disabled={busy || !changesText.trim()}>
+                    Request changes &amp; regenerate
+                  </button>
+                  <Link className="btn ghost" href={`/shorts/${activeShort.id}`}>
+                    Full review page
+                  </Link>
+                </div>
+              </>
+            )}
+            <div className="btn-row" style={{ marginTop: 14 }}>
+              {runId && candidates.some((c) => SELECTABLE.has(c.status)) && (
+                <button className="secondary" onClick={() => setPhase('pick')}>
+                  Generate more from this run
+                </button>
+              )}
+              <button className="ghost" onClick={() => {
+                void homeSources.refresh();
+                setHomeTick((t) => t + 1);
+                setPhase('home');
+              }}>
+                Save and exit
+              </button>
+            </div>
+          </Card>
+        )}
+
+        {/* ── 8. Done ───────────────────────────────────────────────────── */}
+        {phase === 'done' && (
+          <Card title="Step 8 · Done 🎉">
+            {shortIds.length === 0 ? (
+              <p className="muted">No Shorts in this flow.</p>
+            ) : (
+              <table style={{ fontSize: 12 }}>
+                <thead>
+                  <tr><th>Short</th><th>Review</th><th /></tr>
+                </thead>
+                <tbody>
+                  {shortIds.map((id) => {
+                    const s = shortsMap[id];
+                    return (
+                      <tr key={id}>
+                        <td className="mono" title={id}>{id.slice(0, 8)}…</td>
+                        <td>{s?.review ? <Badge status={s.review.status} />
+                          : <Badge status={s?.status ?? 'pending'} />}</td>
+                        <td className="btn-row">
+                          <a className="btn sm" href={mediaUrl(`/shorts/${id}/media/video?download=1`)}>
+                            Download
+                          </a>
+                          <Link className="btn sm secondary" href={`/shorts/${id}`}>
+                            Open (publish, versions, notes)
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            <div className="btn-row" style={{ marginTop: 14 }}>
+              {runId && candidates.some((c) => SELECTABLE.has(c.status)) && (
+                <button className="secondary" onClick={() => setPhase('pick')}>
+                  Generate more from this run
+                </button>
+              )}
+              <button onClick={resetAll}>Create another (new video)</button>
+              <button className="ghost" onClick={() => {
+                void homeSources.refresh();
+                setHomeTick((t) => t + 1);
+                setPhase('home');
+              }}>
+                Back to overview
+              </button>
+            </div>
+            <p className="hint" style={{ marginTop: 8 }}>
+              Approved Shorts can be published from their pages.
+            </p>
+          </Card>
+        )}
+      </div>
+    </>
+  );
+}

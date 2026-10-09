@@ -658,10 +658,9 @@ tbody tr:last-child td { border-bottom: none; }
   font-size: 10px;
   color: var(--text-3);
   text-align: center;
-  max-width: 72px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 130px;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .workflow-step-connector {
@@ -1014,6 +1013,7 @@ tbody tr:last-child td { border-bottom: none; }
 .grid { display: grid; gap: var(--sp-4); }
 .grid.stats { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 
 .stat {
   background: var(--panel);
@@ -1265,8 +1265,16 @@ nav.sidebar {
   margin: 10px 0 12px;
 }
 
-/* Destructive confirmation dialog */
+/* Destructive confirmation dialog.
+   Opened via the plain `open` attribute (not showModal), so ::backdrop never
+   renders and the UA default places the dialog in document flow (bottom of
+   the page). Pin it to the viewport center and fake the scrim with an
+   oversized box-shadow spread. */
 dialog.confirm-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
   border: 1px solid var(--border-2);
   border-radius: 12px;
   background: var(--panel);
@@ -1274,6 +1282,12 @@ dialog.confirm-dialog {
   padding: 22px;
   max-width: 460px;
   width: calc(100vw - 40px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  box-shadow:
+    0 0 0 100vmax rgba(0, 0, 0, 0.55),
+    0 24px 64px rgba(0, 0, 0, 0.5);
+  z-index: 50;
 }
 dialog.confirm-dialog::backdrop {
   background: rgba(0, 0, 0, 0.6);
@@ -1290,4 +1304,86 @@ dialog.confirm-dialog::backdrop {
 }
 .confirm-dialog .btn-row {
   justify-content: flex-end;
+}
+
+/* Generate Short configuration form (modal + inline batch usage) */
+dialog.gen-config-dialog {
+  max-width: 640px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+.gen-config {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 12px 0 16px;
+}
+.gen-config-group {
+  border: 1px solid var(--border-2);
+  border-radius: 10px;
+  padding: 12px 14px 14px;
+  margin: 0;
+}
+/* Long single-line cell content (stage output JSON etc.) — clamp, keep
+   table rows scannable; full text stays available via title/hover. */
+.clamp-cell {
+  display: block;
+  max-width: 460px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gen-config-group > legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted, #9aa3b2);
+  padding: 0 6px;
+}
+
+/* ── Guided "Create a Short" wizard ────────────────────────────────────── */
+
+.wizard {
+  margin-top: 14px;
+}
+
+.wizard-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wizard-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-2);
+  cursor: pointer;
+}
+
+.wizard-pick-row.selected {
+  border-color: var(--accent, #6c8cff);
+  background: var(--panel-2);
+  box-shadow: 0 0 0 1px var(--accent, #6c8cff) inset;
+}
+
+.wizard-pick-rank {
+  font-weight: 700;
+  min-width: 34px;
+}
+
+.wizard-pick-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.wizard-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 2px 18px;
 }

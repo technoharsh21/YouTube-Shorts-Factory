@@ -645,11 +645,19 @@ def _build_migrations() -> dict[int, str]:
         ON source_videos(project_id, sha256)
         WHERE sha256 IS NOT NULL AND status != 'failed';
     """,
+    13: """
+    -- Subtitle-first transcription: the user's transcript-source choice
+    -- (subtitle track vs audio transcription) is PER SOURCE and persisted,
+    -- so analysis reruns and every downstream Short use the same inputs.
+    -- '{}' = no choice made yet (legacy rows behave exactly as before).
+    ALTER TABLE source_videos
+        ADD COLUMN subtitle_selection_json TEXT NOT NULL DEFAULT '{}';
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 12  # Phase Project
+LATEST_SCHEMA_VERSION = 13  # Subtitle selection
 
 
 @dataclass
