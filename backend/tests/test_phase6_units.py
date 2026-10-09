@@ -348,16 +348,31 @@ class TestGroupTimedWords:
         assert len(groups) == 1
         assert groups[0].end_s >= 0.8
 
-    def test_timing_origin_carried_through(self) -> None:
-        # Caption documents preserve the timing origin of each caption.
+    def test_words_past_duration_clamped(self) -> None:
+        # Words past or crossing duration_s are cleanly clamped and do not violate CaptionDocument
         words = [
-            _tw("one", 0.0, 0.5),
-            _tw("two", 0.6, 1.1),
+            _tw("start", 0.0, 1.0),
+            _tw("middle", 98.0, 99.5),
+            _tw("ending", 99.8, 100.12),
+            _tw("overflow", 100.05, 100.25),
         ]
-        groups = group_timed_words(words, self.DEFAULT_CFG,
-                                  source="source", duration_s=10.0)
+        groups = group_timed_words(words, self.DEFAULT_CFG, source="narration", duration_s=100.0)
         assert len(groups) >= 1
-        assert all(w.text in ("one", "two") for g in groups for w in g.words)
+        assert all(g.end_s <= 100.0 for g in groups)
+        assert all(g.start_s < 100.0 for g in groups)
+        assert all(w.end_s <= 100.0 for g in groups for w in g.words)
+        # Verify valid CaptionDocument can be constructed without validation error
+        doc = CaptionDocument(
+            short_id="sh1", candidate_id="ca1",
+            caption_source="narration", language="en",
+            duration_s=100.0,
+            timing_fingerprint="tfp",
+            grouping_fingerprint="gfp",
+            style_fingerprint="sfp",
+            captions=groups,
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
+        )
+        assert doc.duration_s == 100.0
 
 
 # ---------------------------------------------------------------------------

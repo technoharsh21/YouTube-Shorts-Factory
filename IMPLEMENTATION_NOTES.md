@@ -65,9 +65,17 @@ No implementation phase has been completed in this specification package.
 ### Proportional Narration Pacing (`narration/timing.py`)
 - `apply_timing` distributes slack time across inter-segment pauses (capped at natural 3.5s breaks with a 0.5–2.0s ending buffer) so the narration story arc covers the Short from start to finish.
 
+### Caption Timestamp Clamping (`subtitles/timing.py`, `subtitles/grouping.py`)
+- `narration_words_from_audio()` and `group_timed_words()` clamp all Whisper word timestamps and caption boundaries strictly to `duration_s`.
+- Any words with `start_s >= duration_s - 0.001` are omitted, and word/caption end times exceeding `duration_s` are clamped, preventing post-TTS validation failures in `CaptionDocument`.
+
+### Frame-Exact Multi-Shot Stream Padding (`render/vertical.py`)
+- Each shot in `_render_multi_shot` uses `tpad=stop_mode=clone:stop_duration={seg_len},trim=duration={seg_len}`.
+- Prevents premature stream EOF when seeking near the end of source video containers, ensuring multi-shot montage renders produce the exact planned duration.
+
 ### Director Multi-Shot Duration Gap Normalization (`director/generate.py`)
-- `_normalize_shot_totals()` iteratively distributes any duration error ($>0.35\text{s}$) across all planned shots in descending order of shot length.
-- If the longest shot reaches the boundary of the candidate window (`candidate_start` or `candidate_end`), subsequent shots absorb the remainder rather than stopping and failing render validation.
+- `_normalize_shot_totals()` iteratively distributes any duration error ($>0.35\text{s}$) across all planned shots in descending order of shot length with `MAX_ABSORB_RATIO = 0.50`.
+- In `make_default_plan()`, boundary safety margins prevent shots from seeking into fractional end-of-container EOF regions.
 
 ### Render Duration Validation Tolerance (`render/vertical.py`)
 - `duration_tolerance_s` in `validate_render()` adjusted to $1.25\text{s}$ to account for container muxing packet quantization and crossfade padding drift without compromising output timing integrity.

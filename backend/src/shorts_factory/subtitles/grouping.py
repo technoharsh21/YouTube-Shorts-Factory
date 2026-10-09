@@ -45,7 +45,23 @@ def group_timed_words(
 ) -> list[Caption]:
     """Pack timed words into captions. Timed words must be non-overlapping
     and ordered by start; segments keep their own words contiguous."""
-    ordered = sorted(words, key=lambda w: (w.start_s, w.end_s))
+    sanitized_words: list[TimedWord] = []
+    for w in words:
+        if w.start_s >= duration_s - 0.001:
+            continue
+        w_start = max(0.0, min(w.start_s, duration_s - 0.01))
+        w_end = max(w_start + 0.001, min(duration_s, w.end_s))
+        sanitized_words.append(
+            TimedWord(
+                text=w.text,
+                start_s=round(w_start, 3),
+                end_s=round(w_end, 3),
+                segment_id=w.segment_id,
+                origin=w.origin,
+            )
+        )
+
+    ordered = sorted(sanitized_words, key=lambda w: (w.start_s, w.end_s))
     groups: list[list[TimedWord]] = []
     current: list[TimedWord] = []
     for w in ordered:
@@ -66,18 +82,32 @@ def group_timed_words(
     adjusted: list[tuple[list[TimedWord], float, float]] = []
     for i, (g, start_s, end_s) in enumerate(raw):
         limit = raw[i + 1][1] if i + 1 < len(raw) else duration_s
+        limit = min(limit, duration_s)
         if end_s - start_s < cfg.min_duration_s:
             end_s = min(start_s + cfg.min_duration_s, max(limit, start_s + 0.001))
             end_s = min(end_s, duration_s)
         if end_s <= start_s:  # pathological tail — keep it positive
             end_s = min(start_s + 0.1, duration_s)
             if end_s <= start_s:
-                end_s = start_s + 0.001
+                end_s = min(start_s + 0.001, duration_s)
+        # Always clamp to duration — words may end beyond the window.
+        end_s = min(end_s, duration_s)
+        start_s = min(start_s, duration_s)
+        if start_s >= duration_s or end_s <= start_s:
+            continue
         adjusted.append((g, start_s, round(end_s, 3)))
 
     captions: list[Caption] = []
     for i, (g, start_s, end_s) in enumerate(adjusted):
         lines = wrap_lines([w.text for w in g], cfg)
+        c_words = [
+            CaptionWord(
+                text=w.text,
+                start_s=round(max(start_s, min(w.start_s, end_s - 0.001)), 3),
+                end_s=round(min(end_s, max(w.end_s, start_s + 0.001)), 3),
+            )
+            for w in g
+        ]
         captions.append(Caption(
             caption_id=f"cap-{i + 1:03d}",
             start_s=round(start_s, 3),
@@ -86,10 +116,7 @@ def group_timed_words(
             source=source,
             timing_origin=g[0].origin,
             segment_id=g[0].segment_id,
-            words=[
-                CaptionWord(text=w.text, start_s=w.start_s, end_s=w.end_s)
-                for w in g
-            ],
+            words=c_words,
         ))
     return captions
 

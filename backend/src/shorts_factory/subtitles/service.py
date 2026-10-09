@@ -174,7 +174,11 @@ def ensure_captions(
             raise CaptionError("narration captions require the narration script")
         if tts_audio_path is not None and Path(tts_audio_path).is_file():
             words = narration_words_from_audio(
-                str(tts_audio_path), script, language=language)
+                str(tts_audio_path),
+                script,
+                language=language,
+                max_duration_s=duration_s,
+            )
         else:
             words = narration_words(script)
     else:

@@ -67,8 +67,8 @@ MIN_SHOTS = 3
 #: frame-quantization and boundary-snapping drift on top of this plan bound.
 MAX_TOTAL_ERROR_S = 0.35
 
-#: Largest share of the window a single shot may absorb to close a length gap.
-MAX_ABSORB_RATIO = 0.25
+#: Largest share of the window shots may absorb to close a length gap.
+MAX_ABSORB_RATIO = 0.50
 
 #: Shortest shot the repair step will accept (seconds).
 MIN_SHOT_DURATION_S = 1.5
@@ -809,10 +809,14 @@ def make_default_plan(candidate: Candidate) -> DirectorPlan:
     if total_window > target_dur + 0.5:
         num_shots = min(8, max(4, int(target_dur / 12.0)))
         shot_len = target_dur / num_shots
-        step = (total_window - shot_len) / max(1, num_shots - 1)
+        # Safe boundary margins: keep shots inside real video stream bounds
+        safe_start = candidate.start_s + min(1.0, total_window * 0.01)
+        safe_end = max(safe_start + target_dur, candidate.end_s - min(3.0, total_window * 0.02))
+        safe_span = max(shot_len, safe_end - safe_start)
+        step = (safe_span - shot_len) / max(1, num_shots - 1)
         shots = []
         for i in range(num_shots):
-            st = candidate.start_s + i * step
+            st = safe_start + i * step
             en = st + shot_len
             shots.append(
                 ShotPlan(

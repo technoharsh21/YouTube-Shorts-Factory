@@ -94,6 +94,7 @@ def narration_words_from_audio(
     script: NarrationScript,
     *,
     language: str = "en",
+    max_duration_s: float | None = None,
 ) -> list[TimedWord]:
     """Derive exact word timestamps from synthesized narration audio using faster-whisper.
 
@@ -125,10 +126,18 @@ def narration_words_from_audio(
                 w_text = w.word.strip()
                 if not w_text:
                     continue
-                w_start = round(float(w.start), 3)
+                w_start = max(0.0, round(float(w.start), 3))
                 w_end = round(float(w.end), 3)
+                if max_duration_s is not None:
+                    if w_start >= max_duration_s - 0.001:
+                        continue
+                    w_end = min(max_duration_s, w_end)
                 if w_end <= w_start:
                     w_end = round(w_start + 0.1, 3)
+                    if max_duration_s is not None:
+                        w_end = min(max_duration_s, w_end)
+                        if w_end <= w_start:
+                            continue
 
                 matched_seg_id = seg_list[0].segment_id if seg_list else "s1"
                 for s in seg_list:

@@ -357,7 +357,8 @@ def _render_multi_shot(
     for i, shot in enumerate(shots):
         dur = round(shot.end_s - shot.start_s, 3)
         transitions_out = bool(shot.transition) and i < len(shots) - 1
-        seg_lens.append(round(dur + (t if transitions_out else 0.0), 3))
+        seg_len = round(dur + (t if transitions_out else 0.0), 3)
+        seg_lens.append(seg_len)
 
         layout = shot.layout or LayoutName.CENTERED
         crop_filters: list[str] | None = None
@@ -401,7 +402,8 @@ def _render_multi_shot(
         # makes the join legal; concat needs the same treatment for cuts.
         statements.append(
             f"{chain},fps={cfg.fps},setsar=1,settb=AVTB,"
-            f"setpts=PTS-STARTPTS[sv{i}]")
+            f"setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={seg_len:.3f},"
+            f"trim=duration={seg_len:.3f}[sv{i}]")
 
     # ── join the timeline ──────────────────────────────────────────────
     if len(shots) == 1:
