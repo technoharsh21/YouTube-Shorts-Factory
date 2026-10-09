@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import wave
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -232,6 +233,34 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
             continue
         return p
     return None
+
+
+def _get_effective_recap_duration(
+    short: dict[str, Any], candidate: Candidate, deps: ShortDeps
+) -> float:
+    """For episode recaps, adapt the Short duration to the real narration audio + 1.8s buffer.
+
+    Eliminates non-voice silent video tails when narration completes early.
+    """
+    if candidate.generation_method != "episode_recap":
+        return candidate.duration_s
+
+    tts_dur_s: float | None = None
+    if short.get("tts_fingerprint"):
+        tts_art = _artifact_for(
+            short["source_id"], ARTIFACT_KIND["tts"], deps,
+            fingerprint=short["tts_fingerprint"]
+        )
+        if tts_art is not None and tts_art.is_file():
+            try:
+                with wave.open(str(tts_art), "rb") as _w:
+                    tts_dur_s = _w.getnframes() / float(_w.getframerate())
+            except Exception:
+                tts_dur_s = None
+
+    if tts_dur_s is not None and tts_dur_s > 0:
+        return min(candidate.duration_s, round(tts_dur_s + 1.8, 3))
+    return candidate.duration_s
 
 
 def _after_tts(deps: ShortDeps) -> str | None:
@@ -724,9 +753,12 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         narration_volume=profile.audio_mix.narration_volume,
         ducking=profile.audio_mix.ducking if source_vol > 0.0 else False,
     )
+    eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
+    compose_end_s = candidate.start_s + eff_duration_s
+
     fp = stable_fingerprint({
         "source_sha256": source["sha256"],
-        "range": [candidate.start_s, candidate.end_s],
+        "range": [candidate.start_s, compose_end_s],
         "tts_fingerprint": short.get("tts_fingerprint"),
         "mix_cfg": dataclasses.asdict(mix_cfg),
     })
@@ -764,7 +796,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             deps.media,
             source_path=Path(source["storage_path"]),
             start_s=candidate.start_s,
-            end_s=candidate.end_s,
+            end_s=compose_end_s,
             source_has_audio=_has_audio(source),
             narration_wav=tts_wav,
             out_path=out_path,
@@ -884,6 +916,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                         or sha256_file(Path(art.storage_path)))
 
     paths = deps.storage.project_paths(short["project_id"])
+    eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     try:
         arts = ensure_captions(
             artifact_repo=deps.artifacts,
@@ -894,7 +927,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             candidate_id=candidate.candidate_id,
             caption_source=s.caption_source,
             language=s.caption_language_tag,
-            duration_s=candidate.duration_s,
+            duration_s=eff_duration_s,
             timing_fingerprint=timing_fp,
             grouping=s.caption_grouping(),
             style=s.caption_style(),
@@ -1140,6 +1173,22 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 )
                 for sp in director_plan.shots
             ]
+            eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
+            is_recap = candidate.generation_method == "episode_recap"
+            if is_recap and shot_specs and eff_duration_s < candidate.duration_s - 0.35:
+                total_orig_s = sum(s.end_s - s.start_s for s in shot_specs)
+                if total_orig_s > 0:
+                    scale = eff_duration_s / total_orig_s
+                    shot_specs = [
+                        ShotRenderSpec(
+                            start_s=sp.start_s,
+                            end_s=round(sp.start_s + max(0.5, (sp.end_s - sp.start_s) * scale), 3),
+                            layout=sp.layout,
+                            transition=sp.transition,
+                            punch_in_scale=sp.punch_in_scale,
+                        )
+                        for sp in shot_specs
+                    ]
             # A single-shot plan is exactly the legacy behavior: render it the
             # original single-window way (byte-identical output + fingerprint).
             wants_smart = wants_smart or any(
@@ -1194,6 +1243,9 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             "caption_font": cap_meta.get("resolved_font"),
         }
 
+    eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
+    render_end_s = candidate.start_s + eff_duration_s
+
     # Full fingerprint covers render config + audio mix + source + range.
     # The plan fingerprint is added ONLY when a valid plan is used, so
     # centered renders (Phase 4, or smart-without-plan fallback — identical
@@ -1202,7 +1254,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         "render": render_cfg.fingerprint(),
         "audio_fingerprint": short.get("audio_fingerprint"),
         "source_sha256": source["sha256"],
-        "range": [candidate.start_s, candidate.end_s],
+        "range": [candidate.start_s, render_end_s],
     }
     if plan is not None:
         fp_payload["reframing"] = plan.fingerprint
@@ -1245,7 +1297,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             deps.media,
             source_path=Path(source["storage_path"]),
             start_s=candidate.start_s,
-            end_s=candidate.end_s,
+            end_s=render_end_s,
             audio_wav=mix_wav,
             out_path=out_path,
             cfg=render_cfg,
@@ -1326,12 +1378,13 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         bool(short.get("audio_fingerprint"))
         and not meta.get("silent")
     )
+    eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     try:
         info = validate_render(
             deps.media,
             path=out_path,
             cfg=render_cfg,
-            expected_duration_s=candidate.duration_s,
+            expected_duration_s=eff_duration_s,
             expect_audio=expect_audio,
         )
     except RenderError as exc:

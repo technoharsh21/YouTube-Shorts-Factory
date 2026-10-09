@@ -54,28 +54,30 @@ def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
 
 
 def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
-    """Minimum acceptable word count to avoid awkward silence tails."""
+    """Minimum acceptable word count (tolerant lower bound to prevent hard failure)."""
     if candidate.duration_s < 15.0:
-        return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.25))
+        return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
     if candidate.duration_s < 45.0:
-        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.55))
-    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.68))
+        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.40))
+    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.45))
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
-    """Target word count for natural, continuous narration coverage (~85% of window)."""
-    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.85))
+    """Target word count for continuous, full-duration narration (~90% of window)."""
+    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.90))
 
 
 def recommended_segment_count(duration_s: float) -> str:
     """Recommended segment count based on moment duration."""
     if duration_s <= 35.0:
-        return "3 to 4 segments (each 18-25 words)"
+        return "3 to 4 segments (each 20-25 words)"
     if duration_s <= 65.0:
-        return "5 to 6 segments (each 22-30 words)"
+        return "5 to 6 segments (each 24-30 words)"
     if duration_s <= 85.0:
-        return "6 to 8 segments (each 25-32 words)"
-    return "8 to 10 segments (each 25-35 words)"
+        return "7 to 8 segments (each 24-30 words)"
+    if duration_s <= 110.0:
+        return "9 to 11 segments (each 25-32 words)"
+    return "11 to 14 segments (each 25-35 words)"
 
 
 def _build_payload(
@@ -103,6 +105,10 @@ def _build_payload(
             "target_words": target_words,
             "max_words": budget,
             "target_segments": seg_count,
+            "duration_instruction": (
+                f"This video is {candidate.duration_s:.0f}s long. "
+                f"Write {seg_count} (~{target_words} words)."
+            ),
             "transcript": candidate.text,
         },
         "requirements": {

@@ -191,15 +191,14 @@ def _synthesize_segmented_piper(
 
         for start_s, frames, n_frames, _sr, _ch in seg_data:
             target_start_sample = int(start_s * base_sr)
-            if target_start_sample > total_samples:
-                silence_samples = target_start_sample - total_samples
+            if total_samples > 0:
+                if target_start_sample > total_samples:
+                    # Natural conversational breath pause (max 0.35s)
+                    silence_samples = min(target_start_sample - total_samples, int(0.35 * base_sr))
+                else:
+                    silence_samples = int(0.25 * base_sr)
                 out_frames.extend(silence_unit * silence_samples)
                 total_samples += silence_samples
-            elif total_samples > 0:
-                # Minimum 0.15s pause between segments if speech ran over target
-                min_silence = int(0.15 * base_sr)
-                out_frames.extend(silence_unit * min_silence)
-                total_samples += min_silence
 
             out_frames.extend(frames)
             total_samples += n_frames

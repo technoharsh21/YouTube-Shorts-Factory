@@ -1,10 +1,10 @@
 # Project Status
 
 ## Current Phase
-Configurable Short Duration & Intro/Outro Exclusion (COMPLETE)
+Seamless Narration Pacing & Full-Timeline Voice Coverage (COMPLETE)
 
 ## Current Task
-None. Implemented configurable Short target duration (30–180s) and source intro/outro exclusion trimming (`intro_skip_s`, `outro_skip_s`) across backend candidate generation, API schemas, and frontend generation controls. Backend suite: **1,170 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
+None. Eliminated inter-segment sound gaps (clamped to natural 0.25–0.35s breath pauses in `_synthesize_segmented_piper` and `timing.py`) and eliminated silent tails at the end of Shorts (raised word budget to 82–90% timeline coverage with prompt v3 enforcement across 60–120s videos). Backend suite: **1,170 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

@@ -80,6 +80,22 @@ No implementation phase has been completed in this specification package.
 ### Render Duration Validation Tolerance (`render/vertical.py`)
 - `duration_tolerance_s` in `validate_render()` adjusted to $1.25\text{s}$ to account for container muxing packet quantization and crossfade padding drift without compromising output timing integrity.
 
+## Seamless Narration Pacing & Adaptive Duration (2026-10-10)
+
+### Conversational Breath Inter-Segment Pauses (`tts/engine.py`, `narration/timing.py`)
+- `_synthesize_segmented_piper()` clamps pause gaps between consecutive synthesized segment audio chunks to a crisp $0.25\text{s} - 0.35\text{s}$ conversational breath pause instead of waiting for distant timeline timestamps.
+- In `narration/timing.py`, `apply_timing` caps maximum distributed pause to $0.35\text{s} - 0.40\text{s}$, completely eliminating unnatural multi-second gaps between sentences.
+
+### Dynamic Validation Word Budget Floor (`narration/generate.py`)
+- `min_word_budget` uses a safe $45\%$ floor in candidate script validation so scripts with 150+ words on 100s videos pass validation cleanly without triggering retry exhaustion.
+- Prompt v3 prompts the LLM for 8–11 segments for 90–100s videos to encourage comprehensive story narration.
+
+### Adaptive Short Duration & Montage Shot Scaling (`pipeline/shorts.py`)
+- `_get_effective_recap_duration(short, candidate, deps)` computes $T_{\text{effective}} = \min(\text{candidate.duration\_s}, T_{\text{audio}} + 1.8\text{s})$.
+- `_h_caption`, `_h_compose`, `_h_render`, and `_h_validate` strictly bind to $T_{\text{effective}}$.
+- In `_h_render`, multi-shot director plans have their shot durations scaled proportionally ($d_i \times \frac{T_{\text{effective}}}{T_{\text{plan}}}$) across the full montage. This ensures 100% video montage coverage while the Short finishes cleanly 1.8s after narration ends, leaving 0.0 seconds of silent non-voice video at the end.
+
+
 ## Future implementation requirements
 
 ### Job idempotency

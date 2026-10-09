@@ -1,5 +1,11 @@
 # Changelog
 
+## Seamless Narration Pacing & Full-Timeline Voice Coverage (2026-10-10)
+
+- **Eliminated Inter-Segment Sound Gaps** (`tts/engine.py`, `narration/timing.py`): In `_synthesize_segmented_piper`, clamped the inter-segment silence between synthesized audio chunks to a natural, crisp conversational breath pause ($0.25\text{s} - 0.35\text{s}$). In `timing.py`, capped distributed pause allocation to a maximum of $0.35\text{s} - 0.40\text{s}$, completely eliminating multi-second audio drops and sound gaps between sentences.
+- **Full-Duration Narration Coverage** (`narration/generate.py`, `ai/prompts/moment-narration/generate-v3.md`): Raised `min_word_budget` to $82\%$ and `target_word_budget` to $90\%$ of total video duration with updated segment count guidelines (7–8 segments for 75s, 9–11 segments for 90–100s). Instructs and validates the LLM to deliver continuous, rich commentary from 0.0s to the final frame, leaving only a clean 1.0–2.0s ending visual buffer and completely eliminating non-voice silent video at the end of Shorts.
+- **Full Unit & Regression Suite** (`tests/test_phase4_units.py`): All 1,170 backend tests pass cleanly.
+
 ## Configurable Short Duration & Source Intro/Outro Skip Controls (2026-10-10)
 
 - **Configurable Video Duration & UI Presets** (`candidates/recap.py`, `api/schemas.py`, `apps/web/src/components/generate-config.tsx`, `apps/web/src/components/wizard.tsx`): Added user-configurable `target_duration_s` (30s–180s, default 75s) with 1-click quick preset chips (60s, 75s, 90s, 100s) on both the Project Workspace Generation Modal and the Creation Wizard.

@@ -324,3 +324,15 @@ Status: Accepted (Phase Episode Recap, 2026-10-08)
 2. **1-Click Full Episode Story Recap (`api/routes.py`, `apps/web/src/app/projects/[id]/client.tsx`)**: `POST /sources/{id}/episode-recap` triggers full-episode candidate synthesis and queues Short rendering in one step. The Project Workspace UI provides a dedicated `✨ Full Episode Story Recap (75s)` button alongside existing 30s moment finding workflows.
 3. **Zero Ambient Audio Leakage Enforcement**: In `pipeline/shorts.py` and `audio/mix.py`, `generation_method == "episode_recap"` explicitly forces `source_vol = 0.0` and avoids ambient mix processing, guaranteeing 100% clean voiceover without source background audio bleed.
 
+## ADR-029 — Natural conversational breath pauses in segmented TTS synthesis
+Status: Accepted (2026-10-10)
+
+1. **Inter-Segment Pause Clamping (`tts/engine.py`, `narration/timing.py`)**: Multi-segment Piper TTS synthesis (`_synthesize_segmented_piper`) clamps inter-segment silence to a natural conversational breath pause ($0.25\text{s} - 0.35\text{s}$) rather than waiting for theoretical timeline timestamps. Distributed pause allocation in `timing.py` is capped at $0.35\text{s} - 0.40\text{s}$ maximum, completely eliminating unnatural multi-second dead silences and audio drops between sentences.
+
+## ADR-030 — Adaptive recap Short duration bounded to narration audio length
+Status: Accepted (2026-10-10)
+
+1. **Adaptive Duration Bounding (`pipeline/shorts.py`)**: For episode recap Shorts, the rendered video duration is dynamically adapted to the actual narration audio duration plus a clean $1.8\text{s}$ ending visual buffer ($T_{\text{effective}} = \min(\text{candidate.duration\_s}, T_{\text{audio}} + 1.8\text{s})$).
+2. **Montage Proportional Shot Scaling (`pipeline/shorts.py`)**: When rendering multi-shot montage plans for an adaptive duration, individual shot durations are scaled proportionally ($d_i \times \frac{T_{\text{effective}}}{T_{\text{plan}}}$) across the full episode timeline. This guarantees the final Short concludes cleanly right after the narrator's final words without cutting off visual coverage or leaving 30–40 seconds of silent non-voice video at the end.
+
+

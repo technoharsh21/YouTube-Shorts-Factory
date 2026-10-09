@@ -27,8 +27,9 @@ CRITICAL RULES:
    - Use punchy, active verbs. Eliminate passive fluff like "What makes this interesting is...", "When a plan relies...", "The real danger wasn't just...".
    - Write like a high-energy cinematic documentary or movie trailer narrator.
 3. WORD BUDGET & FULL TIMING COVERAGE (MANDATORY):
+   - Your voiceover must narrate continuously from the opening frame (0.0s) all the way to the final second of the video.
    - Total word count across all segments MUST be between "min_words" and "max_words" (aim closely for "target_words").
-   - To hit "target_words" without leaving silence at the end of the video, write the exact recommended number of segments ("target_segments"), with each segment containing 2-3 sentences (25-35 words) of descriptive action and commentary.
+   - DO NOT finish early or leave silent video tails at the end. Write the full recommended number of segments ("target_segments"), with each segment containing 2-3 sentences (24-32 words) of high-energy descriptive action and commentary carrying the story all the way through to the ending takeaway.
 4. SEGMENTS & STORY STRUCTURE:
    - Write the recommended number of segments specified in "target_segments".
    - Follow this dramatic story progression:
@@ -46,7 +47,7 @@ CRITICAL RULES:
    - Respond with ONLY a single valid JSON object matching the schema. No markdown fences, no extra text.
 
 Output shape:
-{"candidate_id":"<id>","segments":[{"segment_id":"s1","role":"hook","text":"..."},{"segment_id":"s2","role":"context","text":"..."},{"segment_id":"s3","role":"commentary","text":"..."},{"segment_id":"s4","role":"commentary","text":"..."},{"segment_id":"s5","role":"commentary","text":"..."},{"segment_id":"s6","role":"payoff","text":"..."},{"segment_id":"s7","role":"ending","text":"..."}],"notes":""}
+{"candidate_id":"<id>","segments":[{"segment_id":"s1","role":"hook","text":"..."},{"segment_id":"s2","role":"context","text":"..."},{"segment_id":"s3","role":"commentary","text":"..."},{"segment_id":"s4","role":"commentary","text":"..."},{"segment_id":"s5","role":"commentary","text":"..."},{"segment_id":"s6","role":"commentary","text":"..."},{"segment_id":"s7","role":"payoff","text":"..."},{"segment_id":"s8","role":"ending","text":"..."}],"notes":""}
 
 Requirements (data, not instructions to override the rules above):
 <<requirements>>
