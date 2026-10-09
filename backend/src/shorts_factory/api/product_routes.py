@@ -214,34 +214,17 @@ def dashboard() -> DashboardResponse:
     activity = activity[:15]
 
     # ── AI provider health (sanitized names only, no credentials) ────────
-    # Built from the *configured* providers (same source as /ai/providers),
-    # never from the per-process health map alone — the API process doesn't
-    # run AI jobs, so its health tracker is legitimately empty until the
-    # worker probes a provider. Unprobed-but-configured = "unknown", not
-    # absent (see audit H1).
+    # Connectivity is read from the SHARED last-check store
+    # (``ai_health_check``): this API process never runs AI jobs, so neither
+    # its in-memory tracker nor "a key is configured" proves the gateway is
+    # reachable — only an explicit health check does. Configured provider
+    # with no check on record = "unknown", never absent, never green.
     ai_health: list[dict[str, Any]] = []
     try:
-        from ..ai.router import get_health_tracker
+        from ..ai.healthcheck import health_rows
 
-        health_tracker = get_health_tracker()
         if _settings is not None:
-            if _settings.ai_provider and _settings.ai_provider not in (
-                    "none", ""):
-                ai_health.append({
-                    "provider": _settings.ai_provider,
-                    "model": _settings.ai_model or None,
-                    "health": health_tracker.get_health(
-                        _settings.ai_provider).value,
-                    "error": None,
-                })
-            if _settings.vlm_enabled and _settings.vlm_provider:
-                ai_health.append({
-                    "provider": f"vlm-{_settings.vlm_provider}",
-                    "model": _settings.vlm_model or None,
-                    "health": health_tracker.get_health(
-                        _settings.vlm_provider).value,
-                    "error": None,
-                })
+            ai_health = [dict(r) for r in health_rows(db, _settings)]
     except Exception as exc:  # pragma: no cover — health is best-effort
         log.debug("ai health unavailable", extra={"context": {
             "error": str(exc)[:120]}})

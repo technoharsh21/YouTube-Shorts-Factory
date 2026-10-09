@@ -96,7 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .product_routes import init_product_routes
         from .vlm_routes import init_vlm_routes
         init_vlm_routes(db, settings)
-        init_ai_routes(settings)
+        init_ai_routes(settings, db)
         init_product_routes(db, queue, storage, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),

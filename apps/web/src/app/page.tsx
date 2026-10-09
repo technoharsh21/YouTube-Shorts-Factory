@@ -1,7 +1,9 @@
 'use client';
 
 import Link from 'next/link';
+import { useState } from 'react';
 import {
+  api,
   fmtAgo,
   fmtClock,
   fmtDuration,
@@ -61,11 +63,15 @@ type Activity = {
   at: string | null;
 };
 
+/** Connectivity verdict — only an explicit health check can make this
+ *  anything but 'unknown'. Configuration existence is NOT reachability. */
 type AiHealth = {
   provider: string;
   model: string | null;
-  health: string;
+  health: string; // healthy | unhealthy | unknown
   error: string | null;
+  checked_at: string | null;
+  latency_ms: number | null;
 };
 
 type Dashboard = {
@@ -325,26 +331,7 @@ export default function DashboardPage() {
           ) : (
             <div className="grid-3">
               {data.ai_health.map((p) => (
-                <div
-                  key={p.provider}
-                  style={{
-                    padding: '12px 14px',
-                    background: 'var(--panel-2)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius)',
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <strong>{p.provider}</strong>
-                    <Badge status={p.health} />
-                  </div>
-                  <div className="muted mono" style={{ marginTop: 4 }}>{p.model ?? '—'}</div>
-                  {p.error ? (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }} title={p.error}>
-                      {p.error.split('\n')[0].slice(0, 80)}
-                    </div>
-                  ) : null}
-                </div>
+                <ProviderHealthCard key={p.provider} info={p} onChanged={refresh} />
               ))}
             </div>
           )}
@@ -355,5 +342,78 @@ export default function DashboardPage() {
         Times shown in your local timezone · Last checked: {fmtClock(new Date().toISOString())}
       </p>
     </>
+  );
+}
+
+/**
+ * One provider's card. Configuration (provider/model) and connectivity
+ * (health) are separate facts: the badge only leaves `Unknown` after a
+ * real check ran against the gateway (`POST /ai/health-check`). The button
+ * disables while a check is in flight; the backend also refuses duplicate
+ * concurrent checks (409), so two dashboards can't stampede the gateway.
+ */
+function ProviderHealthCard({ info, onChanged }: {
+  info: AiHealth;
+  onChanged: () => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const runCheck = async () => {
+    setChecking(true);
+    setActionError(null);
+    try {
+      await api('/ai/health-check', {
+        method: 'POST',
+        json: { provider: info.provider },
+      });
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setChecking(false);
+      onChanged();
+    }
+  };
+
+  const shown = checking ? 'checking' : info.health;
+  return (
+    <div
+      style={{
+        padding: '12px 14px',
+        background: 'var(--panel-2)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--radius)',
+      }}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <strong>{info.provider}</strong>
+        <Badge status={shown} label={checking ? 'Checking…' : undefined} />
+      </div>
+      <div className="muted mono" style={{ marginTop: 4 }}>{info.model ?? '—'}</div>
+      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+        {info.checked_at
+          ? `Last check ${fmtAgo(info.checked_at)}${
+              info.latency_ms !== null ? ` · ${info.latency_ms} ms` : ''}`
+          : 'Never checked'}
+      </div>
+      {info.error && !checking ? (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }} title={info.error}>
+          {info.error.split('\n')[0].slice(0, 80)}
+        </div>
+      ) : null}
+      {actionError ? (
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+          {actionError}
+        </div>
+      ) : null}
+      <button
+        className="btn secondary"
+        style={{ marginTop: 8 }}
+        disabled={checking}
+        onClick={() => void runCheck()}
+      >
+        {checking ? 'Checking…' : 'Check health'}
+      </button>
+    </div>
   );
 }

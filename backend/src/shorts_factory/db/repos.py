@@ -1416,3 +1416,64 @@ def _row_to_vision_analysis(row: Any) -> dict[str, Any]:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
+
+
+class AiHealthCheckRepository:
+    """Last explicit provider connectivity health-check result, per provider.
+
+    Shared across processes (SQLite) on purpose: the API process never runs
+    AI jobs, so its in-memory health tracker proves nothing about gateway
+    reachability, and worker-side job outcomes must be readable by the API
+    UI. Absence of a row = never checked = 'unknown' (never faked).
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def record(self, *, provider: str, status: str,
+               latency_ms: int | None, error: str | None) -> dict[str, Any]:
+        """Upsert the latest check result for one provider."""
+        if status not in ("healthy", "unhealthy"):
+            raise ValueError(f"invalid health status {status!r}")
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO ai_health_check"
+                " (provider, status, latency_ms, error, checked_at)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(provider) DO UPDATE SET"
+                "  status=excluded.status, latency_ms=excluded.latency_ms,"
+                "  error=excluded.error, checked_at=excluded.checked_at",
+                (provider, status, latency_ms, error, now),
+            )
+        return {"provider": provider, "status": status,
+                "latency_ms": latency_ms, "error": error, "checked_at": now}
+
+    def latest(self, provider: str) -> dict[str, Any] | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM ai_health_check WHERE provider = ?",
+                (provider,)).fetchone()
+        return _row_to_health_check(row) if row else None
+
+    def latest_map(self) -> dict[str, dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ai_health_check").fetchall()
+        return {r["provider"]: _row_to_health_check(r) for r in rows}
+
+    def clear(self, provider: str) -> None:
+        with self._db.connect() as conn:
+            conn.execute(
+                "DELETE FROM ai_health_check WHERE provider = ?",
+                (provider,))
+
+
+def _row_to_health_check(row: Any) -> dict[str, Any]:
+    return {
+        "provider": row["provider"],
+        "status": row["status"],
+        "latency_ms": row["latency_ms"],
+        "error": row["error"],
+        "checked_at": row["checked_at"],
+    }

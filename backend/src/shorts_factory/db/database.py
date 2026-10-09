@@ -653,11 +653,26 @@ def _build_migrations() -> dict[int, str]:
     ALTER TABLE source_videos
         ADD COLUMN subtitle_selection_json TEXT NOT NULL DEFAULT '{}';
     """,
+    14: """
+    -- Provider connectivity health (audit "Honest Signals" follow-up): the
+    -- LAST EXPLICIT health-check result per configured provider, shared
+    -- across processes (the API process never runs AI jobs, so its
+    -- in-memory health tracker says nothing about real gateway reachability).
+    -- Absence of a row = never checked = 'unknown' in every API surface.
+    -- 'error' is a sanitized, credential-free summary (set only on failure).
+    CREATE TABLE IF NOT EXISTS ai_health_check (
+        provider    TEXT PRIMARY KEY,
+        status      TEXT NOT NULL CHECK (status IN ('healthy', 'unhealthy')),
+        latency_ms  INTEGER,
+        error       TEXT,
+        checked_at  TEXT NOT NULL
+    );
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 13  # Subtitle selection
+LATEST_SCHEMA_VERSION = 14  # AI provider health-check store
 
 
 @dataclass

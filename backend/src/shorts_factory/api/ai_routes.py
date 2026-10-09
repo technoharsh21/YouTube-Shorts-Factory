@@ -3,33 +3,56 @@
 Routes:
   GET  /ai/providers      — list configured AI providers
   GET  /ai/models        — list available models
-  GET  /ai/health        — provider health status
+  GET  /ai/health        — last CONNECTIVITY check per provider (or unknown)
+  POST /ai/health-check  — run a real connectivity check now
   GET  /ai/config        — routing configuration (no secrets)
+
+Connectivity is a separate fact from configuration: health comes from the
+shared ``ai_health_check`` store (a real request through the same provider
+factory + auth the pipeline uses), never from "a key exists". No valid
+check on record = ``unknown``.
 
 These endpoints NEVER expose API keys, tokens, or authorization headers.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from ..ai.router import get_health_tracker
+from ..ai.healthcheck import (
+    HealthCheckBusyError,
+    ProviderNotConfiguredError,
+    health_rows,
+    run_provider_health_check,
+)
 from ..ai.routing import (
     AICapability,
     AITask,
-    ProviderHealth,
 )
 from ..config import Settings
+from ..db.database import Database
+from ..db.repos import AiHealthCheckRepository
 
 _ai = APIRouter(prefix="/ai", tags=["ai"])
 
 _settings: Settings | None = None
+_db: Database | None = None
 
 
-def init_ai_routes(settings: Settings) -> None:
-    global _settings
+def init_ai_routes(settings: Settings, db: Database | None = None) -> None:
+    global _settings, _db
     _settings = settings
+    _db = db
+
+
+def _require_db() -> Database:
+    if _db is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "database not ready")
+    return _db
 
 
 # ---------------------------------------------------------------------------
@@ -64,13 +87,22 @@ class ModelInfo(BaseModel):
 
 
 class HealthStatus(BaseModel):
-    """Provider health status."""
+    """Provider CONNECTIVITY status (from the last real check)."""
 
     provider: str
     health: str
     is_healthy: bool = False
     is_degraded: bool = False
     is_unavailable: bool = False
+    error: str | None = None
+    checked_at: str | None = None
+    latency_ms: int | None = None
+
+
+class HealthCheckRequest(BaseModel):
+    """Ask for an immediate connectivity check of one configured provider."""
+
+    provider: str
 
 
 class RoutingConfig(BaseModel):
@@ -105,7 +137,10 @@ def list_ai_providers() -> list[ProviderInfo]:
     assert _settings is not None
 
     providers: list[ProviderInfo] = []
-    health = get_health_tracker()
+    # Connectivity = last real check (shared store); never the mere fact
+    # that a provider is configured.
+    checked = {r["provider"]: r for r in health_rows(_db, _settings)} \
+        if _db is not None else {}
 
     # LLM provider
     if _settings.ai_provider and _settings.ai_provider not in ("none", ""):
@@ -116,7 +151,8 @@ def list_ai_providers() -> list[ProviderInfo]:
             model=_settings.ai_model,
             capabilities=caps,
             enabled=True,
-            health=health.get_health(_settings.ai_provider).value,
+            health=str(checked.get(_settings.ai_provider, {})
+                       .get("health", "unknown")),
             priority=10,
         )
         providers.append(prov)
@@ -134,7 +170,8 @@ def list_ai_providers() -> list[ProviderInfo]:
             model=_settings.vlm_model,
             capabilities=caps,
             enabled=True,
-            health=health.get_health(_settings.vlm_provider).value,
+            health=str(checked.get(_settings.vlm_provider, {})
+                       .get("health", "unknown")),
             priority=10,
         )
         providers.append(prov)
@@ -194,42 +231,58 @@ def list_models() -> list[ModelInfo]:
     summary="Provider health status",
 )
 def get_provider_health() -> list[HealthStatus]:
-    """Return health status for all tracked providers.
+    """Return the LAST connectivity verdict for configured providers.
 
-    Health states:
-    - healthy: normal operation
-    - degraded: experiencing issues but operational
-    - unavailable: temporarily not being used
-    - unknown: not yet observed
+    Health states (connectivity, proven by a real request — not by a key
+    existing in config):
+    - healthy: last check reached the gateway and got a completion
+    - unhealthy: last check failed (``error`` carries a safe summary)
+    - unknown: no valid check has ever completed for this provider
     """
     assert _settings is not None
 
-    health_tracker = get_health_tracker()
-    statuses: list[HealthStatus] = []
-
-    # Check LLM provider
-    if _settings.ai_provider and _settings.ai_provider not in ("none", ""):
-        h = health_tracker.get_health(_settings.ai_provider)
-        statuses.append(HealthStatus(
-            provider=_settings.ai_provider,
-            health=h.value,
-            is_healthy=h == ProviderHealth.HEALTHY,
-            is_degraded=h == ProviderHealth.DEGRADED,
-            is_unavailable=h == ProviderHealth.UNAVAILABLE,
-        ))
-
-    # Check VLM provider
+    statuses = [_to_status(r) for r in health_rows(_require_db(), _settings)]
     if _settings.vlm_enabled and _settings.vlm_provider:
-        h = health_tracker.get_health(_settings.vlm_provider)
-        statuses.append(HealthStatus(
-            provider=_settings.vlm_provider,
-            health=h.value,
-            is_healthy=h == ProviderHealth.HEALTHY,
-            is_degraded=h == ProviderHealth.DEGRADED,
-            is_unavailable=h == ProviderHealth.UNAVAILABLE,
-        ))
-
+        statuses.append(HealthStatus(provider=f"vlm-{_settings.vlm_provider}",
+                                     health="unknown"))
     return statuses
+
+
+def _to_status(row: dict[str, Any]) -> HealthStatus:
+    health = str(row["health"])
+    return HealthStatus(
+        provider=str(row["provider"]),
+        health=health,
+        is_healthy=health == "healthy",
+        error=row.get("error"),
+        checked_at=row.get("checked_at"),
+        latency_ms=row.get("latency_ms"),
+    )
+
+
+@_ai.post(
+    "/health-check",
+    response_model=HealthStatus,
+    summary="Run a provider connectivity check now",
+)
+def run_health_check(body: HealthCheckRequest) -> HealthStatus:
+    """Execute a real, lightweight completion against the configured gateway.
+
+    Uses the same provider factory + auth as the pipeline. 409 when the
+    name is not the configured provider or a check is already in flight
+    (duplicate checks are refused, not queued).
+    """
+    assert _settings is not None
+    db = _require_db()
+    try:
+        outcome = run_provider_health_check(_settings, db, body.provider)
+    except ProviderNotConfiguredError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except HealthCheckBusyError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    stored = AiHealthCheckRepository(db).latest(outcome.provider)
+    assert stored is not None  # run_provider_health_check just wrote it
+    return _to_status({**stored, "health": stored["status"]})
 
 
 @_ai.get(

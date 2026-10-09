@@ -1,10 +1,47 @@
 # Project Status
 
 ## Current Phase
-Honest Signals & Green Gates (COMPLETE)
+AI Provider Health Status (COMPLETE)
 
 ## Current Task
-None. The two P0 findings from `FULL_PRODUCT_AUDIT_REPORT.md` (H1 misleading Dashboard AI health; H2 red ruff/mypy gates claimed green) are fixed and verified against the live API, and CI now runs the static gates so a red gate fails loudly. Suite: **1,128 passed, 5 skipped**; ruff + mypy --strict (137 files) + tsc + Next.js build all clean (fresh run 2026-10-09). Details: `PHASE_HONEST_SIGNALS_REPORT.md`.
+None. Dashboard AI health is now a real connectivity verdict: `Unknown`
+until an explicit check runs (configuration is never treated as
+reachability), `Healthy`/`Unhealthy` from a genuine gateway request, with
+last-check time, latency, safe error, a "Check health" button, and 409 on
+duplicate checks — persisted in a shared SQLite store (schema v14) so the
+API/worker process split can't hide the truth. Suite: **1,139 passed, 5
+skipped**; ruff + mypy --strict (138 files) + tsc + Next.js build all
+clean; live Qwen gateway verified healthy (1332 ms / 1289 ms round-trips,
+browser button included) on 2026-10-09. Details:
+`PHASE_AI_HEALTH_REPORT.md`.
+
+## Phase AI Provider Health Status Summary — COMPLETE
+
+Config and connectivity are now separate facts (audit H1 follow-up; Qwen +
+Piper + FFmpeg pipeline untouched, no new runtime providers).
+
+- **Real check, shared truth**: `POST /ai/health-check` runs one tiny
+  completion through the same `make_provider()` factory + auth the
+  pipeline uses (`ai/healthcheck.py`, 20 s budget), persisting the result
+  in new table `ai_health_check` (migration 14, `AiHealthCheckRepository`)
+  — readable by every process, unlike the old per-process tracker.
+- **Honest states**: no stored row → `unknown` everywhere
+  (`/dashboard`, `/ai/health`, `/ai/providers`); only a completed request
+  → `healthy`; any failure (connection refused, HTTP 401, timeout,
+  incomplete config) → `unhealthy` + sanitized ≤180-char summary with a
+  credential-suppression guard (`Bearer `/`Authorization`/`api_key`/`sk-`
+  markers never stored or echoed).
+- **Manual action, no stampede**: dashboard "Check health" button
+  (`ProviderHealthCard`) with Checking… badge, last-check + latency line;
+  backend in-flight guard answers 409 to duplicate concurrent checks.
+- **Tests**: 11 new (`test_ai_healthcheck.py`) covering success,
+  connection/auth failures, timeout, missing & incomplete config,
+  unknown initial state, duplicate 409, key never leaked.
+- **Verification (fresh, 2026-10-09)**: pytest **1,139 passed, 5
+  skipped**; ruff clean; mypy --strict clean (138 files); tsc + `next
+  build` clean. Live: `/dashboard` showed `unknown` before any check;
+  real gateway check → `healthy, 1332 ms`; browser button re-check →
+  `just now · 1289 ms`.
 
 ## Phase Honest Signals & Green Gates Summary — COMPLETE
 

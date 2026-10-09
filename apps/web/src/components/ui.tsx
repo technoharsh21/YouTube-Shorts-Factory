@@ -9,13 +9,14 @@ const TONE: Record<string, 'ok' | 'err' | 'warn' | 'info' | 'running' | 'muted'>
   SUCCEEDED_PARTIAL: 'warn', HEALTHY: 'ok', CONNECTED: 'ok', UPLOADED: 'ok',
   RUNNING: 'running', PROCESSING: 'running', RENDERING: 'running', IMPORTING: 'running',
   ANALYZING: 'running', TRANSCRIBING: 'running', IN_PROGRESS: 'running',
+  CHECKING: 'running',
   PENDING: 'muted', QUEUED: 'muted', REGISTERED: 'muted', DRAFT: 'muted',
   PLANNED: 'muted', UNKNOWN: 'muted', DISABLED: 'muted', NOT_CONFIGURED: 'muted',
   IDLE: 'muted', READY: 'ok', DEGRADED: 'warn',
   NEEDS_REVIEW: 'warn', REQUESTED_CHANGES: 'warn', PARTIAL: 'warn',
   PENDING_REVIEW: 'warn', SCHEDULED: 'info', PAUSED: 'warn',
   FAILED: 'err', REJECTED: 'err', ERROR: 'err', CANCELLED: 'err',
-  DISCONNECTED: 'err', UNAVAILABLE: 'err', MISSING: 'err',
+  DISCONNECTED: 'err', UNAVAILABLE: 'err', MISSING: 'err', UNHEALTHY: 'err',
 };
 
 export function toneFor(status: string): 'ok' | 'err' | 'warn' | 'info' | 'running' | 'muted' {
