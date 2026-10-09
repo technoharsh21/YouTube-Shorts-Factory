@@ -9,6 +9,8 @@ import { api, useApi } from '@/lib/api';
 
 type YouTubeConnection = {
   status: string;
+  /** "fake" = in-package simulator (nothing reaches YouTube), "google" = real. */
+  client_mode?: string;
   channel_id?: string | null;
   channel_title?: string | null;
   channel_thumbnail_url?: string | null;
@@ -245,6 +247,10 @@ export default function YouTubePage() {
                   ['Status', connected
                     ? <Badge key="st" status="connected" label="Connected" />
                     : <Badge key="st" status="disconnected" label="Not connected" />
+                  ],
+                  ['Client', connection.data.client_mode === 'google'
+                    ? <Badge key="cm" status="healthy" label="Real YouTube API" />
+                    : <Badge key="cm" status="not_configured" label="Fake simulator (nothing uploads)" />
                   ],
                   connected && connection.data.channel_id ? ['Channel ID', connection.data.channel_id] : null,
                   connected && connection.data.channel_title ? ['Channel', connection.data.channel_title] : null,

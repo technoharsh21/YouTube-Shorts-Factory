@@ -72,10 +72,18 @@ _yt_conn = APIRouter(prefix="/youtube", tags=["youtube"])
 
 @_yt_conn.get("/status")
 def youtube_status() -> dict[str, Any]:
-    """Connected/disconnected state. No token material in response."""
+    """Connected/disconnected state + which client is wired.
+
+    ``client_mode`` is honesty-critical: ``fake`` means NOTHING reaches
+    YouTube (in-package simulator), ``google`` is the real Data API. A
+    'connected' state under ``fake`` proves only the simulator accepted
+    the flow. No token material in any response."""
     svc = _yt_service()
     conn = svc.get_connection()
-    return conn if conn else {"status": "disconnected"}
+    mode = svc.settings.yt_client
+    if conn:
+        return {**conn, "client_mode": mode}
+    return {"status": "disconnected", "client_mode": mode}
 
 
 @_yt_conn.get("/connect")

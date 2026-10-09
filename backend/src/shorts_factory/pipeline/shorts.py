@@ -22,6 +22,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..ai.metadata import (
+    MetadataGenerationError,
+    draft_to_meta,
+    generate_metadata,
+)
 from ..ai.providers import LLMProvider, make_provider
 from ..audio.mix import MixConfig, MixError, compose_audio
 from ..candidates.model import Candidate
@@ -50,6 +55,7 @@ from ..render.vertical import (
     validate_render,
 )
 from ..review.model import initial_review
+from ..review.service import get_review
 from ..storage.layout import StorageLayout
 from ..subtitles.model import CaptionError
 from ..subtitles.service import captions_meta, ensure_captions
@@ -74,12 +80,12 @@ SHORT_STAGE_ORDER = (
     "validate",
 )
 
-#: Everything the ShortRunner dispatches: the six fixed stages PLUS the two
-#: optional Phase 6 sidecars (``caption``, ``thumbnail``). Sidecars are NOT
-#: part of the status machine or ``SHORT_STAGE_ORDER`` — they attach
+#: Everything the ShortRunner dispatches: the six fixed stages PLUS the
+#: optional sidecars (``caption``, ``thumbnail``, ``metadata``). Sidecars
+#: are NOT part of the status machine or ``SHORT_STAGE_ORDER`` — they attach
 #: artifacts to a short without inventing a Shorts status (the shorts.status
 #: CHECK constraint is untouched), exactly like ``visualize`` in Phase 5.
-SHORT_JOB_TYPES = (*SHORT_STAGE_ORDER, "caption", "thumbnail")
+SHORT_JOB_TYPES = (*SHORT_STAGE_ORDER, "caption", "thumbnail", "metadata")
 
 SHORT_STAGE_STATUS = {
     "direct": "directing",
@@ -1353,6 +1359,67 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     })
 
 
+def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
+    """YouTube-metadata sidecar: title/description/tags from the short's OWN
+    narration + transcript, stored in ``meta`` for review/edit BEFORE any
+    publish. Approved shorts only; never touches the short's status machine.
+    A generation failure is a failed job with the reason recorded — never a
+    fabricated fallback."""
+    short = _short(job.input["short_id"], deps)
+    _cancelled(queue, job.id)
+
+    review = get_review(short)
+    if review is None or review.status != "approved":
+        queue.fail(job.id, "short is not approved — metadata generation "
+                            "runs only after approval")
+        return
+
+    narration = short.get("narration") or {}
+    narration_text = str(narration.get("full_text") or "")
+    if not narration_text.strip():
+        queue.fail(job.id,
+                   "short has no narration text to base metadata on")
+        return
+
+    s = deps.settings
+    provider: LLMProvider | None = None
+    if s.ai_provider not in ("none", ""):
+        provider = make_provider(
+            s.ai_provider, model=s.ai_model, base_url=s.ai_base_url,
+            api_key=(s.ai_api_key.get_secret_value()
+                     if s.ai_api_key else None))
+    if provider is None:
+        queue.fail(job.id, f"AI provider {s.ai_provider!r} unavailable")
+        return
+
+    candidate = _candidate(short["candidate_id"], deps)
+    try:
+        draft = generate_metadata(
+            provider,
+            provider_model=s.ai_model,
+            language=str(narration.get("language") or "en"),
+            tone=str(narration.get("tone") or ""),
+            duration_s=float(candidate.duration_s),
+            narration_text=narration_text,
+            transcript_text=candidate.text or "",
+            max_retries=s.ai_max_retries,
+        )
+    except MetadataGenerationError as exc:
+        reason = str(exc)[:400]
+        deps.shorts.set_stage_output(short["id"], meta={"metadata": {
+            "state": "error", "error": reason,
+            "at": datetime.now(UTC).isoformat()}})
+        queue.fail(job.id, reason)
+        return
+
+    deps.shorts.set_stage_output(
+        short["id"],
+        meta=draft_to_meta(draft, at=datetime.now(UTC).isoformat()))
+    queue.complete(job.id, {"short_id": short["id"], "title": draft.title,
+                            "tags": len(draft.tags),
+                            "provider": draft.provider})
+
+
 # ---------------------------------------------------------------------------
 # Dispatch table
 # ---------------------------------------------------------------------------
@@ -1365,9 +1432,10 @@ _HANDLERS: dict[str, Callable[[Job, JobQueue, ShortDeps], None]] = {
     "compose": _h_compose,
     "render": _h_render,
     "validate": _h_validate,
-    # Phase 6 sidecars (optional; never part of the status machine).
+    # Sidecars (optional; never part of the status machine).
     "caption": _h_caption,
     "thumbnail": _h_thumbnail,
+    "metadata": _h_metadata,
 }
 
 

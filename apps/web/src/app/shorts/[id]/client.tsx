@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Details } from "@/components/ui";
 
@@ -98,6 +98,10 @@ type Short = {
     version?: Version;
     director_plan?: DirectorPlan;
     director_fingerprint?: string;
+    title?: string;
+    description?: string;
+    tags?: string[];
+    metadata?: YouTubeMetadataProvenance;
   } | null;
   created_at: string;
   updated_at: string;
@@ -110,6 +114,8 @@ type Publishable = {
 
 type YouTubeConnection = {
   status: string;
+  /** "fake" = in-package simulator (nothing reaches YouTube), "google" = real. */
+  client_mode?: string;
   channel_id?: string | null;
   channel_title?: string | null;
   channel_thumbnail_url?: string | null;
@@ -128,6 +134,31 @@ type YouTubeUpload = {
   thumbnail_status?: string | null;
   thumbnail_error?: string | null;
   created_at?: string | null;
+};
+
+type YouTubeMetadataProvenance = {
+  state: string;
+  error?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  prompt_id?: string | null;
+  prompt_version?: number | null;
+  at?: string | null;
+  job_id?: string | null;
+};
+
+type YouTubeMetadata = {
+  title: string | null;
+  description: string | null;
+  tags: string[];
+  state: string; // none | queued | generated | manual | error
+  error: string | null;
+  provider: string | null;
+  model: string | null;
+  prompt_id: string | null;
+  prompt_version: number | null;
+  at: string | null;
+  job_state: string | null;
 };
 
 type YouTubeSchedule = {
@@ -468,6 +499,89 @@ export default function ShortDetailClient({
   const [ytConn, setYtConn] = useState<YouTubeConnection | null>(null);
   const [ytUploads, setYtUploads] = useState<YouTubeUpload[] | null>(null);
   const [ytTitle, setYtTitle] = useState("");
+
+  // ---- YouTube metadata (AI draft -> human review/edit -> publish) ----
+  const [metaInfo, setMetaInfo] = useState<YouTubeMetadata | null>(null);
+  const [metaBusy, setMetaBusy] = useState(false);
+  const [metaSaved, setMetaSaved] = useState<string | null>(null);
+  const [metaErr, setMetaErr] = useState<string | null>(null);
+  const [metaTick, setMetaTick] = useState(0);
+  const [mTitle, setMTitle] = useState("");
+  const [mDesc, setMDesc] = useState("");
+  const [mTags, setMTags] = useState("");
+  // Once the reviewer touches the fields, polling must not overwrite them.
+  const metaEdited = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+    const tickFn = () => {
+      void api<YouTubeMetadata>(`/shorts/${shortId}/metadata`)
+        .then((m) => {
+          if (cancelled) return;
+          setMetaInfo(m);
+          if (!metaEdited.current) {
+            setMTitle(m.title ?? "");
+            setMDesc(m.description ?? "");
+            setMTags((m.tags ?? []).join(", "));
+            setYtTitle((prev) => prev || m.title || "");
+          }
+          if (
+            m.state === "queued" &&
+            (m.job_state === "pending" ||
+              m.job_state === "running" ||
+              m.job_state === "retrying" ||
+              m.job_state === null)
+          ) {
+            timer = window.setTimeout(tickFn, 2500);
+          }
+        })
+        .catch(() => undefined);
+    };
+    tickFn();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [shortId, metaTick]);
+
+  async function generateMetadata() {
+    setMetaBusy(true);
+    setMetaErr(null);
+    setMetaSaved(null);
+    try {
+      await api(`/shorts/${shortId}/metadata/generate`, { method: "POST" });
+      setMetaSaved("Generation queued…");
+      setMetaTick((t) => t + 1); // restart the status poll
+    } catch (e) {
+      setMetaErr((e as Error).message);
+    } finally {
+      setMetaBusy(false);
+    }
+  }
+
+  async function saveMetadata() {
+    setMetaBusy(true);
+    setMetaErr(null);
+    setMetaSaved(null);
+    try {
+      const body: Record<string, unknown> = { description: mDesc };
+      if (mTitle.trim()) body.title = mTitle.trim();
+      body.tags = mTags.split(",").map((t) => t.trim()).filter(Boolean);
+      const m = await api<YouTubeMetadata>(`/shorts/${shortId}/metadata`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setMetaInfo(m);
+      setYtTitle(m.title ?? "");
+      setMetaSaved("Saved — publishing will use this text.");
+    } catch (e) {
+      setMetaErr((e as Error).message);
+    } finally {
+      setMetaBusy(false);
+    }
+  }
   const [ytBusy, setYtBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState<string | null>(null);
   const [ytError, setYtError] = useState<string | null>(null);
@@ -1320,11 +1434,134 @@ export default function ShortDetailClient({
                   </span>
                 )}
               </p>
+              {metaInfo && (
+                <div
+                  style={{
+                    border: "1px solid var(--border)",
+                    borderRadius: 6,
+                    padding: 12,
+                    marginBottom: 10,
+                    fontSize: 13,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <strong>YouTube metadata</strong>
+                    <span style={{ color: "var(--text-3)" }}>
+                      {metaInfo.state === "generated"
+                        ? `AI draft (${metaInfo.provider ?? "?"}${
+                            metaInfo.model ? ` / ${metaInfo.model}` : ""
+                          }) — review before publishing`
+                        : metaInfo.state === "manual"
+                          ? "Edited here — publishing uses this text"
+                          : metaInfo.state === "queued"
+                            ? `Generating${
+                                metaInfo.job_state
+                                  ? ` (${metaInfo.job_state})`
+                                  : ""
+                              }…`
+                            : metaInfo.state === "error"
+                              ? `Last generation failed: ${
+                                  metaInfo.error ?? "unknown"
+                                }`
+                              : "No metadata yet — publishing would fall back to the hook text"}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 8,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <input
+                      value={mTitle}
+                      onChange={(e) => {
+                        metaEdited.current = true;
+                        setMTitle(e.target.value);
+                      }}
+                      placeholder="Title (up to 100 characters)"
+                      maxLength={100}
+                      style={{ fontSize: 13 }}
+                    />
+                    <textarea
+                      value={mDesc}
+                      onChange={(e) => {
+                        metaEdited.current = true;
+                        setMDesc(e.target.value);
+                      }}
+                      placeholder="Description"
+                      rows={4}
+                      maxLength={5000}
+                      style={{ fontSize: 13, fontFamily: "inherit" }}
+                    />
+                    <input
+                      value={mTags}
+                      onChange={(e) => {
+                        metaEdited.current = true;
+                        setMTags(e.target.value);
+                      }}
+                      placeholder="Tags, comma-separated"
+                      style={{ fontSize: 13 }}
+                    />
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 8,
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <button
+                        onClick={() => void generateMetadata()}
+                        disabled={metaBusy || metaInfo.state === "queued"}
+                        title={
+                          metaInfo.state === "queued"
+                            ? "A generation job is already running"
+                            : "Generate a draft from this short's own narration"
+                        }
+                      >
+                        {metaInfo.state === "queued"
+                          ? "Generating…"
+                          : "Generate with AI"}
+                      </button>
+                      <button
+                        onClick={() => void saveMetadata()}
+                        disabled={metaBusy}
+                      >
+                        Save
+                      </button>
+                      {metaSaved && (
+                        <span style={{ color: "var(--ok)" }}>
+                          {metaSaved}
+                        </span>
+                      )}
+                      {metaErr && (
+                        <span style={{ color: "var(--err)" }}>{metaErr}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
               {!ytConn && <p style={{ color: 'var(--text-3)', fontSize: 13 }}>Loading…</p>}
               {ytConn?.status !== "connected" && (
                 <p style={{ fontSize: 13 }}>
                   Not connected.{" "}
                   <a href="/settings#youtube">Connect YouTube in Settings</a>.
+                </p>
+              )}
+              {ytConn?.client_mode === "fake" && (
+                <p style={{ fontSize: 12, color: "var(--warn)" }}>
+                  Simulator mode (SSF_YT_CLIENT=fake): uploads are simulated
+                  locally — nothing reaches real YouTube.
                 </p>
               )}
               {ytConn?.status === "connected" && !isPublishable && (

@@ -92,6 +92,11 @@ def _post_form(
         detail = ""
         with contextlib.suppress(OSError):
             detail = exc.read().decode("utf-8", "replace")
+        # A misbehaving endpoint could echo our submitted values back —
+        # scrub every credential-ish field value before the message exists.
+        for value in fields.values():
+            if len(value) >= 8:
+                detail = detail.replace(value, "[redacted]")
         raise YouTubeApiError(
             sanitize_error_message(f"OAuth endpoint {exc.code}: {detail}"),
             kind="token_refresh" if error_kind == "token_refresh" else "auth",

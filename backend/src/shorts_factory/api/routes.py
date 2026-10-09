@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +63,9 @@ from .schemas import (
     HealthResponse,
     JobCreate,
     JobResponse,
+    MetadataGenerateResponse,
+    MetadataResponse,
+    MetadataUpdateRequest,
     ProjectCreate,
     ProjectListResponse,
     ProjectRename,
@@ -1478,9 +1482,14 @@ def approve_short(short_id: str, body: ReviewApproveRequest) -> ReviewResponse:
     approval is persisted here, never trusted from a client. After a
     request-changes the reviewer re-opens with ``start`` first."""
     short = _prepare_for_action(_load_short(short_id))
-    return _run_review(short, lambda s: review_svc.approve(
+    response = _run_review(short, lambda s: review_svc.approve(
         s, checklist=body.checklist, reviewer=body.reviewer, notes=body.notes,
         note_items=body.note_items, rating=body.rating, set_meta=_set_meta))
+    if response.status == "approved":
+        # Approval-time convenience: queue AI metadata immediately so the
+        # reviewer finds a draft waiting. Best-effort; never fails approval.
+        _maybe_autogenerate_metadata(_load_short(short_id))
+    return response
 
 
 @_shorts.post("/{short_id}/review/reject", response_model=ReviewResponse)
@@ -1512,6 +1521,161 @@ def update_short_notes(
     short = _prepare_for_action(_load_short(short_id))
     return _run_review(short, lambda s: review_svc.update_notes(
         s, notes=body.notes, note_items=body.note_items, set_meta=_set_meta))
+
+
+# ── YouTube metadata (AI-generated, human-reviewed before publishing) ────
+
+
+def _metadata_response(short: dict[str, Any]) -> MetadataResponse:
+    """Stored metadata + honest provenance (state never implies published)."""
+    assert _queue is not None
+    meta = short.get("meta") or {}
+    prov = meta.get("metadata") or {}
+    state = str(prov.get("state")
+                or ("manual" if meta.get("title") else "none"))
+    job_state: str | None = None
+    if prov.get("job_id"):
+        job = _queue.get_job(str(prov["job_id"]))
+        if job is not None:
+            job_state = job.status.value.lower()
+            if state == "queued" and job_state == "failed":
+                # Stale queued-marker (worker died mid-job): say so.
+                state = "error"
+    return MetadataResponse(
+        title=meta.get("title"),
+        description=meta.get("description"),
+        tags=list(meta.get("tags") or []),
+        state=state,
+        error=prov.get("error"),
+        provider=prov.get("provider"),
+        model=prov.get("model"),
+        prompt_id=prov.get("prompt_id"),
+        prompt_version=prov.get("prompt_version"),
+        at=prov.get("at"),
+        job_state=job_state,
+    )
+
+
+def _enqueue_metadata_job(short: dict[str, Any]) -> Job:
+    """Queue one generation; the idempotency key makes duplicates a
+    ValueError from the queue (never a silent double-call)."""
+    assert _queue is not None
+    job = _queue.enqueue(
+        "metadata", {"short_id": short["id"]},
+        project_id=short["project_id"],
+        idempotency_key=f"metadata:{short['id']}")
+    _set_meta(short["id"], meta={"metadata": {
+        "state": "queued", "job_id": job.id, "error": None,
+        "at": datetime.now(UTC).isoformat()}})
+    return job
+
+
+def _maybe_autogenerate_metadata(short: dict[str, Any]) -> None:
+    """Approval-time hook: queue one metadata generation right after a
+    short is approved, unless human-written metadata already exists.
+    Best-effort — approval never fails because of this."""
+    assert _settings is not None
+    if _settings.ai_provider in ("none", ""):
+        return
+    meta = short.get("meta") or {}
+    if meta.get("title"):  # generated before or authored by a human
+        return
+    try:
+        _enqueue_metadata_job(short)
+        log.info("metadata generation enqueued on approval",
+                 extra={"context": {"short": short["id"]}})
+    except ValueError:
+        pass  # an active generation job already exists — nothing to do
+
+
+@_shorts.get("/{short_id}/metadata", response_model=MetadataResponse)
+def get_short_metadata(short_id: str) -> MetadataResponse:
+    """Stored YouTube metadata for review (what upload/schedule will use)."""
+    return _metadata_response(_load_short(short_id))
+
+
+@_shorts.post("/{short_id}/metadata/generate",
+              response_model=MetadataGenerateResponse,
+              status_code=status.HTTP_202_ACCEPTED)
+def generate_short_metadata(
+    short_id: str,
+) -> MetadataGenerateResponse:
+    """Generate title/description/tags with the configured AI provider.
+
+    Approved shorts only (same server-side gate as publishing). While a
+    generation job is active for this short, a duplicate request is 409 —
+    the queue's idempotency key enforces it, not the client's opinion.
+    """
+    assert _settings is not None
+    short = _load_short(short_id)
+    review = review_svc.get_review(short)
+    if review is None or review.status != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="metadata generation requires an approved short")
+    if _settings.ai_provider in ("none", ""):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="no AI provider is configured — cannot generate metadata")
+    try:
+        job = _enqueue_metadata_job(short)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=str(exc)) from exc
+    return MetadataGenerateResponse(job_id=job.id, state="queued")
+
+
+@_shorts.put("/{short_id}/metadata", response_model=MetadataResponse)
+def update_short_metadata(
+    short_id: str, body: MetadataUpdateRequest
+) -> MetadataResponse:
+    """Human review/edit pass BEFORE publishing. Stored values are exactly
+    what the upload/schedule routes use as defaults; limits mirror
+    YouTube's own so publishing cannot be surprised later."""
+    from ..ai.metadata import (
+        DESCRIPTION_MAX,
+        TAG_MAX_LEN,
+        TAGS_MAX_COUNT,
+        TITLE_MAX,
+    )
+    short = _load_short(short_id)
+    meta = short.get("meta") or {}
+    updates: dict[str, Any] = {}
+    if body.title is not None:
+        title = " ".join(body.title.split())
+        if not title or len(title) > TITLE_MAX:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"title must be 1-{TITLE_MAX} characters")
+        updates["title"] = title
+    if body.description is not None:
+        if len(body.description) > DESCRIPTION_MAX:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"description exceeds {DESCRIPTION_MAX} characters")
+        updates["description"] = body.description
+    if body.tags is not None:
+        cleaned: list[str] = []
+        for raw in body.tags:
+            tag = " ".join(str(raw).split()).lower().strip(",.;:")
+            if not tag:
+                continue
+            if len(tag) > TAG_MAX_LEN or len(cleaned) >= TAGS_MAX_COUNT:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"tags: max {TAGS_MAX_COUNT} tags of up to "
+                           f"{TAG_MAX_LEN} characters")
+            cleaned.append(tag)
+        updates["tags"] = cleaned
+    if not updates:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="nothing to update")
+    updates["metadata"] = {**(meta.get("metadata") or {}),
+                           "state": "manual", "error": None,
+                           "at": datetime.now(UTC).isoformat()}
+    _set_meta(short["id"], meta=updates)
+    return _metadata_response({**short, "meta": {**meta, **updates}})
 
 
 @_shorts.get("/{short_id}/versions", response_model=list[ShortResponse])

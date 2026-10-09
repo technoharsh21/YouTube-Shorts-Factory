@@ -702,3 +702,43 @@ class BatchListResponse(BaseModel):
     """List of batches for a project."""
 
     batches: list[BatchResponse]
+
+
+# ── YouTube metadata (AI-generated, human-editable before publish) ──────
+
+
+class MetadataResponse(BaseModel):
+    """Stored YouTube metadata + honest provenance.
+
+    ``state``: ``none`` (nothing generated or saved yet), ``queued`` (a
+    generation job is active — ``job_state`` carries its live status),
+    ``generated`` (AI result, awaiting human review), ``manual`` (edited
+    by a human since), ``error`` (last generation attempt failed).
+    """
+
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    state: str
+    error: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    prompt_id: str | None = None
+    prompt_version: int | None = None
+    at: str | None = None
+    job_state: str | None = None
+
+
+class MetadataGenerateResponse(BaseModel):
+    """202 body: the enqueued generation job."""
+
+    job_id: str
+    state: str
+
+
+class MetadataUpdateRequest(BaseModel):
+    """Partial human edit of the stored metadata (fields omitted = keep)."""
+
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None

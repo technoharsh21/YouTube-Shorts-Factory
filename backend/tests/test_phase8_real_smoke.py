@@ -14,8 +14,10 @@ What it does (all REAL, nothing mocked):
 3. exchanges the code, stores encrypted tokens, fetches YOUR channel;
 4. generates a 1-second black MP4 with local FFmpeg;
 5. uploads it as PRIVATE with a smoke-test title;
-6. verifies the video ID, then prompts y/N to DELETE the video again
-   (videos.delete, part=id) — decline only if you want to keep it.
+6. verifies the video ID and re-checks privacy/upload state via
+   videos.list (YouTube's own view of the upload); then prompts y/N to
+   DELETE the video again (videos.delete, part=id) — decline only if you
+   want to keep it.
 
 Never put real credentials in the repository or in pytest args files.
 """
@@ -101,6 +103,13 @@ def test_real_private_upload_roundtrip(tmp_path) -> None:
     video_id = result.video["id"]
     print(f"UPLOADED real private video: {video_id}")
     print(f"URL: https://www.youtube.com/watch?v={video_id}")
+
+    # --- independent verification via videos.list (YouTube's own view) ---
+    status = svc.client.get_video_status(token, video_id)
+    print(f"YouTube reports: privacy={status.privacy_status} "
+          f"upload={status.upload_status}")
+    assert status.privacy_status == "private", \
+        "uploaded video must be PRIVATE — never public"
 
     keep = input("Delete the video again? [y/N] ").strip().lower()
     if keep == "y":

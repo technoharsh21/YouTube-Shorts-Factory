@@ -92,3 +92,4 @@ def load_prompt(relative_path: str) -> PromptSpec:
 EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v1.md"
 NARRATE_PROMPT_PATH = "moment-narration/generate-v3.md"
 DIRECTOR_PROMPT_PATH = "ai-director/generate-v1.md"
+METADATA_PROMPT_PATH = "youtube-metadata/generate-v1.md"

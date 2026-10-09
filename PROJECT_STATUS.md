@@ -1,19 +1,45 @@
 # Project Status
 
 ## Current Phase
-AI Provider Health Status (COMPLETE)
+AI Metadata & Real YouTube Publishing (COMPLETE — real-API upload pending credentials)
 
 ## Current Task
-None. Dashboard AI health is now a real connectivity verdict: `Unknown`
-until an explicit check runs (configuration is never treated as
-reachability), `Healthy`/`Unhealthy` from a genuine gateway request, with
-last-check time, latency, safe error, a "Check health" button, and 409 on
-duplicate checks — persisted in a shared SQLite store (schema v14) so the
-API/worker process split can't hide the truth. Suite: **1,139 passed, 5
-skipped**; ruff + mypy --strict (138 files) + tsc + Next.js build all
-clean; live Qwen gateway verified healthy (1332 ms / 1289 ms round-trips,
-browser button included) on 2026-10-09. Details:
-`PHASE_AI_HEALTH_REPORT.md`.
+None. Approved Shorts now get an AI-generated YouTube title/description/
+tags built strictly from their own narration + transcript (never invented
+plot), stored with provenance, editable by a human before anything
+publishes; approval auto-queues a draft. `/youtube/status` and the UI now
+state which client is wired — `fake` simulator vs real Google API — and
+OAuth endpoint errors scrub submitted credentials before they can leak.
+Suite: **1,168 passed, 5 skipped**; ruff + mypy --strict (139 files) + tsc
++ Next.js build all clean; metadata generation verified end-to-end against
+the live Qwen gateway (worker job → stored draft → browser editor) on
+2026-10-09. Real YouTube upload/scheduling remains fake-verified only —
+`.env` has no `SSF_YT_*` credentials; run the opt-in smoke test when real
+ones exist. Details: `PHASE_AI_METADATA_REPORT.md`.
+
+## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
+
+Audit M3 + M4 follow-up (Qwen + Piper + FFmpeg pipeline untouched, no new
+runtime provider, no Gemini).
+
+- **AI metadata**: prompt `youtube-metadata-generate` v1 + `ai/metadata.py`
+  generator over the existing provider abstraction; schema-validated,
+  YouTube-limit-clamped, provenance-stored; failures recorded, never
+  fabricated. Worker sidecar job `metadata` (runs only after approval,
+  never touches the status machine).
+- **API**: `GET/PUT /shorts/{id}/metadata`, `POST .../metadata/generate`
+  (202; 409 unapproved / no-provider / duplicate via idempotency key);
+  approval-time auto-enqueue (skipped without provider or existing text).
+- **Publishing honesty**: `client_mode` in `/youtube/status`; `Real YouTube
+  API` vs `Fake simulator (nothing uploads)` badges; simulator warning on
+  the short page. OAuth error messages scrub echoed client secrets.
+  Upload privacy defaults to private everywhere; nothing public silent.
+- **Tests**: 29 new (`test_yt_metadata.py`) — generator/handler/API incl.
+  real-Google-client OAuth failure kinds + secret-leak assertions; opt-in
+  real smoke now verifies privacy via `videos.list`.
+- **Real vs mocked**: metadata E2E ran against the real Qwen gateway; all
+  YouTube upload/schedule behavior is fake-simulator/mocked until real
+  `SSF_YT_*` credentials exist (then: `SSF_REAL_YT_SMOKE=1` smoke run).
 
 ## Phase AI Provider Health Status Summary — COMPLETE
 
