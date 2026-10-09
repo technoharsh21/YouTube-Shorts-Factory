@@ -72,30 +72,48 @@ def group_timed_words(
     if current:
         groups.append(current)
 
-    raw: list[tuple[list[TimedWord], float, float]] = []
+    raw: list[list] = []
     for g in groups:
-        start_s = g[0].start_s
-        end_s = g[-1].end_s
-        raw.append((g, start_s, end_s))
+        g_start = g[0].start_s
+        g_end = max(g_start + 0.001, max(w.end_s for w in g))
+        raw.append([g, g_start, g_end])
+
+    # Enforce non-decreasing starts and non-overlapping raw boundaries
+    for i in range(len(raw) - 1):
+        if raw[i + 1][1] <= raw[i][1]:
+            raw[i + 1][1] = min(duration_s - 0.001, round(raw[i][1] + 0.001, 3))
+        if raw[i][2] > raw[i + 1][1]:
+            raw[i][2] = raw[i + 1][1]
 
     # Min-duration extension pass (needs the NEXT caption's start).
     adjusted: list[tuple[list[TimedWord], float, float]] = []
-    for i, (g, start_s, end_s) in enumerate(raw):
+    prev_cap_end = 0.0
+    for i in range(len(raw)):
+        g, start_s, end_s = raw[i]
         limit = raw[i + 1][1] if i + 1 < len(raw) else duration_s
         limit = min(limit, duration_s)
+
+        start_s = max(prev_cap_end, start_s)
+        if start_s >= duration_s - 0.001 or limit <= start_s:
+            continue
+
         if end_s - start_s < cfg.min_duration_s:
-            end_s = min(start_s + cfg.min_duration_s, max(limit, start_s + 0.001))
-            end_s = min(end_s, duration_s)
-        if end_s <= start_s:  # pathological tail — keep it positive
-            end_s = min(start_s + 0.1, duration_s)
-            if end_s <= start_s:
-                end_s = min(start_s + 0.001, duration_s)
-        # Always clamp to duration — words may end beyond the window.
-        end_s = min(end_s, duration_s)
+            end_s = min(start_s + cfg.min_duration_s, limit)
+        else:
+            end_s = min(end_s, limit)
+
+        # Enforce max_duration_s ceiling
+        end_s = min(end_s, round(start_s + cfg.max_duration_s, 3), duration_s)
         start_s = min(start_s, duration_s)
+        if end_s <= start_s:
+            end_s = min(duration_s, round(start_s + 0.001, 3))
         if start_s >= duration_s or end_s <= start_s:
             continue
-        adjusted.append((g, start_s, round(end_s, 3)))
+
+        start_s = round(start_s, 3)
+        end_s = round(end_s, 3)
+        adjusted.append((g, start_s, end_s))
+        prev_cap_end = end_s
 
     captions: list[Caption] = []
     for i, (g, start_s, end_s) in enumerate(adjusted):
@@ -108,10 +126,15 @@ def group_timed_words(
             )
             for w in g
         ]
+        # Ensure word timings inside caption never invert
+        for idx_w, cw in enumerate(c_words):
+            if cw.end_s < cw.start_s:
+                c_words[idx_w] = CaptionWord(text=cw.text, start_s=cw.start_s, end_s=cw.start_s)
+
         captions.append(Caption(
             caption_id=f"cap-{i + 1:03d}",
-            start_s=round(start_s, 3),
-            end_s=round(end_s, 3),
+            start_s=start_s,
+            end_s=end_s,
             lines=lines,
             source=source,
             timing_origin=g[0].origin,

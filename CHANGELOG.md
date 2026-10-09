@@ -1,5 +1,11 @@
 # Changelog
 
+## Multilingual Subtitle Alignment & Strict Monotonic Caption Bounds (2026-10-10)
+
+- **Strict Non-Overlapping Caption Ordering** (`subtitles/grouping.py`): Enforced monotonic non-decreasing start times and non-overlapping bounds across caption groups in `group_timed_words`. Fixes validation crashes (`caption cap-xxx overlaps or is unordered (starts X, previous ended Y)`) when acoustic Whisper word timestamps from continuous speech or multilingual TTS (such as Hindi Piper TTS) have minor inter-segment boundary overlaps.
+- **Strict `max_duration_s` Ceiling on Caption Groups** (`subtitles/grouping.py`): Clamped both individual word timings and extended caption blocks to `start_s + cfg.max_duration_s`, preventing long single-word detections in non-English audio from exceeding render safe-area duration limits.
+- **Unit & Regression Tests** (`tests/test_phase6_units.py`): Added `test_overlapping_words_across_segments` to verify cross-segment boundary sanitization. All 1,171 unit and pipeline tests pass.
+
 ## Seamless Narration Pacing & Full-Timeline Voice Coverage (2026-10-10)
 
 - **Eliminated Inter-Segment Sound Gaps** (`tts/engine.py`, `narration/timing.py`): In `_synthesize_segmented_piper`, clamped the inter-segment silence between synthesized audio chunks to a natural, crisp conversational breath pause ($0.25\text{s} - 0.35\text{s}$). In `timing.py`, capped distributed pause allocation to a maximum of $0.35\text{s} - 0.40\text{s}$, completely eliminating multi-second audio drops and sound gaps between sentences.

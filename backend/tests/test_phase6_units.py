@@ -374,6 +374,30 @@ class TestGroupTimedWords:
         )
         assert doc.duration_s == 100.0
 
+    def test_overlapping_words_across_segments(self) -> None:
+        # Words with overlapping acoustic boundaries (e.g. from whisper) across segment breaks
+        words = [
+            _tw("first_a", 6.0, 7.0, segment_id="s1"),
+            _tw("first_b", 7.0, 7.98, segment_id="s1"),
+            _tw("second_a", 7.88, 8.5, segment_id="s2"),
+            _tw("second_b", 8.5, 9.2, segment_id="s2"),
+        ]
+        groups = group_timed_words(words, self.DEFAULT_CFG, source="narration", duration_s=10.0)
+        assert len(groups) == 2
+        assert groups[0].end_s <= groups[1].start_s
+        doc = CaptionDocument(
+            short_id="sh1", candidate_id="ca1",
+            caption_source="narration", language="hi",
+            duration_s=10.0,
+            timing_fingerprint="tfp",
+            grouping_fingerprint="gfp",
+            style_fingerprint="sfp",
+            captions=groups,
+            created_at=datetime(2024, 1, 1, tzinfo=UTC),
+        )
+        assert len(doc.captions) == 2
+
+
 
 # ---------------------------------------------------------------------------
 # ASS

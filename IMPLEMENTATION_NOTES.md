@@ -6,6 +6,10 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
+## Subtitle Grouping & Acoustic Boundary Normalization (2026-10-10)
+
+- **Monotonic Boundary Constraints (`subtitles/grouping.py`)**: Whisper word timestamps derived from continuous multilingual audio (e.g., Hindi Piper TTS) can report minor acoustic overlaps across segment boundaries. `group_timed_words()` sanitizes and clamps consecutive caption groups so `group[i].end_s <= group[i+1].start_s` and `group[i].end_s - group[i].start_s <= max_duration_s`, guaranteeing that Pydantic `CaptionDocument` validation and downstream ASS burning succeed deterministically without timeline collisions.
+
 ## Reference-Matched Production Implementation Notes (2026-10-08)
 
 ### Audio Ducking Filter Complex
