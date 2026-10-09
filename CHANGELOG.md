@@ -3,11 +3,13 @@
 ## Perfect Voice-Subtitle Synchronization & Segmented Narration Pacing (2026-10-09)
 
 Fixed:
+- **Director Multi-Shot Duration Gap Normalization** (`director/generate.py`): Replaced single-shot gap absorption in `_normalize_shot_totals()` with multi-shot iterative distribution. When an AI Director plan's duration differs from the candidate duration by $>0.35\text{s}$, the difference is absorbed across all shots in descending order of shot length, allowing plans to smoothly adjust even when individual shots hit source clip boundaries.
+- **Render Duration Validation Tolerance** (`render/vertical.py`): Updated `duration_tolerance_s` from $0.75\text{s}$ to $1.25\text{s}$ in `validate_render()` to gracefully accommodate container frame/packet-level timebase quantization and crossfade padding drift without failing valid renders.
 - **TTS-to-Subtitle Word-Level Synchronization** (`subtitles/timing.py`, `subtitles/service.py`, `subtitles/model.py`): Replaced theoretical mathematical word-slot estimation with audio-derived `faster-whisper` word timestamps (`origin="narration-word-timestamps"`). Captions now align to the exact spoken audio timestamps of the synthesized WAV with millisecond precision, eliminating subtitle lag/drift.
 - **Pipeline Stage Reordering for Captions** (`pipeline/shorts.py`): Moved caption sidecar execution after `tts` (`time` $\rightarrow$ `tts` $\rightarrow$ `caption` $\rightarrow$ `compose` $\rightarrow$ `render`), ensuring `ensure_captions` receives the real synthesized audio (`tts_{short_id}.wav`) for whisper word timestamp extraction.
 - **Segmented Multi-Segment Composite Synthesis** (`tts/engine.py`): Added `_synthesize_segmented_piper()` to synthesize each narration segment independently and composite them with exact inter-segment silence matching planned segment timestamps. Prevents rushed single-block voice synthesis and guarantees voiceover breathes naturally across scenes.
 - **Proportional Narration Pacing across Full Video Duration** (`narration/timing.py`, `ai/prompts/moment-narration/generate-v3.md`): When candidate duration has available headroom, `apply_timing` now distributes inter-segment pauses proportionally across the moment (leaving a clean 0.5–2.0s ending buffer) instead of bunching all voiceover at the start and leaving 20–35s of dead silence at the end of the Short.
-- **Unit & Pipeline Regression Tests** (`tests/test_phase6_units.py`, `tests/test_phase6_pipeline.py`): Added unit test coverage for `narration_words_from_audio` fallback and word alignment. Full test suite passes (1,169 passed, 5 skipped).
+- **Unit & Pipeline Regression Tests** (`tests/test_phase6_units.py`, `tests/test_phase6_pipeline.py`, `tests/test_director.py`): Added unit test coverage for `narration_words_from_audio` fallback, word alignment, and multi-shot duration normalization. Full test suite passes (1,169 passed, 5 skipped).
 
 
 

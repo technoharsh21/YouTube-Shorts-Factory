@@ -65,6 +65,13 @@ No implementation phase has been completed in this specification package.
 ### Proportional Narration Pacing (`narration/timing.py`)
 - `apply_timing` distributes slack time across inter-segment pauses (capped at natural 3.5s breaks with a 0.5–2.0s ending buffer) so the narration story arc covers the Short from start to finish.
 
+### Director Multi-Shot Duration Gap Normalization (`director/generate.py`)
+- `_normalize_shot_totals()` iteratively distributes any duration error ($>0.35\text{s}$) across all planned shots in descending order of shot length.
+- If the longest shot reaches the boundary of the candidate window (`candidate_start` or `candidate_end`), subsequent shots absorb the remainder rather than stopping and failing render validation.
+
+### Render Duration Validation Tolerance (`render/vertical.py`)
+- `duration_tolerance_s` in `validate_render()` adjusted to $1.25\text{s}$ to account for container muxing packet quantization and crossfade padding drift without compromising output timing integrity.
+
 ## Future implementation requirements
 
 ### Job idempotency

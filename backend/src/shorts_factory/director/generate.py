@@ -416,8 +416,8 @@ def _normalize_shot_totals(
 
     Narration and captions are both generated against the candidate window/duration,
     so the picture has to be exactly that long. A modest length gap is
-    absorbed by the longest shot — extended forward into the real frames that
-    follow it, or backward if it already sits at the end of the window. A
+    absorbed across the shots — extended forward into the real frames that
+    follow them, or backward if they sit at the end of the window. A
     larger gap is left untouched so the quality gate rejects the plan loudly
     instead of quietly distorting the edit.
     """
@@ -438,30 +438,46 @@ def _normalize_shot_totals(
     if abs(gap) <= MAX_TOTAL_ERROR_S or abs(gap) > target * MAX_ABSORB_RATIO:
         return raw_shots
 
-    idx = max(range(len(durations)), key=lambda i: durations[i])
-    shot = dict(raw_shots[idx])
-    ss = float(shot["source_start_s"])
-    se = float(shot["source_end_s"])
-    if gap > 0:
-        room_after = candidate_end - se
-        extend_after = min(gap, room_after)
-        se = round(se + extend_after, 3)
-        remaining = round(gap - extend_after, 3)
-        if remaining > 0:
-            ss = round(max(candidate_start, ss - remaining), 3)
-    else:
-        # Too long: trim from the front of this shot, keep it watchable.
-        shrink = min(abs(gap), max(0.0, se - ss - MIN_SHOT_DURATION_S))
-        ss = round(ss + shrink, 3)
-    shot["source_start_s"] = round(ss, 3)
-    shot["source_end_s"] = round(se, 3)
-    out = list(raw_shots)
-    out[idx] = shot
+    out = [dict(s) for s in raw_shots]
+    sorted_indices = sorted(range(len(durations)), key=lambda i: durations[i], reverse=True)
+    remaining_gap = gap
+
+    for idx in sorted_indices:
+        if abs(remaining_gap) <= MAX_TOTAL_ERROR_S:
+            break
+        shot = out[idx]
+        ss = float(shot["source_start_s"])
+        se = float(shot["source_end_s"])
+        cur_dur = se - ss
+
+        if remaining_gap > 0:
+            room_after = max(0.0, candidate_end - se)
+            extend_after = min(remaining_gap, room_after)
+            se = round(se + extend_after, 3)
+            absorbed = extend_after
+            left = round(remaining_gap - extend_after, 3)
+            if left > 0:
+                room_before = max(0.0, ss - candidate_start)
+                extend_before = min(left, room_before)
+                ss = round(ss - extend_before, 3)
+                absorbed += extend_before
+            remaining_gap = round(remaining_gap - absorbed, 3)
+        else:
+            # Too long: shrink shot but keep at least MIN_SHOT_DURATION_S
+            max_shrink = max(0.0, cur_dur - MIN_SHOT_DURATION_S)
+            shrink = min(abs(remaining_gap), max_shrink)
+            ss = round(ss + shrink, 3)
+            remaining_gap = round(remaining_gap + shrink, 3)
+
+        shot["source_start_s"] = ss
+        shot["source_end_s"] = se
+
     log.info(
         "director shot lengths normalized to the candidate window",
-        extra={"context": {"shot_index": idx, "gap_s": gap}},
+        extra={"context": {"initial_gap_s": gap, "remaining_gap_s": remaining_gap}},
     )
     return out
+
 
 
 # ────────────────────────────────────────────────────────────────────────────
