@@ -1387,3 +1387,15 @@ dialog.gen-config-dialog {
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 2px 18px;
 }
+
+/* Wizard timeline: steps with content are clickable to revisit them. */
+.wizard-step.clickable,
+.workflow-step.clickable {
+  cursor: pointer;
+}
+.workflow-step.clickable:hover .workflow-step-dot {
+  border-color: var(--accent, #6c8cff);
+}
+.workflow-step.clickable:hover .workflow-step-label {
+  color: var(--text);
+}

@@ -89,6 +89,8 @@ type Candidate = {
   final_score: number | null;
   rank: number | null;
   ai_evaluation: { reasoning?: string } | null;
+  /** Set client-side: created_at of the run this candidate came from. */
+  _runAt?: string;
 };
 
 type Review = {
@@ -101,6 +103,7 @@ type ShortFull = {
   status: string;
   error: string | null;
   source_id: string;
+  candidate_id?: string;
   created_at: string;
   review?: Review | null;
   meta?: { review?: Review } | null;
@@ -138,19 +141,24 @@ const CHECKLIST: [string, string][] = [
 
 /* ── Stepper header (reuses workspace .workflow-steps styling) ──────────── */
 
-function Stepper({ phase, recapMode, hasSource }: {
-  phase: Phase | null; recapMode: boolean; hasSource: boolean;
+function Stepper({ phase, hasSource, flags, onJump }: {
+  phase: Phase | null;
+  hasSource: boolean;
+  /** Per-step "has the data this step needs" — index-aligned with STEP_LABELS. */
+  flags: boolean[];
+  onJump: (step: number) => void;
 }) {
   const current = phase ? PHASE_INDEX[phase] : 1;
   return (
     <div className="workflow-steps">
       {STEP_LABELS.map((label, i) => {
-        const skipped = recapMode && (i === 3 || i === 4) && current >= 5;
-        let state = skipped || i < current ? 'done' : i === current ? 'current' : 'todo';
+        let state = i < current ? 'done' : i === current ? 'current' : 'todo';
         // On the overview, show real progress: upload done once a source exists.
         if (phase === 'home') {
           state = i === 0 ? (hasSource ? 'done' : 'current') : 'todo';
         }
+        const jumpable = flags[i] && state !== 'current'
+          && !(phase === 'home' && i === 0);
         return (
           <Fragment key={label}>
             {i > 0 && (
@@ -159,7 +167,19 @@ function Stepper({ phase, recapMode, hasSource }: {
                 aria-hidden
               />
             )}
-            <div className={`workflow-step ${state}`}>
+            <div
+              className={`workflow-step ${state}${jumpable ? ' clickable' : ''}`}
+              role={jumpable ? 'button' : undefined}
+              tabIndex={jumpable ? 0 : undefined}
+              title={
+                state === 'current' ? undefined
+                : flags[i] ? `Go to ${label}`
+                : `${label} — nothing to show yet`}
+              onClick={jumpable ? () => onJump(i) : undefined}
+              onKeyDown={jumpable
+                ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onJump(i); } }
+                : undefined}
+            >
               <div className="workflow-step-dot" aria-hidden>
                 {state === 'done' ? '✓' : state === 'current' ? '●' : i + 1}
               </div>
@@ -186,6 +206,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [runId, setRunId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [usedCands, setUsedCands] = useState<string[]>([]);
   // All Shorts in the current flow (multi-pick → many Shorts; versions grow it).
   const [shortIds, setShortIds] = useState<string[]>([]);
   const [shortsMap, setShortsMap] = useState<Record<string, ShortFull>>({});
@@ -248,6 +269,27 @@ export default function Wizard({ projectId }: { projectId: string }) {
   /* ── Resume from real server state on load ─────────────────────────────── */
   const resumed = useRef(false);
 
+  /** Load candidates from ALL completed runs (newest first) so Pick
+   * shows the full history, not just the latest run. */
+  async function loadAllCandidates(rs: CandidateRun[]) {
+    const completed = rs
+      .filter((r) => r.status === 'completed')
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    if (completed.length === 0) return;
+    setRunId(completed[0].id);
+    const lists = await Promise.allSettled(
+      completed.map((r) =>
+        api<Candidate[]>(`/candidate-runs/${r.id}/candidates`)
+          .then((cs) => cs.map((c) => ({ ...c, _runAt: r.created_at })))),
+    );
+    const all = lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
+    const latest = all
+      .filter((c) => c._runAt === completed[0].created_at && SELECTABLE.has(c.status))
+      .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
+    setCandidates(all);
+    setSelectedIds(latest.length > 0 ? [latest[0].id] : []);
+  }
+
   /** Jump into the right step for one source, using real DB state. */
   async function resumeFromSource(src: Source, allShorts?: ShortFull[]) {
     setSource(src);
@@ -265,25 +307,14 @@ export default function Wizard({ projectId }: { projectId: string }) {
         .filter((s) => s.source_id === src.id)
         .sort((a, b) => a.created_at.localeCompare(b.created_at));
 
-      // Load the latest completed run + candidates even when Shorts already
-      // exist, so "Generate more from this run" works after a revisit.
-      const latestRun = runs.length > 0
-        ? runs.reduce((a, b) => (a.created_at >= b.created_at ? a : b))
-        : null;
-      if (latestRun && latestRun.status === 'completed') {
-        setRunId(latestRun.id);
-        try {
-          const cands = await api<Candidate[]>(`/candidate-runs/${latestRun.id}/candidates`);
-          setCandidates(cands);
-          const top = cands.filter((c) => SELECTABLE.has(c.status))
-            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
-          setSelectedIds(top ? [top.id] : []);
-        } catch { /* pick shows empty state */ }
-      }
+      // Candidates from EVERY completed run (newest first) so Pick shows the
+      // full history; shorts already made from a candidate are badged.
+      await loadAllCandidates(runs).catch(() => undefined);
+      setUsedCands(mine.map((s) => s.candidate_id).filter(Boolean) as string[]);
 
       if (mine.length > 0) {
         setShortIds(mine.map((m) => m.id));
-        if (mine.some((s) => !SHORT_DONE.has(s.status))) { setPhase('generate'); return; }
+        if (mine.some((s) => !SHORT_DONE.has(s.status))) { autoFlow.current = true; setPhase('generate'); return; }
         if (mine.some((s) => s.status === 'completed' && s.review?.status !== 'approved')) {
           setPhase('review');
           return;
@@ -295,18 +326,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       const run = runs.length > 0
         ? runs.reduce((a, b) => (a.created_at >= b.created_at ? a : b))
         : null;
-      if (run && run.status === 'completed') {
-        setRunId(run.id);
-        try {
-          const cands = await api<Candidate[]>(`/candidate-runs/${run.id}/candidates`);
-          setCandidates(cands);
-          const top = cands.filter((c) => SELECTABLE.has(c.status))
-            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
-          setSelectedIds(top ? [top.id] : []);
-        } catch { /* pick shows empty state */ }
-        setPhase('pick');
-        return;
-      }
+      if (run && run.status === 'completed') { setPhase('pick'); return; }
       if (run && RUN_DONE.has(run.status)) {
         setPhase('moments');
         setError({
@@ -315,12 +335,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
         });
         return;
       }
-      if (run) { setRunId(run.id); setPhase('moments'); return; }
+      if (run) { setRunId(run.id); autoFlow.current = true; setPhase('moments'); return; }
 
       const analysis = await api<Analysis>(`/sources/${src.id}/analysis`)
         .catch(() => null);
       if (analysis && analysis.stages.some(
         (s) => s.status === 'PENDING' || s.status === 'RUNNING')) {
+        autoFlow.current = true;
         setPhase('analyze');
         return;
       }
@@ -383,6 +404,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
   /* ── Step transitions driven by polled state ───────────────────────────── */
   const advancedRef = useRef(false);
   const afterAnalyzeRef = useRef<() => Promise<void>>(async () => {});
+  // Auto-advance between steps only while the flow is "armed" (a real run is
+  // in progress). Clicking the timeline disarms so back-navigation sticks.
+  const autoFlow = useRef(false);
 
   useEffect(() => {
     if (phase !== 'analyze') { advancedRef.current = false; return; }
@@ -398,7 +422,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
     const active = a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING');
     const anyDone = a.stages.some((s) => s.status === 'COMPLETED');
-    if (!active && anyDone) {
+    if (!active && anyDone && autoFlow.current) {
       advancedRef.current = true;
       void afterAnalyzeRef.current();
     }
@@ -411,15 +435,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
     if (!rs || rs.length === 0) return;
     const run = (runId && rs.find((r) => r.id === runId))
       || rs.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
+    if (run.status === 'completed' && !autoFlow.current) return;
     if (run.status === 'completed') {
       setRunId(run.id);
       void (async () => {
         try {
-          const cands = await api<Candidate[]>(`/candidate-runs/${run.id}/candidates`);
-          setCandidates(cands);
-          const top = cands.filter((c) => SELECTABLE.has(c.status))
-            .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))[0];
-          setSelectedIds(top ? [top.id] : []);
+          await loadAllCandidates(rs);
           setPhase('pick');
         } catch (e) {
           setError({
@@ -442,7 +463,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
     if (phase !== 'generate' || !idsKey) return;
     const ids = idsKey.split(',');
     const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
-    if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))) {
+    if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))
+      && autoFlow.current) {
       setPhase('review');
     }
   }, [phase, shortsMap, idsKey]);
@@ -457,7 +479,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     const ids = idsKey.split(',');
     const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
     if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))
-      && reviewable.length === 0) {
+      && reviewable.length === 0 && autoFlow.current) {
       setPhase('done');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -559,6 +581,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     advancedRef.current = false;
     try {
       await api(`/sources/${source.id}/analyze`, { method: 'POST' });
+      autoFlow.current = true;
       setPhase('analyze');
       await analysis.refresh();
     } catch (e) {
@@ -598,6 +621,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
         );
         setShortIds([resp.short.id]);
         setShortsMap({});
+        autoFlow.current = true;
         setPhase('generate');
       } else {
         await startMoments();
@@ -622,6 +646,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
         },
       });
       setRunId(resp.run.id);
+      autoFlow.current = true;
       setPhase('moments');
       await runs.refresh();
     } catch (e) {
@@ -649,7 +674,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
       }
       setShortIds((prev) => [...prev, ...created]);
       setShortsMap({});
+      setUsedCands((prev) => [...prev, ...selectedIds]);
       setSelectedIds([]);
+      autoFlow.current = true;
       setPhase('generate');
     } catch (e) {
       setError({
@@ -665,6 +692,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     try {
       await api(`/shorts/${id}/retry`, { method: 'POST' });
+      autoFlow.current = true;
       setPhase('generate');
       await refreshShorts();
     } catch (e) {
@@ -714,6 +742,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
         method: 'POST',
         json: { checklist, reviewer: 'local-reviewer' },
       });
+      autoFlow.current = true;
       await refreshShorts(); // effect advances the queue or moves to done
     } catch (e) {
       setError({
@@ -745,6 +774,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       checklistInitFor.current = null;
       setActiveShortId(null);
       setChangesText('');
+      autoFlow.current = true;
       setPhase('generate');
     } catch (e) {
       setError({
@@ -754,6 +784,32 @@ export default function Wizard({ projectId }: { projectId: string }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  /* ── Timeline navigation ────────────────────────────────────────────────── */
+
+  /** Which steps have the data they need to be worth opening. */
+  const stepFlags = [
+    true,                            // Upload — always
+    source != null,                  // Configure
+    source != null,                  // Analyze
+    source != null,                  // Moments (start button offered if none)
+    true,                            // Pick — always openable (guides if empty)
+    shortIds.length > 0,             // Generate
+    Object.values(shortsMap).some((s) => s.status === 'completed'), // Review
+    shortIds.length > 0,             // Done
+  ];
+
+  const PHASE_BY_STEP: Phase[] = [
+    'upload', 'configure', 'analyze', 'moments', 'pick',
+    'generate', 'review', 'done',
+  ];
+
+  function jumpTo(step: number) {
+    // Manual navigation pauses auto-advance so browsing doesn't bounce away.
+    autoFlow.current = false;
+    setError(null);
+    setPhase(PHASE_BY_STEP[step]);
   }
 
   /* ── Render helpers ─────────────────────────────────────────────────────── */
@@ -792,7 +848,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
       />
 
       <Card>
-        <Stepper phase={phase} recapMode={mode === 'recap'} hasSource={source != null} />
+        <Stepper phase={phase} hasSource={source != null}
+          flags={stepFlags} onJump={jumpTo} />
       </Card>
 
       <div className="wizard">
@@ -1068,6 +1125,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
             ) : (
               <Loading label="Queuing analysis…" />
             )}
+            {analysis.data && !analysis.data.stages.some(
+              (s) => s.status === 'PENDING' || s.status === 'RUNNING',
+            ) && (!analysis.data.stages.some((s) => s.status === 'COMPLETED')
+              || analysis.data.stages.some((s) => s.status === 'FAILED')) && (
+              <div className="btn-row" style={{ marginTop: 10 }}>
+                <button onClick={() => void startAnalyze()} disabled={busy}>
+                  Run analysis
+                </button>
+              </div>
+            )}
             {stepError}
           </Card>
         )}
@@ -1094,7 +1161,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </tbody>
               </table>
             ) : (
-              <Loading label="Starting the moments run…" />
+              <>
+                <EmptyState title="No moments run yet"
+                  hint="This video has no highlight-candidate run (an episode-recap run doesn't produce candidates). Start one to rank the best moments." />
+                <div className="btn-row" style={{ marginTop: 10 }}>
+                  <button onClick={() => void startMoments()} disabled={busy}>
+                    Start moments run ({count} candidates, {minS}–{maxS}s)
+                  </button>
+                </div>
+              </>
             )}
             {stepError}
           </Card>
@@ -1107,39 +1182,71 @@ export default function Wizard({ projectId }: { projectId: string }) {
               Tick any number of candidates — one Short is generated per tick.
             </p>
             {candidates.filter((c) => SELECTABLE.has(c.status)).length === 0 ? (
-              <EmptyState title="No candidates to pick"
-                hint="This run has no ranked highlight candidates (e.g. an episode-recap run). Start a new highlights run from the workspace, or generate more recaps there." />
+              <>
+                <EmptyState title="No candidates to pick"
+                  hint="This video has no ranked highlight candidates yet (an episode-recap run doesn't produce any). Run a moments search to rank the best segments, then tick any number of them here." />
+                <div className="btn-row" style={{ marginTop: 10 }}>
+                  <button onClick={() => void startMoments()} disabled={busy || !source}>
+                    Find moments now ({count} candidates, {minS}–{maxS}s)
+                  </button>
+                </div>
+              </>
             ) : (
               <div className="wizard-pick">
-                {candidates
-                  .filter((c) => SELECTABLE.has(c.status))
-                  .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99))
-                  .map((c) => {
+                {(() => {
+                  const pickable = candidates
+                    .filter((c) => SELECTABLE.has(c.status))
+                    .sort((a, b) =>
+                      (b._runAt ?? '').localeCompare(a._runAt ?? '')
+                      || (a.rank ?? 99) - (b.rank ?? 99));
+                  const newest = pickable.length > 0 ? pickable[0]._runAt : null;
+                  const used = new Set([
+                    ...usedCands,
+                    ...Object.values(shortsMap)
+                      .map((s) => s.candidate_id)
+                      .filter(Boolean) as string[],
+                  ]);
+                  let dividerShown = false;
+                  return pickable.map((c) => {
+                    const older = newest != null && c._runAt !== newest;
+                    const showDivider = older && !dividerShown;
+                    if (showDivider) dividerShown = true;
                     const on = selectedIds.includes(c.id);
                     return (
-                      <label key={c.id}
-                        className={`wizard-pick-row${on ? ' selected' : ''}`}>
-                        <input type="checkbox" checked={on}
-                          onChange={(e) => setSelectedIds((prev) =>
-                            e.target.checked
-                              ? [...prev, c.id]
-                              : prev.filter((x) => x !== c.id))} />
-                        <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
-                        <span style={{ minWidth: 110 }}>
-                          {c.final_score != null
-                            ? <ScoreBar value={c.final_score} label="score" />
-                            : '—'}
-                        </span>
-                        <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
-                        <span className="wizard-pick-text">
-                          {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
-                          {c.ai_evaluation?.reasoning && (
-                            <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
-                          )}
-                        </span>
-                      </label>
+                      <Fragment key={c.id}>
+                        {showDivider && (
+                          <div className="hint" style={{ marginTop: 8 }}>
+                            From earlier runs — badged ones already became a
+                            Short; ticking again makes another Short from the
+                            same moment.
+                          </div>
+                        )}
+                        <label
+                          className={`wizard-pick-row${on ? ' selected' : ''}`}>
+                          <input type="checkbox" checked={on}
+                            onChange={(e) => setSelectedIds((prev) =>
+                              e.target.checked
+                                ? [...prev, c.id]
+                                : prev.filter((x) => x !== c.id))} />
+                          <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
+                          <span style={{ minWidth: 110 }}>
+                            {c.final_score != null
+                              ? <ScoreBar value={c.final_score} label="score" />
+                              : '—'}
+                          </span>
+                          <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
+                          {used.has(c.id) && <Chip>Short exists</Chip>}
+                          <span className="wizard-pick-text">
+                            {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
+                            {c.ai_evaluation?.reasoning && (
+                              <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
+                            )}
+                          </span>
+                        </label>
+                      </Fragment>
                     );
-                  })}
+                  });
+                })()}
               </div>
             )}
             {stepError}
@@ -1148,6 +1255,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 disabled={busy || selectedIds.length === 0}>
                 {busy ? 'Starting…'
                   : `Generate ${selectedIds.length || ''} Short${selectedIds.length === 1 ? '' : 's'}`}
+              </button>
+              <button className="ghost" onClick={() => void startMoments()}
+                disabled={busy || !source}
+                title="Run a fresh moments search; its candidates are added below">
+                Find more moments
               </button>
               <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
                 Save and exit
@@ -1209,7 +1321,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </div>
             )}
             {!activeShort ? (
-              <Loading label="Checking your Shorts…" />
+              idsKey && idsKey.split(',').every((id) => shortsMap[id]) ? (
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Every Short in this flow is already reviewed. Jump to
+                  <strong> Pick</strong> on the timeline to generate more, or
+                  save and exit.
+                </p>
+              ) : (
+                <Loading label="Checking your Shorts…" />
+              )
             ) : (
               <>
                 {reviewable.length > 1 && (
