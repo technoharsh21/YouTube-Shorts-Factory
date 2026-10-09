@@ -70,6 +70,12 @@ class GenerationConfig(BaseModel):
     #: "en_US-ryan-high"). Resolved against the voices directory at the API
     #: boundary — unknown voices are a 422, never a silent fallback.
     narration_voice: str | None = None
+    #: Language the narration script (and therefore the burned captions)
+    #: must be written in — e.g. "en", "hi". Merged into the short's stored
+    #: ``requirements.language``, which the narration + director prompts
+    #: already read. Unset keeps the historical "en".
+    output_language: str | None = Field(
+        default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
     #: Speaking-rate multiplier: 1.0 = normal, 1.25 = 25% faster. Mapped to
     #: Piper ``--length-scale`` (inverse) AND the timing words-per-minute so
     #: narration budget and audio stay coherent.
@@ -123,6 +129,8 @@ class GenerationConfig(BaseModel):
             updates["tone"] = self.tone
         if self.custom_instruction is not None:
             updates["custom_instruction"] = self.custom_instruction
+        if self.output_language is not None:
+            updates["language"] = self.output_language
         # Keep min/max coherent when only one bound is provided — the stored
         # requirements must stay ShortRequirements-valid (min < max).
         if "min_duration_s" in updates and "max_duration_s" not in updates:
@@ -195,6 +203,11 @@ class VoiceInfo(BaseModel):
     id: str
     label: str
     is_default: bool = False
+    #: Base language code of the voice ("en", "hi", ...) — from the voice
+    #: sidecar, falling back to the id prefix (``hi_IN-…`` → ``hi``).
+    language: str = ""
+    #: Piper voice quality parsed from the id suffix (high/medium/low).
+    quality: str = ""
     #: Server-local model file. Excluded from API responses (never exposed).
     path: Path | None = Field(default=None, exclude=True)
 
@@ -219,6 +232,8 @@ def available_voices(settings: "Settings") -> list[VoiceInfo]:
         voices[vid] = VoiceInfo(
             id=vid,
             label=_voice_label(path, vid),
+            language=_voice_language(path, vid),
+            quality=_voice_quality(vid),
             path=path.resolve(),
             is_default=(default_path is not None
                         and str(path.resolve())
@@ -227,12 +242,38 @@ def available_voices(settings: "Settings") -> list[VoiceInfo]:
     return sorted(voices.values(), key=lambda v: v.id)
 
 
-def _voice_label(path: Path, vid: str) -> str:
+def _voice_sidecar_doc(path: Path) -> dict:
+    """Parsed ``<voice>.onnx.json`` sidecar ({} when missing/unparsable)."""
     meta = path.with_suffix("").with_suffix(".onnx.json")
     try:
         import json
 
-        doc = json.loads(meta.read_text(encoding="utf-8"))
+        return json.loads(meta.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — metadata is best-effort
+        return {}
+
+
+def _voice_language(path: Path, vid: str) -> str:
+    doc = _voice_sidecar_doc(path)
+    lang = doc.get("language")
+    if isinstance(lang, str) and lang:
+        return lang.split("_", 1)[0].split("-", 1)[0].lower()
+    # Fallback: Piper voice ids start with the language ("hi_IN-x-medium").
+    head = vid.split("_", 1)[0].split("-", 1)[0]
+    return head.lower() if 2 <= len(head) <= 3 else ""
+
+
+def _voice_quality(vid: str) -> str:
+    low = vid.lower()
+    for q in ("high", "medium", "low", "x_low"):
+        if low.endswith(q):
+            return "x-low" if q == "x_low" else q
+    return ""
+
+
+def _voice_label(path: Path, vid: str) -> str:
+    doc = _voice_sidecar_doc(path)
+    try:
         spec = doc.get("audio", {}).get("speaker", {})
         name = spec.get("name") or vid
         qual = ""
@@ -260,6 +301,48 @@ def resolve_voice_model(settings: "Settings", voice_id: str) -> VoiceInfo:
     raise GenerationConfigError(
         f"unknown narration voice {voice_id!r}; available: "
         + ", ".join(v.id for v in available_voices(settings)) or "none")
+
+
+# ────────────────────────────────────────────────────────────────────────────
+# Language display names
+# ────────────────────────────────────────────────────────────────────────────
+
+#: Base language code → human name. Covers the Piper voices we ship/offer;
+#: unknown codes fall back to the bare code (the LLM prompt still gets a
+#: machine-readable value).
+LANGUAGE_NAMES: dict[str, str] = {
+    "en": "English",
+    "hi": "Hindi",
+    "mr": "Marathi",
+    "gu": "Gujarati",
+    "bn": "Bengali",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "pa": "Punjabi",
+    "ur": "Urdu",
+    "ar": "Arabic",
+    "de": "German",
+    "es": "Spanish",
+    "fr": "French",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "ja": "Japanese",
+    "zh": "Chinese",
+}
+
+
+def language_label(code: str) -> str:
+    """Human name for a base language code ("hi" → "Hindi"); raw if unknown."""
+    return LANGUAGE_NAMES.get(code.lower(), code)
+
+
+def language_display(code: str) -> str:
+    """Prompt-friendly display ("hi" → "Hindi (hi)") — unambiguous for LLMs."""
+    name = language_label(code)
+    return f"{name} ({code})" if name != code else code
 
 
 # ────────────────────────────────────────────────────────────────────────────

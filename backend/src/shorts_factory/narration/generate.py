@@ -20,6 +20,7 @@ from typing import Any
 from ..ai.providers import LLMProvider, ProviderError
 from ..ai.registry import NARRATE_PROMPT_PATH, PromptSpec, load_prompt
 from ..ai.schemas import NarrationResponse, extract_json_object
+from ..generation import language_display
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..logging_setup import get_logger
@@ -75,7 +76,9 @@ def _build_payload(
         },
         "requirements": {
             "tone": requirements.tone or "",
-            "language": requirements.language,
+            # Human-readable ("Hindi (hi)") so the model never has to guess
+            # what an ISO code means for the OUTPUT language.
+            "language": language_display(requirements.language),
             "subject": requirements.subject or "",
             "topic": requirements.topic or "",
             "custom_instruction": requirements.custom_instruction or "",

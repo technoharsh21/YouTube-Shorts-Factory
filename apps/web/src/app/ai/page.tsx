@@ -1,7 +1,7 @@
 'use client';
 
-import type { ReactNode } from 'react';
-import { useApi } from '@/lib/api';
+import { useState, type ReactNode } from 'react';
+import { uploadWithProgress, useApi } from '@/lib/api';
 import {
   Badge,
   Card,
@@ -137,6 +137,128 @@ const capsSatisfied = (
   required: string[],
   available: string[],
 ): boolean => required.every((c) => available.includes(c));
+
+/* ── narration voices (installed + user-uploaded Piper models) ─────────── */
+
+type VoiceRow = {
+  id: string;
+  label: string;
+  is_default: boolean;
+  language?: string;
+  quality?: string;
+};
+
+function VoicesCard() {
+  const voices = useApi<VoiceRow[]>('/render/voices');
+  const [modelFile, setModelFile] = useState<File | null>(null);
+  const [sidecarFile, setSidecarFile] = useState<File | null>(null);
+  const [replace, setReplace] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  async function upload() {
+    if (!modelFile) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    const form = new FormData();
+    form.append('model_file', modelFile, modelFile.name);
+    if (sidecarFile) form.append('config_file', sidecarFile, sidecarFile.name);
+    try {
+      await uploadWithProgress(
+        `/render/voices${replace ? '?replace=true' : ''}`,
+        form,
+        (sent, total) =>
+          setProgress(`${Math.round((sent / Math.max(total, 1)) * 100)}%`),
+      );
+      setDone(`Voice installed from ${modelFile.name}.`);
+      setModelFile(null);
+      setSidecarFile(null);
+      setProgress(null);
+      void voices.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Upload failed.');
+      setProgress(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Narration voices">
+      {voices.loading && voices.data === null ? <Loading /> : null}
+      {voices.error && voices.data === null ? (
+        <ErrorState error={voices.error} onRetry={() => void voices.refresh()} />
+      ) : null}
+      {voices.data && (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th>Voice</th>
+                <th>Id</th>
+                <th>Language</th>
+                <th>Quality</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {voices.data.map((v) => (
+                <tr key={v.id}>
+                  <td>{v.label}</td>
+                  <td className="mono">{v.id}</td>
+                  <td>{v.language ? v.language.toUpperCase() : '—'}</td>
+                  <td>{v.quality ? humanize(v.quality) : '—'}</td>
+                  <td>
+                    {v.is_default ? (
+                      <Badge status="READY" label="Server default" />
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ marginTop: 12 }}>
+            <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
+              Add a Piper voice (*.onnx model + its matching *.onnx.json
+              sidecar — e.g. any voice from the Piper voice gallery). It
+              appears in every generation form immediately.
+            </div>
+            <div className="btn-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <input type="file" accept=".onnx"
+                aria-label="Piper voice model (.onnx)"
+                onChange={(e) => setModelFile(e.target.files?.[0] ?? null)} />
+              <input type="file" accept=".json"
+                aria-label="Voice config sidecar (.onnx.json)"
+                onChange={(e) => setSidecarFile(e.target.files?.[0] ?? null)} />
+              <label className="muted" style={{ alignSelf: 'center', fontSize: 12 }}>
+                <input type="checkbox" checked={replace}
+                  onChange={(e) => setReplace(e.target.checked)} />{' '}
+                replace existing
+              </label>
+              <button onClick={() => void upload()}
+                disabled={busy || !modelFile}>
+                {busy ? `Adding…${progress ? ` ${progress}` : ''}` : 'Add voice'}
+              </button>
+            </div>
+            {error && (
+              <div style={{ color: 'var(--err)', marginTop: 8, fontSize: 13 }}>
+                {error}
+              </div>
+            )}
+            {done && (
+              <div className="muted" style={{ marginTop: 8, fontSize: 13 }}>
+                {done}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </Card>
+  );
+}
 
 export default function AiPage() {
   const providers = useApi<ProviderInfo[]>('/ai/providers');
@@ -391,6 +513,10 @@ export default function AiPage() {
             />
           )}
         </FetchCard>
+      </div>
+
+      <div className="section-gap">
+        <VoicesCard />
       </div>
 
     </>

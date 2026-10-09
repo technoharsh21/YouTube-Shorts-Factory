@@ -529,3 +529,105 @@ def test_no_config_flow_still_default(tmp_path: Path, source6s: Path,
         assert row["status"] == "completed"
         assert GENERATION_KEY not in (row.get("requirements") or {})
         assert row["output_path"] and Path(row["output_path"]).is_file()
+
+
+# ── 5. Output language + voice language metadata (multi-language narration) ──
+
+
+def test_output_language_merges_into_requirements() -> None:
+    cfg = GenerationConfig(output_language="hi")
+    merged = cfg.merged_requirements({"language": "en"})
+    assert merged["language"] == "hi"
+    assert merged[GENERATION_KEY]["output_language"] == "hi"
+    # Unset keeps stored requirements untouched (byte-identical old flows).
+    plain = GenerationConfig().merged_requirements({"language": "en"})
+    assert plain["language"] == "en"
+    assert "output_language" not in plain[GENERATION_KEY]
+    for bad in ("HINDI!", "englishx", "h"):
+        with pytest.raises(ValidationError):
+            GenerationConfig(output_language=bad)
+
+
+def test_voice_language_and_quality(tmp_path: Path) -> None:
+    import json as _json
+
+    root = tmp_path / "voices2"
+    root.mkdir()
+    (root / "hi_IN-priya-medium.onnx").write_bytes(b"\x00" * 2048)
+    (root / "hi_IN-priya-medium.onnx.json").write_text(
+        _json.dumps({"language": "hi_IN",
+                     "audio": {"speaker": {"name": "priya"}}}))
+    (root / "und_SID-nameless-low.onnx").write_bytes(b"\x00" * 2048)
+    s = Settings(_env_file=None, app_env="test",
+                 db_path=tmp_path / "db" / "t.db",
+                 media_root=tmp_path / "media", temp_dir=tmp_path / "tmp",
+                 piper_voices_dir=root)
+    voices = {v.id: v for v in available_voices(s)}
+    assert voices["hi_IN-priya-medium"].language == "hi"
+    assert voices["hi_IN-priya-medium"].quality == "medium"
+    assert "priya" in voices["hi_IN-priya-medium"].label
+    # No sidecar → id-prefix fallback for language, suffix for quality.
+    assert voices["und_SID-nameless-low"].language == "und"
+    assert voices["und_SID-nameless-low"].quality == "low"
+
+
+def _upload_voice(client: TestClient, vid: str = "hi_IN-up-medium",
+                  *, sidecar: bool = True, bad_name: bool = False,
+                  params: dict | None = None):
+    onnx = b"\x00" * 4096
+    files = {"model_file": (f"{vid}.onnx", onnx, "application/octet-stream")}
+    if sidecar:
+        import json as _json
+        cfg = _json.dumps({"language": "hi_IN",
+                           "audio": {"speaker": {"name": vid}}})
+        cfg_name = "mismatch.onnx.json" if bad_name else f"{vid}.onnx.json"
+        files["config_file"] = (cfg_name, cfg.encode(), "application/json")
+    return client.post("/render/voices", files=files, params=params or {})
+
+
+def test_voice_upload_endpoint(client: TestClient) -> None:
+    res = _upload_voice(client)
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["id"] == "hi_IN-up-medium"
+    assert body["language"] == "hi" and body["quality"] == "medium"
+    ids = {v["id"] for v in client.get("/render/voices").json()}
+    assert "hi_IN-up-medium" in ids
+    langs = {l["code"] for l in
+             client.get("/generation/config-options").json()["languages"]}
+    assert {"en", "hi"} <= langs
+    # Collision without replace is rejected; with replace it works.
+    assert _upload_voice(client).status_code == 422
+    assert _upload_voice(client,
+                         params={"replace": "true"}).status_code == 201
+    # Wrong extension → 422 and nothing installed.
+    bad = client.post("/render/voices",
+                      files={"model_file": ("evil.txt", b"x" * 4096,
+                                            "text/plain")})
+    assert bad.status_code == 422
+    assert "evil" not in {v["id"] for v in client.get("/render/voices").json()}
+    # Mismatched sidecar name → 422, model not left behind.
+    mismatch = _upload_voice(client, vid="hi_IN-mismatch-medium",
+                             bad_name=True)
+    assert mismatch.status_code == 422
+    assert ("hi_IN-mismatch-medium" not in
+            {v["id"] for v in client.get("/render/voices").json()})
+    # Traversal in the filename is sanitised to the basename, never written
+    # outside the voices dir.
+    trav = client.post("/render/voices",
+                       files={"model_file": ("../../../evil2.onnx",
+                                             b"\x00" * 4096,
+                                             "application/octet-stream")})
+    assert trav.status_code == 201
+    assert trav.json()["id"] == "evil2"
+    # Empty/truncated model → 422.
+    tiny = client.post("/render/voices",
+                       files={"model_file": ("tiny.onnx", b"x", "x")})
+    assert tiny.status_code == 422
+
+
+def test_config_options_lists_languages(client: TestClient) -> None:
+    body = client.get("/generation/config-options").json()
+    assert any(l["code"] == "en" and l["label"] == "English"
+               for l in body["languages"])
+    assert body["defaults"]["output_language"] == "en"

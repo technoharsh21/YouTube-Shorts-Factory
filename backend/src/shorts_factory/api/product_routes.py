@@ -8,10 +8,13 @@ renders as zero/empty, never fabricated.
 
 from __future__ import annotations
 
+import json
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -302,6 +305,8 @@ class VoiceSchema(BaseModel):
     id: str
     label: str
     is_default: bool
+    language: str = ""
+    quality: str = ""
 
 
 @router.get("/render/voices", response_model=list[VoiceSchema])
@@ -312,8 +317,125 @@ def render_voices() -> list[VoiceSchema]:
                             "settings not ready")
     from ..generation import available_voices
 
-    return [VoiceSchema(id=v.id, label=v.label, is_default=v.is_default)
+    return [VoiceSchema(id=v.id, label=v.label, is_default=v.is_default,
+                        language=v.language, quality=v.quality)
             for v in available_voices(_settings)]
+
+
+# ─── User-installable narration voices ───────────────────────────────────────
+
+#: Upper bound for an uploaded Piper model file (voices are 8–200 MB in
+#: practice; anything bigger is a mistake, not a voice).
+_MAX_VOICE_MODEL_BYTES = 1 << 30
+
+
+def _safe_voice_name(raw: str | None, *, expected: str | None = None) -> str:
+    """Sanitise an uploaded voice filename to a safe basename."""
+    name = Path(raw or "").name.strip()
+    name = "".join(c for c in name if c.isprintable())[:200]
+    if not name or name.startswith("."):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "invalid voice file name")
+    if expected is not None and name != expected:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"config file must be named {expected!r} to match the model")
+    return name
+
+
+async def _write_upload_limited(upload: UploadFile, dest: Path,
+                                limit: int) -> int:
+    """Stream an upload to ``dest.part`` (atomic rename after), capped."""
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    written = 0
+    try:
+        with tmp.open("wb") as fh:
+            while chunk := await upload.read(1 << 20):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        f"voice file exceeds {_MAX_VOICE_MODEL_BYTES} bytes")
+                fh.write(chunk)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return written
+
+
+@router.post("/render/voices", response_model=VoiceSchema,
+             status_code=status.HTTP_201_CREATED)
+async def add_render_voice(
+    model_file: UploadFile = File(
+        ..., description="Piper voice model (*.onnx)"),
+    config_file: UploadFile | None = File(
+        default=None, description="matching *.onnx.json sidecar (required "
+        "for correct phonemization; recommended)"),
+    replace: bool = False,
+) -> VoiceSchema:
+    """Install a user-provided Piper voice.
+
+    The pair lands in ``piper_voices_dir`` and immediately appears in
+    ``GET /render/voices`` / the generation form. Names are sanitised to
+    basenames, extensions are allow-listed, the sidecar must parse and match
+    the model name, and an existing voice is only overwritten with
+    ``replace=true``. Server paths are never echoed back.
+    """
+    if _settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "settings not ready")
+    from ..generation import available_voices
+
+    model_name = _safe_voice_name(model_file.filename)
+    if not model_name.endswith(".onnx"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "voice model must be a *.onnx file")
+    voice_id = model_name[: -len(".onnx")]
+    root = _settings.piper_voices_dir
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    root.mkdir(parents=True, exist_ok=True)
+    model_path = root / model_name
+    sidecar_path = root / f"{voice_id}.onnx.json"
+    if (model_path.exists() or sidecar_path.exists()) and not replace:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"voice {voice_id!r} is already installed; "
+            "re-upload with replace=true to overwrite")
+
+    written_paths: list[Path] = []
+    try:
+        size = await _write_upload_limited(
+            model_file, model_path, _MAX_VOICE_MODEL_BYTES)
+        written_paths.append(model_path)
+        if size < 1024:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "voice model is empty or truncated")
+        if config_file is not None and config_file.filename:
+            _safe_voice_name(config_file.filename,
+                             expected=f"{voice_id}.onnx.json")
+            raw = await config_file.read(4 << 20)
+            try:
+                json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "voice config sidecar is not valid JSON") from exc
+            sidecar_path.write_bytes(raw)
+            written_paths.append(sidecar_path)
+    except HTTPException:
+        for path in written_paths:
+            path.unlink(missing_ok=True)
+        raise
+
+    for voice in available_voices(_settings):
+        if voice.id == voice_id:
+            return VoiceSchema(id=voice.id, label=voice.label,
+                               is_default=voice.is_default,
+                               language=voice.language,
+                               quality=voice.quality)
+    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        "voice was stored but is not loadable")
 
 
 @router.get("/generation/config-options")
@@ -324,7 +446,7 @@ def generation_config_options() -> dict[str, Any]:
     if _settings is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "settings not ready")
-    from ..generation import GenerationConfig, available_voices
+    from ..generation import GenerationConfig, available_voices, language_label
 
     s = _settings
     default_voice = ""
@@ -345,9 +467,12 @@ def generation_config_options() -> dict[str, Any]:
             "narration_volume": p.audio_mix.narration_volume,
             "ducking": p.audio_mix.ducking,
         })
+    langs = sorted({v.language for v in voices if v.language} | {"en"})
+    languages = [{"code": c, "label": language_label(c)} for c in langs]
     return {
         "profiles": presets,
         "voices": [v.model_dump() for v in voices],
+        "languages": languages,
         "defaults": {
             "min_duration_s": s.candidate_min_duration_s,
             "max_duration_s": s.candidate_max_duration_s,
@@ -364,6 +489,7 @@ def generation_config_options() -> dict[str, Any]:
             "source_audio_volume": s.source_audio_volume,
             "narration_audio_volume": s.narration_audio_volume,
             "ai_director_enabled": s.ai_director_enabled,
+            "output_language": "en",
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }

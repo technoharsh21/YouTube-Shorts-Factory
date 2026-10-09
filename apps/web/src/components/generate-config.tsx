@@ -28,6 +28,7 @@ export type GenerationConfig = {
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
   captions_enabled?: boolean;
   narration_voice?: string;
+  output_language?: string;
   speech_rate?: number;
   tone?: string;
   custom_instruction?: string;
@@ -46,11 +47,19 @@ type ProfileOption = {
   ducking: boolean;
 };
 
-type VoiceOption = { id: string; label: string; is_default: boolean };
+type VoiceOption = {
+  id: string;
+  label: string;
+  is_default: boolean;
+  language?: string;
+  quality?: string;
+};
 
 type ConfigOptions = {
   profiles: ProfileOption[];
   voices: VoiceOption[];
+  /** Languages with at least one installed voice (always includes en). */
+  languages?: { code: string; label: string }[];
   defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s'>> & {
     min_duration_s: number;
     max_duration_s: number;
@@ -90,6 +99,7 @@ const DEFAULT_FORM: FormState = {
   render_encoder: 'cpu',
   captions_enabled: false,
   narration_voice: '',
+  output_language: 'en',
   speech_rate: 1,
   tone: '',
   custom_instruction: '',
@@ -119,6 +129,7 @@ export function buildConfig(
   if (form.render_encoder !== d.render_encoder) cfg.render_encoder = form.render_encoder;
   if (form.captions_enabled !== d.captions_enabled) cfg.captions_enabled = form.captions_enabled;
   if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
+  if (form.output_language !== d.output_language) cfg.output_language = form.output_language;
   if (form.speech_rate !== d.speech_rate) cfg.speech_rate = form.speech_rate;
   if (!opts.skipScript) {
     if (form.tone.trim() !== d.tone.trim()) cfg.tone = form.tone.trim();
@@ -154,6 +165,21 @@ export function validateForm(form: FormState): string | null {
     return 'Narration volume must be between 0 and 2.';
   }
   return null;
+}
+
+/** Quality rank for auto-pairing a voice with a language. */
+const QUALITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+/** Best voice for a language: server default first, then quality, then id.
+ *  Empty string = "no voice for this language" (server default applies). */
+export function bestVoiceForLanguage(voices: VoiceOption[], lang: string): string {
+  const match = voices.filter((v) => (v.language ?? '') === lang);
+  if (match.length === 0) return '';
+  match.sort((a, b) =>
+    (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0)
+    || (QUALITY_RANK[a.quality ?? ''] ?? 3) - (QUALITY_RANK[b.quality ?? ''] ?? 3)
+    || a.id.localeCompare(b.id));
+  return match[0].id;
 }
 
 type PanelProps = {
@@ -264,17 +290,55 @@ export function GenerateConfigFields({
         <legend>Narration</legend>
         <div className="grid cols-2">
           <div className="field">
+            <label htmlFor="gc-language">Output language</label>
+            <select id="gc-language" value={form.output_language}
+              onChange={(e) => {
+                const lang = e.target.value;
+                const current = voices.find(
+                  (v) => v.id === form.narration_voice);
+                const currentLang = current?.language
+                  ?? (form.narration_voice ? '' : 'en');
+                const next = { ...form, output_language: lang };
+                // Pair the voice with the language only when the current
+                // voice does not already fit it (explicit choices survive).
+                if (currentLang !== lang) {
+                  next.narration_voice = bestVoiceForLanguage(voices, lang);
+                }
+                onChange(next);
+              }}>
+              {(options?.languages ?? [{ code: 'en', label: 'English' }])
+                .map((l) => (
+                  <option key={l.code} value={l.code}>{l.label}</option>
+                ))}
+            </select>
+            <div className="hint">
+              The narration script, voice and burned captions are produced in
+              this language.
+            </div>
+          </div>
+          <div className="field">
             <label htmlFor="gc-voice">Voice</label>
             <select id="gc-voice" value={form.narration_voice}
               onChange={(e) => set('narration_voice', e.target.value)}>
               <option value="">Server default</option>
               {voices.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.label}{v.is_default ? ' (default)' : ''}
+                  {v.label}{v.language ? ` · ${v.language}` : ''}
+                  {v.is_default ? ' (default)' : ''}
                 </option>
               ))}
             </select>
+            {!voices.some((v) => (v.language ?? '') === form.output_language)
+              && form.output_language !== 'en' && (
+              <div className="hint">
+                No installed voice for this language yet — the server default
+                voice will be used. Add a voice for it under
+                runtime/piper-voices or on the AI and Models page.
+              </div>
+            )}
           </div>
+        </div>
+        <div className="grid cols-2">
           <div className="field">
             <label htmlFor="gc-rate">
               Speaking speed: {form.speech_rate.toFixed(2)}x
