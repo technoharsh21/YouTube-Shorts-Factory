@@ -441,9 +441,36 @@ def get_source(source_id: str) -> SourceVideoResponse:
     return _source_response(src)
 
 
+def _lazy_probe(src: SourceVideo) -> SourceVideo:
+    """Probe a stored source that has no persisted media metadata yet.
+
+    Sources are registered at upload/import time, but ``media_info`` only
+    lands with the ``source.metadata`` analysis stage — so the subtitle-track
+    picker right after an upload would see zero embedded tracks. Probing here
+    (once, then persisted) makes tracks visible immediately. Probe failures
+    fall back to the un-probed source; analysis will report the real error.
+    """
+    if src.media_info or not src.storage_path or _settings is None:
+        return src
+    path = Path(src.storage_path)
+    if not path.is_file():
+        return src
+    from ..media.ffmpeg import FFmpegError, FFmpegService
+
+    try:
+        info = FFmpegService.from_settings(_settings).probe(path)
+    except FFmpegError:
+        return src
+    assert _db is not None
+    return SourceVideoRepository(_db).update_media_info(
+        src.id, media_info=info.to_dict(),
+        duration_s=info.duration_s, size_bytes=info.size_bytes)
+
+
 def _subtitle_choice(src: SourceVideo) -> tuple[
         list[Any], str, SubtitleSelection | None]:
     """(tracks, choice_status, persisted_selection) for one source."""
+    src = _lazy_probe(src)
     from ..subtitles.detect import (
         choice_status,
         detect_subtitle_tracks,
