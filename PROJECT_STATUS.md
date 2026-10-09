@@ -1,10 +1,43 @@
 # Project Status
 
 ## Current Phase
-Full-Episode Story Recap & Reference-Matched Production Quality (COMPLETE)
+Honest Signals & Green Gates (COMPLETE)
 
 ## Current Task
-None. Full-Episode Story Recap mode, Direct Subtitle Extraction, and Reference-Matched Production Quality completed and verified — the application can now ingest any full 20-minute cartoon/episode and generate a high-retention 60–120s story recap Short via a 1-click UI button covering the entire narrative arc (hook, setup, escalating conflict, climax, resolution, moral) with 100% clean voiceover narration (`source_volume = 0.0`), multi-shot montage cuts across the whole episode timeline, punch-in emphasis, and native fast-paced ASS subtitles. Fast subtitle extraction parses embedded SRT/VTT/ASS in under 0.5 seconds. Suite: **1,084 passed, 5 skipped (1,089 total)**; Next.js frontend fully built and verified.
+None. The two P0 findings from `FULL_PRODUCT_AUDIT_REPORT.md` (H1 misleading Dashboard AI health; H2 red ruff/mypy gates claimed green) are fixed and verified against the live API, and CI now runs the static gates so a red gate fails loudly. Suite: **1,128 passed, 5 skipped**; ruff + mypy --strict (137 files) + tsc + Next.js build all clean (fresh run 2026-10-09). Details: `PHASE_HONEST_SIGNALS_REPORT.md`.
+
+## Phase Honest Signals & Green Gates Summary — COMPLETE
+
+Fixed the two P0 audit findings only; no refactors, no features, runtime
+behavior and APIs preserved.
+
+- **H1 — Dashboard AI health honesty** (`api/product_routes.py`):
+  `ai_health` is built from the *configured* providers (same source as
+  `/ai/providers`), not the per-process health tracker map — the API
+  process never runs AI jobs, so its tracker is legitimately empty and
+  the Dashboard falsely showed "No AI providers configured" while Qwen
+  was narrating. Unprobed-but-configured providers now show health
+  `unknown`, never absent. Regression test
+  `test_dashboard_ai_health_configured_not_probed` (`test_phase14_e2e.py`).
+  Live proof: `GET /dashboard` → `ai_health: [{provider: qwen, model:
+  coder, health: unknown}]` while `GET /ai/providers` shows qwen enabled.
+- **H2 — Green gates restored**: `ruff check src tests` → 0 errors
+  (was 21): auto-fixed import-sort/`UP037`/`UP032`; hand-fixed `B008`
+  (module-level `File()` singletons for the voice-upload endpoint),
+  `F821` (`SubtitleSelection` is now a `TYPE_CHECKING` import in
+  `api/routes.py` — the annotation was only lazily valid), and test
+  `F811`/`E741` nits. `mypy src --strict` → 0 errors in 137 files (was
+  3): `generation.py` `_voice_sidecar_doc` typed `dict[str, Any]` with
+  an `isinstance` guard instead of a bare-`dict`/`Any` return.
+- **CI guard**: `.github/workflows/ci.yml` runs `ruff check` and
+  `mypy --strict` on every push/PR (plus web typecheck + build), so
+  "clean" claims can no longer drift red silently. Backend pytest is
+  deliberately NOT in CI (needs host-installed Piper + FFmpeg); it is
+  run locally and the counts below are from a fresh local run.
+- **Verification (fresh, 2026-10-09)**: pytest **1,128 passed, 5
+  skipped** (133 s); ruff clean; mypy --strict clean (137 files);
+  `tsc --noEmit` clean; `next build` exit 0; live API restarted on the
+  fixed code — `/dashboard` AI-health card verified in the browser.
 
 ## Full-Episode Story Recap & Instant Subtitle Extraction — COMPLETE
 

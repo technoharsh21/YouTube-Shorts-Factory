@@ -96,7 +96,7 @@ def _lang_label(language: str | None) -> str | None:
     return _LANG_NAMES.get(language.lower(), language.upper())
 
 
-def detect_subtitle_tracks(source: "SourceVideo") -> list[SubtitleTrack]:
+def detect_subtitle_tracks(source: SourceVideo) -> list[SubtitleTrack]:
     """Embedded streams (from the stored probe) + external sidecar files."""
     tracks: list[SubtitleTrack] = []
     subs = (source.media_info or {}).get("subtitles") or []

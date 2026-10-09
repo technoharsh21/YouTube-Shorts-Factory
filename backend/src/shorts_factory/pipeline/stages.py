@@ -411,8 +411,8 @@ def handle_transcribe(
                 "subtitle tracks ("
                 + ", ".join(f"{t.id} [{t.language or '?'}]"
                             for t in usable)
-                + ") — choose one via POST /sources/{}/subtitle-selection"
-                " (or method=transcription for audio)".format(sid))
+                + f") — choose one via POST /sources/{sid}/subtitle-selection"
+                " (or method=transcription for audio)")
             return
         sel = auto_selection(tracks)
 

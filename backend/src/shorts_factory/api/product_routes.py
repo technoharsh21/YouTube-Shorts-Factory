@@ -214,26 +214,34 @@ def dashboard() -> DashboardResponse:
     activity = activity[:15]
 
     # ── AI provider health (sanitized names only, no credentials) ────────
+    # Built from the *configured* providers (same source as /ai/providers),
+    # never from the per-process health map alone — the API process doesn't
+    # run AI jobs, so its health tracker is legitimately empty until the
+    # worker probes a provider. Unprobed-but-configured = "unknown", not
+    # absent (see audit H1).
     ai_health: list[dict[str, Any]] = []
     try:
         from ..ai.router import get_health_tracker
 
-        health_map = get_health_tracker().get_all_health()
-        model_by_provider: dict[str, str] = {}
+        health_tracker = get_health_tracker()
         if _settings is not None:
-            if _settings.ai_provider and _settings.ai_model:
-                model_by_provider[_settings.ai_provider] = _settings.ai_model
-            if _settings.vlm_provider and _settings.vlm_model:
-                model_by_provider.setdefault(
-                    f"vision:{_settings.vlm_provider}",
-                    _settings.vlm_model)
-        for provider, health in sorted(health_map.items()):
-            ai_health.append({
-                "provider": provider,
-                "model": model_by_provider.get(provider),
-                "health": health.value,
-                "error": None,
-            })
+            if _settings.ai_provider and _settings.ai_provider not in (
+                    "none", ""):
+                ai_health.append({
+                    "provider": _settings.ai_provider,
+                    "model": _settings.ai_model or None,
+                    "health": health_tracker.get_health(
+                        _settings.ai_provider).value,
+                    "error": None,
+                })
+            if _settings.vlm_enabled and _settings.vlm_provider:
+                ai_health.append({
+                    "provider": f"vlm-{_settings.vlm_provider}",
+                    "model": _settings.vlm_model or None,
+                    "health": health_tracker.get_health(
+                        _settings.vlm_provider).value,
+                    "error": None,
+                })
     except Exception as exc:  # pragma: no cover — health is best-effort
         log.debug("ai health unavailable", extra={"context": {
             "error": str(exc)[:120]}})
@@ -363,14 +371,20 @@ async def _write_upload_limited(upload: UploadFile, dest: Path,
     return written
 
 
+#: FastAPI metadata lives at module scope so the defaults are singletons
+#: (ruff B008: no function calls in argument defaults).
+_VOICE_MODEL_FILE = File(..., description="Piper voice model (*.onnx)")
+_VOICE_CONFIG_FILE = File(
+    default=None,
+    description="matching *.onnx.json sidecar (required for correct "
+    "phonemization; recommended)")
+
+
 @router.post("/render/voices", response_model=VoiceSchema,
              status_code=status.HTTP_201_CREATED)
 async def add_render_voice(
-    model_file: UploadFile = File(
-        ..., description="Piper voice model (*.onnx)"),
-    config_file: UploadFile | None = File(
-        default=None, description="matching *.onnx.json sidecar (required "
-        "for correct phonemization; recommended)"),
+    model_file: UploadFile = _VOICE_MODEL_FILE,
+    config_file: UploadFile | None = _VOICE_CONFIG_FILE,
     replace: bool = False,
 ) -> VoiceSchema:
     """Install a user-provided Piper voice.

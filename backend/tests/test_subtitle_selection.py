@@ -423,8 +423,7 @@ def test_transcribe_hard_stops_on_unchosen_multiple(
 def test_transcribe_uses_explicit_embedded_track(
         pdeps, db, proj, subbed_mkv) -> None:
     from shorts_factory.db.repos import ArtifactRepository, SourceVideoRepository
-    from shorts_factory.pipeline.stages import (
-        ARTIFACT_KIND, handle_transcribe)
+    from shorts_factory.pipeline.stages import ARTIFACT_KIND, handle_transcribe
     from shorts_factory.subtitles.detect import SubtitleSelection, find_track
 
     src = _seed_video(db, pdeps, subbed_mkv, proj)
@@ -456,9 +455,8 @@ def test_transcribe_uses_explicit_embedded_track(
 
 def test_transcribe_external_sidecar_auto(
         pdeps, db, proj, subbed_mkv, tmp_path) -> None:
-    from shorts_factory.pipeline.stages import (
-        ARTIFACT_KIND, handle_transcribe)
     from shorts_factory.db.repos import ArtifactRepository
+    from shorts_factory.pipeline.stages import ARTIFACT_KIND, handle_transcribe
 
     video = tmp_path / "sidecar-src.mkv"
     shutil.copy(subbed_mkv, video)

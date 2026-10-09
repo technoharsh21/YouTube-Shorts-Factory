@@ -6,7 +6,7 @@ import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
@@ -17,7 +17,6 @@ from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..config import Settings
 from ..db.database import Database
-from ..generation import GenerationConfig, GenerationConfigError
 from ..db.repos import (
     AiJobRepository,
     ArtifactRepository,
@@ -27,6 +26,7 @@ from ..db.repos import (
     ShortRepository,
     SourceVideoRepository,
 )
+from ..generation import GenerationConfig, GenerationConfigError
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
 from ..media.ingest import (
@@ -86,6 +86,9 @@ from .schemas import (
     SubtitleSelectionCreate,
     VersionInfo,
 )
+
+if TYPE_CHECKING:
+    from ..subtitles.detect import SubtitleSelection
 
 log = get_logger("api")
 _router = APIRouter()

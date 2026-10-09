@@ -1,0 +1,52 @@
+name: CI
+
+# Static-quality gates. `PROJECT_STATUS.md` claims these are green; this
+# workflow is what makes a red gate fail loudly instead of drifting
+# (audit H2: ruff/mypy were red while the doc claimed clean).
+# The backend pytest suite is NOT here on purpose: it needs host-installed
+# Piper voices + FFmpeg binaries that GitHub runners don't provide, so a CI
+# pytest job would false-fail. Run it locally (see PROJECT_STATUS.md).
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend-static:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend + dev tools
+        run: |
+          uv venv
+          uv pip install -e ".[dev]"
+      - name: Ruff
+        run: uv run ruff check src tests
+      - name: Mypy (strict)
+        run: uv run mypy src --strict
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm web:typecheck
+      - name: Build
+        run: pnpm web:build

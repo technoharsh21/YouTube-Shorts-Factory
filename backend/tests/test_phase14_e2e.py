@@ -498,6 +498,30 @@ def test_product_routes_api(tmp_path: Path) -> None:
             assert banned not in text
 
 
+def test_dashboard_ai_health_configured_not_probed(tmp_path: Path) -> None:
+    """Audit H1: a configured provider must appear on the dashboard even when
+    the API process never executed an AI request (health tracker is per-
+    process and only the worker probes providers). Unprobed health = unknown,
+    never "no providers configured"."""
+    from shorts_factory.ai.router import get_health_tracker
+
+    get_health_tracker().reset()
+    settings = make_settings(tmp_path / "aihealth",
+                             ai_provider="qwen", ai_model="qwen-test")
+    with TestClient(_create_app(settings)) as client:
+        providers = client.get("/ai/providers").json()
+        assert [p["name"] for p in providers] == ["qwen"]
+        health = client.get("/ai/health").json()
+        assert health[0]["health"] == "unknown"
+        body = client.get("/dashboard").json()
+        assert body["ai_health"] == [{
+            "provider": "qwen",
+            "model": "qwen-test",
+            "health": "unknown",
+            "error": None,
+        }]
+
+
 def _create_app(settings: Settings) -> Any:
     from shorts_factory.api.main import create_app
     return create_app(settings)

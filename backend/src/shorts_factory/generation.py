@@ -149,7 +149,7 @@ class GenerationConfig(BaseModel):
 
     # ── Settings merge (the knobs that actually reach the render) ───────
 
-    def apply_to(self, settings: "Settings") -> "Settings":
+    def apply_to(self, settings: Settings) -> Settings:
         """Return a copy of ``settings`` with this config's set fields.
 
         Pure data operation (no validation side-effects): every target
@@ -212,7 +212,7 @@ class VoiceInfo(BaseModel):
     path: Path | None = Field(default=None, exclude=True)
 
 
-def available_voices(settings: "Settings") -> list[VoiceInfo]:
+def available_voices(settings: Settings) -> list[VoiceInfo]:
     """Piper voices on disk (``piper_voices_dir`` + the configured default)."""
     voices: dict[str, VoiceInfo] = {}
     default_path = (str(settings.piper_model) if settings.piper_model
@@ -242,13 +242,14 @@ def available_voices(settings: "Settings") -> list[VoiceInfo]:
     return sorted(voices.values(), key=lambda v: v.id)
 
 
-def _voice_sidecar_doc(path: Path) -> dict:
+def _voice_sidecar_doc(path: Path) -> dict[str, Any]:
     """Parsed ``<voice>.onnx.json`` sidecar ({} when missing/unparsable)."""
     meta = path.with_suffix("").with_suffix(".onnx.json")
     try:
         import json
 
-        return json.loads(meta.read_text(encoding="utf-8"))
+        doc = json.loads(meta.read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
     except Exception:  # noqa: BLE001 — metadata is best-effort
         return {}
 
@@ -286,7 +287,7 @@ def _voice_label(path: Path, vid: str) -> str:
         return vid
 
 
-def resolve_voice_model(settings: "Settings", voice_id: str) -> VoiceInfo:
+def resolve_voice_model(settings: Settings, voice_id: str) -> VoiceInfo:
     """Resolve a voice id to an existing on-disk model, loudly.
 
     Raises :class:`GenerationConfigError` for unknown ids — the API turns

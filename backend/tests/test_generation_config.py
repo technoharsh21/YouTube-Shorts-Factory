@@ -25,8 +25,6 @@ from pydantic import ValidationError
 
 from shorts_factory.api.main import create_app
 from shorts_factory.config import Settings
-# Fixtures + harness live in the core E2E module (same tests dir).
-from test_phase_core_e2e import fake_whisper, source6s  # noqa: F401
 from shorts_factory.generation import (
     GENERATION_KEY,
     GenerationConfig,
@@ -35,6 +33,9 @@ from shorts_factory.generation import (
     generation_from_requirements,
     resolve_voice_model,
 )
+
+# Fixtures + harness live in the core E2E module (same tests dir).
+from test_phase_core_e2e import fake_whisper, source6s  # noqa: F401
 
 VOICE_A = "en_US-alpha-test"
 VOICE_B = "en_US-beta-test"
@@ -466,15 +467,14 @@ def test_episode_recap_config_lands_without_duration(
 
 
 def test_different_configs_produce_different_mp4s(
-    tmp_path: Path, source6s: Path, fake_whisper: None,
+    tmp_path: Path, source6s: Path, fake_whisper: None,  # noqa: F811 — fixtures
 ) -> None:
     """Same candidate, two configs → different render fingerprints AND
     different MP4 bytes. Real piper + real FFmpeg through the real pipeline.
     """
-    from test_phase_core_e2e import _drain, run_flow
-
     from shorts_factory.db.repos import CandidateRunRepository, ShortRepository
     from shorts_factory.pipeline.shorts import enqueue_short
+    from test_phase_core_e2e import _drain, run_flow
 
     ctx = run_flow(tmp_path / "flow", source6s)  # baseline flow
     shorts_repo = ShortRepository(ctx.db)
@@ -515,8 +515,9 @@ def test_different_configs_produce_different_mp4s(
     assert a["requirements"][GENERATION_KEY]["source_audio_volume"] == 0.0
 
 
-def test_no_config_flow_still_default(tmp_path: Path, source6s: Path,
-                                      fake_whisper: None) -> None:
+def test_no_config_flow_still_default(
+    tmp_path: Path, source6s: Path, fake_whisper: None,  # noqa: F811 — fixtures
+) -> None:
     """Sanity guard: with no config anywhere the flow completes exactly as
     before (defaults untouched)."""
     from test_phase_core_e2e import run_flow  # noqa: F401  (fixture source)
@@ -593,7 +594,7 @@ def test_voice_upload_endpoint(client: TestClient) -> None:
     assert body["language"] == "hi" and body["quality"] == "medium"
     ids = {v["id"] for v in client.get("/render/voices").json()}
     assert "hi_IN-up-medium" in ids
-    langs = {l["code"] for l in
+    langs = {lang["code"] for lang in
              client.get("/generation/config-options").json()["languages"]}
     assert {"en", "hi"} <= langs
     # Collision without replace is rejected; with replace it works.
@@ -628,6 +629,6 @@ def test_voice_upload_endpoint(client: TestClient) -> None:
 
 def test_config_options_lists_languages(client: TestClient) -> None:
     body = client.get("/generation/config-options").json()
-    assert any(l["code"] == "en" and l["label"] == "English"
-               for l in body["languages"])
+    assert any(lang["code"] == "en" and lang["label"] == "English"
+               for lang in body["languages"])
     assert body["defaults"]["output_language"] == "en"
