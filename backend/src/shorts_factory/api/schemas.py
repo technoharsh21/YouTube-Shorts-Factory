@@ -266,9 +266,11 @@ class ShortCreate(BaseModel):
 
 
 class EpisodeRecapCreate(BaseModel):
-    """Request a full-episode story recap short (60-120s)."""
+    """Request a full-episode story recap short (30-180s) with optional intro/outro trimming."""
 
     duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
+    intro_skip_s: float = Field(default=0.0, ge=0.0)
+    outro_skip_s: float = Field(default=0.0, ge=0.0)
     custom_instruction: str = ""
     #: Optional style/narration/audio choices (same form as single Shorts
     #: and batches). Recap duration is carried by ``duration_s``; duration

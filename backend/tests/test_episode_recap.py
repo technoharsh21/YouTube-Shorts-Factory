@@ -77,3 +77,31 @@ def test_episode_recap_preset_has_zero_source_audio() -> None:
     assert preset.audio_mix.narration_volume == 1.0
     assert preset.caption_profile.enabled is True
     assert preset.caption_profile.bottom_margin_px == 480
+
+
+def test_generate_episode_recap_candidate_with_intro_outro_skip() -> None:
+    tx = _sample_transcript()
+    sc = _sample_scenes()
+
+    # Skip first 100s (intro) and last 100s (outro/credits)
+    cand = generate_episode_recap_candidate(
+        transcript=tx,
+        scenes=sc,
+        source_id="src_123",
+        project_id="proj_123",
+        source_sha256="a" * 64,
+        target_duration_s=60.0,
+        intro_skip_s=100.0,
+        outro_skip_s=100.0,
+    )
+
+    assert cand.generation_method == "episode_recap"
+    assert cand.start_s == 100.0
+    assert cand.end_s == 1100.0
+    assert cand.duration_s == 60.0
+    # s1 (10-20s) and s4 (1100-1150s) are excluded; only s2 (250-270s) and s3 (600-620s) remain
+    assert cand.transcript_segment_ids == ["s2", "s3"]
+    assert "Nobita finds an odd hammer." not in cand.text
+    assert "Doraemon warns not to abuse it." in cand.text
+    assert cand.generation_config["intro_skip_s"] == 100.0
+    assert cand.generation_config["outro_skip_s"] == 100.0

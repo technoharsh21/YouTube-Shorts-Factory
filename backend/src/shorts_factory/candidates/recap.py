@@ -22,9 +22,14 @@ def generate_episode_recap_candidate(
     project_id: str,
     source_sha256: str,
     target_duration_s: float = 75.0,
+    intro_skip_s: float = 0.0,
+    outro_skip_s: float = 0.0,
     run_id: str | None = None,
 ) -> Candidate:
-    """Generate a single episode-recap candidate spanning the entire source."""
+    """Generate a single episode-recap candidate spanning the source.
+
+    Supports optional intro and outro trimming to exclude theme songs and credits.
+    """
     if not transcript.segments:
         raise ValueError("transcript has no segments")
 
@@ -33,14 +38,33 @@ def generate_episode_recap_candidate(
         or (transcript.segments[-1].end if transcript.segments else target_duration_s)
     )
 
-    # Target duration bounded between 60.0s and 120.0s (default 75.0s)
-    duration_s = max(45.0, min(float(target_duration_s), min(120.0, total_source_duration)))
+    # Calculate effective story sampling window
+    eff_start_s = max(0.0, min(float(intro_skip_s), total_source_duration - 10.0))
+    eff_end_s = max(
+        eff_start_s + 10.0, min(total_source_duration, total_source_duration - float(outro_skip_s))
+    )
 
-    seg_ids = [s.id for s in transcript.segments]
-    scene_ids = [sc.id for sc in scenes.scenes] if scenes else []
+    # Filter transcript segments and scenes strictly overlapping [eff_start_s, eff_end_s]
+    filtered_segments = [
+        s for s in transcript.segments
+        if (s.end > eff_start_s and s.start < eff_end_s)
+    ]
+    if not filtered_segments:
+        filtered_segments = transcript.segments
 
-    # Chronological excerpt summarizing speech throughout the whole episode
-    full_text = " ".join(s.text for s in transcript.segments)
+    seg_ids = [s.id for s in filtered_segments]
+    scene_ids = (
+        [sc.id for sc in scenes.scenes if (sc.end > eff_start_s and sc.start < eff_end_s)]
+        if scenes
+        else []
+    )
+
+    # Target duration bounded between 30.0s and 180.0s (default 75.0s)
+    window_len = eff_end_s - eff_start_s
+    duration_s = max(30.0, min(float(target_duration_s), min(180.0, window_len)))
+
+    # Chronological excerpt summarizing speech throughout the trimmed story window
+    full_text = " ".join(s.text for s in filtered_segments)
 
     return Candidate(
         candidate_id=f"recap_{uuid.uuid4().hex[:8]}",
@@ -48,8 +72,8 @@ def generate_episode_recap_candidate(
         project_id=project_id,
         source_id=source_id,
         source_sha256=source_sha256,
-        start_s=0.0,
-        end_s=round(total_source_duration, 3),
+        start_s=round(eff_start_s, 3),
+        end_s=round(eff_end_s, 3),
         duration_s=round(duration_s, 3),
         transcript_segment_ids=seg_ids,
         scene_ids=scene_ids,
@@ -58,6 +82,8 @@ def generate_episode_recap_candidate(
         generation_config={
             "mode": "episode_recap",
             "target_duration_s": duration_s,
+            "intro_skip_s": round(eff_start_s, 3),
+            "outro_skip_s": round(total_source_duration - eff_end_s, 3),
             "total_source_duration_s": total_source_duration,
             "segment_count": len(seg_ids),
             "scene_count": len(scene_ids),

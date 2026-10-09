@@ -200,6 +200,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [source, setSource] = useState<Source | null>(null);
   const [mode, setMode] = useState<'highlights' | 'recap'>('highlights');
   const [recapS, setRecapS] = useState(75);
+  const [introSkipS, setIntroSkipS] = useState(0);
+  const [outroSkipS, setOutroSkipS] = useState(0);
   const [count, setCount] = useState(5);
   const [minS, setMinS] = useState(15);
   const [maxS, setMaxS] = useState(60);
@@ -615,6 +617,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
             method: 'POST',
             json: {
               duration_s: recapS,
+              intro_skip_s: introSkipS,
+              outro_skip_s: outroSkipS,
               ...(gen.build({ skipDuration: true }) ? { config: gen.build({ skipDuration: true }) } : {}),
             },
           },
@@ -1037,11 +1041,25 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 the whole episode.
               </label>
               {mode === 'recap' && (
-                <div className="field" style={{ maxWidth: 220 }}>
-                  <label htmlFor="wz-recap">Recap duration (s, 30–180)</label>
-                  <input id="wz-recap" type="number" min={30} max={180} step={5}
-                    value={recapS}
-                    onChange={(e) => setRecapS(Number(e.target.value))} />
+                <div className="grid cols-3" style={{ marginTop: 6, maxWidth: 600 }}>
+                  <div className="field">
+                    <label htmlFor="wz-recap">Recap duration (s)</label>
+                    <input id="wz-recap" type="number" min={30} max={180} step={5}
+                      value={recapS}
+                      onChange={(e) => setRecapS(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wz-intro">Skip intro (s)</label>
+                    <input id="wz-intro" type="number" min={0} max={600} step={5}
+                      value={introSkipS}
+                      onChange={(e) => setIntroSkipS(Number(e.target.value))} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wz-outro">Skip outro (s)</label>
+                    <input id="wz-outro" type="number" min={0} max={600} step={5}
+                      value={outroSkipS}
+                      onChange={(e) => setOutroSkipS(Number(e.target.value))} />
+                  </div>
                 </div>
               )}
               {mode === 'highlights' && (

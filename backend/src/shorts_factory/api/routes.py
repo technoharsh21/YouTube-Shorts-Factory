@@ -708,6 +708,8 @@ def start_episode_recap(
     reqs = {
         "mode": "episode_recap",
         "target_duration_s": req_body.duration_s,
+        "intro_skip_s": req_body.intro_skip_s,
+        "outro_skip_s": req_body.outro_skip_s,
         "custom_instruction": req_body.custom_instruction,
         "narration_preference": "narrated",
     }
@@ -739,6 +741,8 @@ def start_episode_recap(
         transcript=transcript,
         scenes=scenes,
         target_duration_s=req_body.duration_s,
+        intro_skip_s=req_body.intro_skip_s,
+        outro_skip_s=req_body.outro_skip_s,
     )
     cand_repo.insert_many([candidate])
 

@@ -418,15 +418,21 @@ export function GenerateConfigFields({
   );
 }
 
-type ModalProps = {
+export type RecapSettings = {
+  durationS: number;
+  introSkipS: number;
+  outroSkipS: number;
+};
+
+export type ModalProps = {
   title: string;
   confirmLabel: string;
-  /** Extra line under the title (e.g. what the candidate window means). */
   note?: string;
   showDuration?: boolean;
   durationHint?: string;
+  isRecap?: boolean;
   busy?: boolean;
-  onConfirm: (config: GenerationConfig | undefined) => void;
+  onConfirm: (config: GenerationConfig | undefined, recapSettings?: RecapSettings) => void;
   onClose: () => void;
 };
 
@@ -438,6 +444,7 @@ export function GenerateShortModal({
   note,
   showDuration = true,
   durationHint,
+  isRecap = false,
   busy = false,
   onConfirm,
   onClose,
@@ -446,6 +453,9 @@ export function GenerateShortModal({
   const defaults = options.data?.defaults ?? DEFAULT_FORM;
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [synced, setSynced] = useState(false);
+  const [recapDuration, setRecapDuration] = useState<number>(75);
+  const [introSkip, setIntroSkip] = useState<number>(0);
+  const [outroSkip, setOutroSkip] = useState<number>(0);
 
   // Prefill once the real server defaults arrive.
   useEffect(() => {
@@ -471,11 +481,84 @@ export function GenerateShortModal({
           Cannot load generation options — defaults below.
         </p>
       )}
+
+      {isRecap && (
+        <fieldset className="gen-config-group" style={{ marginBottom: 12 }}>
+          <legend>Story Window & Duration</legend>
+          <div className="field" style={{ marginBottom: 10 }}>
+            <label htmlFor="recap-dur">Target Short Duration (seconds)</label>
+            <div className="flex items-center gap-2">
+              <input
+                id="recap-dur"
+                type="number"
+                min={30}
+                max={180}
+                step={5}
+                value={recapDuration}
+                onChange={(e) => setRecapDuration(Math.max(30, Math.min(180, Number(e.target.value) || 30)))}
+                style={{ width: 90 }}
+              />
+              <div className="btn-row" style={{ margin: 0, gap: 4 }}>
+                {[60, 75, 90, 100].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`chip ${recapDuration === d ? 'active' : 'ghost'}`}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      border: recapDuration === d ? '1px solid var(--accent)' : '1px solid var(--border)',
+                      background: recapDuration === d ? 'var(--accent-dim)' : 'transparent',
+                    }}
+                    onClick={() => setRecapDuration(d)}
+                  >
+                    {d}s
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="hint">
+              Target duration for the generated YouTube Short (60–100s recommended).
+            </div>
+          </div>
+
+          <div className="grid cols-2">
+            <div className="field">
+              <label htmlFor="recap-intro">Skip Intro / Opening (seconds)</label>
+              <input
+                id="recap-intro"
+                type="number"
+                min={0}
+                max={600}
+                step={5}
+                value={introSkip}
+                onChange={(e) => setIntroSkip(Math.max(0, Number(e.target.value) || 0))}
+              />
+              <div className="hint">Skip opening theme & credits from video sampling and story.</div>
+            </div>
+            <div className="field">
+              <label htmlFor="recap-outro">Skip Outro / Credits (seconds)</label>
+              <input
+                id="recap-outro"
+                type="number"
+                min={0}
+                max={600}
+                step={5}
+                value={outroSkip}
+                onChange={(e) => setOutroSkip(Math.max(0, Number(e.target.value) || 0))}
+              />
+              <div className="hint">Skip ending credits & preview from video sampling and story.</div>
+            </div>
+          </div>
+        </fieldset>
+      )}
+
       <GenerateConfigFields
         form={form}
         onChange={setForm}
         options={options.data ?? null}
-        showDuration={showDuration}
+        showDuration={!isRecap && showDuration}
         durationHint={durationHint}
       />
       {error && (
@@ -483,7 +566,12 @@ export function GenerateShortModal({
       )}
       <div className="btn-row">
         <button
-          onClick={() => onConfirm(buildConfig(form, defaults, { skipDuration: !showDuration }))}
+          onClick={() =>
+            onConfirm(
+              buildConfig(form, defaults, { skipDuration: isRecap || !showDuration }),
+              isRecap ? { durationS: recapDuration, introSkipS: introSkip, outroSkipS: outroSkip } : undefined,
+            )
+          }
           disabled={busy || error != null}
           title={error ?? 'Start generation with these settings'}>
           {busy ? 'Starting…' : confirmLabel}

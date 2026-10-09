@@ -26,6 +26,7 @@ import {
 import {
   GenerateShortModal,
   type GenerationConfig,
+  type RecapSettings,
 } from '@/components/generate-config';
 import {
   SubtitlePickerModal,
@@ -459,13 +460,20 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   async function generateEpisodeRecap(
     id: string,
     durationS: number = 75,
+    introSkipS: number = 0,
+    outroSkipS: number = 0,
     config?: GenerationConfig,
   ) {
     setActionError(null);
     try {
       await api(`/sources/${id}/episode-recap`, {
         method: 'POST',
-        json: { duration_s: durationS, ...(config ? { config } : {}) },
+        json: {
+          duration_s: durationS,
+          intro_skip_s: introSkipS,
+          outro_skip_s: outroSkipS,
+          ...(config ? { config } : {}),
+        },
       });
       await refresh();
     } catch (e) {
@@ -500,14 +508,23 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   }
 
   /** The configuration modal confirmed → run the chosen flow, then close. */
-  async function submitGenerate(config: GenerationConfig | undefined) {
+  async function submitGenerate(
+    config: GenerationConfig | undefined,
+    recapSettings?: RecapSettings,
+  ) {
     if (!genFor) return;
     setGenBusy(true);
     try {
       if (genFor.kind === 'short') {
         await renderShort(genFor.candidate.id, config);
       } else {
-        await generateEpisodeRecap(genFor.sourceId, 75, config);
+        await generateEpisodeRecap(
+          genFor.sourceId,
+          recapSettings?.durationS ?? 75,
+          recapSettings?.introSkipS ?? 0,
+          recapSettings?.outroSkipS ?? 0,
+          config,
+        );
       }
       setGenFor(null);
     } finally {
@@ -1200,7 +1217,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
             [
               genFor.kind === 'short'
                 ? 'Defaults are the server settings — only changed values are sent.'
-                : 'The recap narrates the full episode story (75s); style, voice and audio below apply to it.',
+                : 'Configure the story duration and intro/outro trimming; style and voice settings apply to the recap.',
               subtitleNote(
                 allSources.find((x) => x.id === genFor.sourceId)
                   ?.subtitle_selection,
@@ -1210,13 +1227,14 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
               .join(' ')
           }
           showDuration={genFor.kind === 'short'}
+          isRecap={genFor.kind === 'recap'}
           durationHint={
             genFor.kind === 'short'
               ? `This candidate window is ${genFor.candidate.duration_s.toFixed(0)}s — the range must include it.`
               : undefined
           }
           busy={genBusy}
-          onConfirm={(cfg) => void submitGenerate(cfg)}
+          onConfirm={(cfg, recapSettings) => void submitGenerate(cfg, recapSettings)}
           onClose={() => setGenFor(null)}
         />
       )}

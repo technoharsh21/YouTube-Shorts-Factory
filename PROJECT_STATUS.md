@@ -1,10 +1,10 @@
 # Project Status
 
 ## Current Phase
-High-Retention Storytelling & Full-Timeline Narration Pacing (COMPLETE)
+Configurable Short Duration & Intro/Outro Exclusion (COMPLETE)
 
 ## Current Task
-None. Enhanced voiceover narration generation with active-voice cinematic storytelling (`moment-narration/generate-v3`), duration-proportional word budgeting (`min_word_budget`, `target_word_budget`), and natural scene-cut timing distribution (`apply_timing` with max 1.8s breath pauses). Prevents dead audio tails at the end of Shorts and ensures continuous, high-energy narration across 30–120s videos. Backend suite: **1,169 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean. Verified live with Gemini Flash Lite on 75s and 100s full episode recaps.
+None. Implemented configurable Short target duration (30–180s) and source intro/outro exclusion trimming (`intro_skip_s`, `outro_skip_s`) across backend candidate generation, API schemas, and frontend generation controls. Backend suite: **1,170 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

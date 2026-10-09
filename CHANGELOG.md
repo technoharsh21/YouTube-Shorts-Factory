@@ -1,5 +1,11 @@
 # Changelog
 
+## Configurable Short Duration & Source Intro/Outro Skip Controls (2026-10-10)
+
+- **Configurable Video Duration & UI Presets** (`candidates/recap.py`, `api/schemas.py`, `apps/web/src/components/generate-config.tsx`, `apps/web/src/components/wizard.tsx`): Added user-configurable `target_duration_s` (30s–180s, default 75s) with 1-click quick preset chips (60s, 75s, 90s, 100s) on both the Project Workspace Generation Modal and the Creation Wizard.
+- **Source Intro & Outro Exclusion Window** (`candidates/recap.py`, `api/routes.py`, `api/schemas.py`, `apps/web/src/components/generate-config.tsx`, `apps/web/src/components/wizard.tsx`): Added `intro_skip_s` and `outro_skip_s` parameters to `EpisodeRecapCreate` and `generate_episode_recap_candidate()`. Automatically computes effective sampling window `[eff_start_s, eff_end_s]` and trims transcript segments and scene boundaries so opening themes, intros, and ending credits are never included in the montage or story recap.
+- **Unit & Schema Tests** (`tests/test_episode_recap.py`): Added unit test coverage for intro and outro trimming boundaries (`test_episode_recap_intro_outro_skip`). Full backend suite: 1,170 passed, 5 skipped; frontend build clean.
+
 ## Perfect Voice-Subtitle Synchronization & Segmented Narration Pacing (2026-10-09)
 
 - **Natural Narration Flow & Conversational Pacing** (`narration/timing.py`): Capped distributed inter-segment silence in `apply_timing` to a natural conversational breath pause (maximum 0.6s) instead of artificially expanding pauses up to 3.5s. Completely eliminates unnatural multi-second dead silences between sentences and ensures continuous, fluent narration flow.
