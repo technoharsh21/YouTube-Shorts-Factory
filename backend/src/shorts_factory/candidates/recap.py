@@ -16,7 +16,7 @@ from .model import Candidate, CandidateSignals
 
 def generate_episode_recap_candidate(
     *,
-    transcript: TranscriptDocument,
+    transcript: TranscriptDocument | None = None,
     scenes: ScenesDocument | None = None,
     source_id: str,
     project_id: str,
@@ -30,13 +30,20 @@ def generate_episode_recap_candidate(
 
     Supports optional intro and outro trimming to exclude theme songs and credits.
     """
-    if not transcript.segments:
-        raise ValueError("transcript has no segments")
+    if not transcript and not scenes:
+        raise ValueError("Either transcript or scenes must be provided for episode recap candidate")
 
-    total_source_duration = (
-        transcript.source_duration_s
-        or (transcript.segments[-1].end if transcript.segments else target_duration_s)
-    )
+    total_source_duration = 0.0
+    if transcript and transcript.source_duration_s:
+        total_source_duration = transcript.source_duration_s
+    elif transcript and transcript.segments:
+        total_source_duration = transcript.segments[-1].end
+    elif scenes and scenes.source_duration_s:
+        total_source_duration = scenes.source_duration_s
+    elif scenes and scenes.scenes:
+        total_source_duration = scenes.scenes[-1].end
+    else:
+        total_source_duration = target_duration_s
 
     # Calculate effective story sampling window
     eff_start_s = max(0.0, min(float(intro_skip_s), total_source_duration - 10.0))
@@ -45,14 +52,18 @@ def generate_episode_recap_candidate(
     )
 
     # Filter transcript segments and scenes strictly overlapping [eff_start_s, eff_end_s]
-    filtered_segments = [
-        s for s in transcript.segments
-        if (s.end > eff_start_s and s.start < eff_end_s)
-    ]
-    if not filtered_segments:
-        filtered_segments = transcript.segments
+    filtered_segments = []
+    if transcript and transcript.segments:
+        filtered_segments = [
+            s for s in transcript.segments
+            if (s.end > eff_start_s and s.start < eff_end_s)
+        ]
+        if not filtered_segments:
+            filtered_segments = transcript.segments
 
     seg_ids = [s.id for s in filtered_segments]
+    if not seg_ids:
+        seg_ids = [f"vlm_{sc.id}" for sc in scenes.scenes] if scenes and scenes.scenes else ["vlm_seg_0"]
     scene_ids = (
         [sc.id for sc in scenes.scenes if (sc.end > eff_start_s and sc.start < eff_end_s)]
         if scenes

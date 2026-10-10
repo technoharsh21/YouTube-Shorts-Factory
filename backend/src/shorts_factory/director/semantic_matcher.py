@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument
@@ -78,6 +78,7 @@ def build_semantic_recap_director_plan(
     *,
     project_id: str,
     source_id: str,
+    vlm_scene_index: Any | None = None,
 ) -> DirectorPlan:
     """Build a multi-shot DirectorPlan by semantically matching narration to the episode."""
     plan_id = f"dir_sem_{uuid.uuid4().hex[:10]}"
@@ -99,6 +100,12 @@ def build_semantic_recap_director_plan(
         else []
     )
 
+    vlm_scenes = (
+        vlm_scene_index.find_scenes_covering(candidate.start_s, candidate.end_s)
+        if vlm_scene_index and hasattr(vlm_scene_index, "find_scenes_covering")
+        else []
+    )
+
     shots: list[ShotPlan] = []
     cursor_source_s = candidate.start_s
     num_segs = len(segments)
@@ -117,11 +124,12 @@ def build_semantic_recap_director_plan(
         prop_ratio = i / max(1, num_segs - 1)
         fallback_target_s = candidate.start_s + prop_ratio * max(0.0, total_window - shot_dur)
 
-        # 2. Semantic token matching against episode transcript
+        # 2. Semantic matching: Dialogue Transcript + VLM Visual Scene Summaries
         seg_tokens = _tokenize(seg.text)
         best_t_start: float | None = None
         best_score = 0.0
 
+        # 2a. Match against dialogue transcript
         if seg_tokens and t_segs:
             for ts in t_segs:
                 t_tokens = _tokenize(ts.text)
@@ -142,6 +150,28 @@ def build_semantic_recap_director_plan(
                 if score > best_score:
                     best_score = score
                     best_t_start = ts.start
+
+        # 2b. Match against VLM Visual Scene Summaries (enables visual action matching without dialogue)
+        if seg_tokens and vlm_scenes:
+            for vsc in vlm_scenes:
+                visual_text = f"{vsc.visual_summary} {' '.join(vsc.characters)} {vsc.visual_mood}"
+                v_tokens = _tokenize(visual_text)
+                if not v_tokens:
+                    continue
+                v_intersection = len(seg_tokens & v_tokens)
+                if v_intersection == 0:
+                    continue
+
+                v_jaccard = v_intersection / len(seg_tokens | v_tokens)
+                v_chrono_bonus = 1.30 if vsc.start_s >= cursor_source_s - 5.0 else 0.70
+                v_dist_penalty = max(0.25, 1.0 - (abs(vsc.start_s - fallback_target_s) / total_window))
+                # Visual hook bonus for hook segment
+                hook_bonus = 1.20 if (seg.role == "hook" and vsc.is_visual_hook) else 1.0
+                v_score = v_jaccard * v_chrono_bonus * v_dist_penalty * hook_bonus * 1.15
+
+                if v_score > best_score:
+                    best_score = v_score
+                    best_t_start = vsc.start_s
 
         # Select target start timestamp (semantic match if score > 0.05 else proportional fallback)
         raw_start_s = best_t_start if (best_t_start is not None and best_score >= 0.05) else fallback_target_s

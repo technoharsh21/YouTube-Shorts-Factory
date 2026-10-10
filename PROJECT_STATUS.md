@@ -4,7 +4,7 @@
 Anime Story Explainer & Reference Recap Engine (COMPLETE)
 
 ## Current Task
-None. Completed all 6 core capabilities derived from benchmark `1.mp4`: (1) Anime Story Explainer prompt engine (`anime-recap-v1.md`), (2) High-speed voice pacing (`0.80` length scale / ~260-300 WPM, `0.08s` pause), (3) Dedicated bottom-bar subtitle safe zone in blurred stack, (4) Dynamic word-by-word karaoke highlighting (`#FFE600` on white text), (5) Broadcast audio loudness mastering (`-11 LUFS`, `1.0 LRA`), and (6) Semantic Scene Matching Director Plan (`director/semantic_matcher.py`) mapping narration lines to chronological source episode scenes. Full test suite: 1,183 passed, 0 failed. Next.js build: verified. ssf-api and ssf-worker daemons active.
+None. Completed all core capabilities derived from benchmark `1.mp4`: (1) Anime Story Explainer prompt engine (`anime-recap-v1.md`), (2) High-speed voice pacing (`0.80` length scale / ~260-300 WPM, `0.08s` pause), (3) Dedicated bottom-bar subtitle safe zone in blurred stack, (4) Dynamic word-by-word karaoke highlighting (`#FFE600` on white text), (5) Broadcast audio loudness mastering (`-11 LUFS`, `1.0 LRA`), (6) VLM Scene Keyframe Semantic Indexer (`vlm/scene_indexer.py`), and (7) VLM-Enhanced Semantic Scene Matcher (`director/semantic_matcher.py`). Full test suite: 1,187 passed, 0 failed. Next.js build: verified. ssf-api and ssf-worker daemons active.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

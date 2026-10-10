@@ -12,6 +12,11 @@
   - Added `position: "bottom-bar"` to place subtitles centered squarely inside the bottom Gaussian-blurred bar (`Y ≈ 1040–1080px` on 1280h canvas, ~11.5% margin), ensuring 100% of the centered anime footage remains completely visible and unblocked.
 - **Broadcast Loudness Mastering (-11 LUFS, 1.0 LRA)** (`backend/src/shorts_factory/audio/mix.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
   - Added FFmpeg `-af loudnorm=I=-11:LRA=1:TP=-1.5` filter to `MixConfig` and `compose_audio`, mastering finished audio to punchy, radio-ready mobile earphone standards.
+- **VLM Scene Keyframe Semantic Indexer & Visual-Action Scene Matcher** (`backend/src/shorts_factory/vlm/scene_indexer.py`, `backend/src/shorts_factory/director/semantic_matcher.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
+  - Created `VLMSceneIndexer` extracting lightweight keyframe midpoints across detected scenes, analyzing visual events, character actions, emotional mood, and visual hook scores via Gemini Vision / VLM.
+  - Caches `vlm_scene_index.json` under source artifacts for instant, zero-cost reuse across all Shorts created from that episode.
+  - Enhanced `build_semantic_recap_director_plan` to match narration lines against both dialogue transcripts and VLM visual scene summaries, guaranteeing accurate video cuts even for non-verbal slapstick, chases, and gadget reveals.
+  - Implemented zero-failure fallback (`build_fallback_scene_index`) when VLM is offline or disabled.
 - **Registered `_ANIME_RECAP` Preset & Style Profile** (`backend/src/shorts_factory/render/profile.py`, `backend/src/shorts_factory/render/production_style.py`):
   - Registered `anime_recap` preset in renderer profile registry with `blurred_background` layout, bottom-bar captions, and ducked audio.
 

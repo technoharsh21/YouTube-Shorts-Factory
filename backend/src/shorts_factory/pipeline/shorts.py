@@ -614,6 +614,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         from ..director.semantic_matcher import build_semantic_recap_director_plan
         from ..media.scenes import ScenesDocument
         from ..media.transcript import TranscriptDocument
+        from ..vlm.scene_indexer import VLMSceneIndexDocument, index_source_scenes_with_vlm
 
         t_doc = None
         t_art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
@@ -627,6 +628,34 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             with contextlib.suppress(Exception):
                 sc_doc = ScenesDocument.model_validate_json(Path(sc_art.storage_path).read_text(encoding="utf-8"))
 
+        vlm_doc = None
+        vlm_art = deps.artifacts.latest_for_source(short["source_id"], "vlm-scene-index")
+        if vlm_art and vlm_art.storage_path and Path(vlm_art.storage_path).is_file():
+            with contextlib.suppress(Exception):
+                vlm_doc = VLMSceneIndexDocument.model_validate_json(Path(vlm_art.storage_path).read_text(encoding="utf-8"))
+        elif sc_doc and source and source.get("storage_path") and Path(source["storage_path"]).is_file():
+            with contextlib.suppress(Exception):
+                art_dir = Path(deps.settings.media_root) / "projects" / short["project_id"] / "sources" / short["source_id"] / "artifacts"
+                vlm_doc = index_source_scenes_with_vlm(
+                    Path(source["storage_path"]),
+                    sc_doc,
+                    source_id=short["source_id"],
+                    project_id=short["project_id"],
+                    source_sha256=source.get("sha256") or ("a" * 64),
+                    artifact_dir=art_dir,
+                    settings=deps.settings,
+                )
+                # Record artifact in repo
+                if vlm_doc:
+                    deps.artifacts.record(
+                        source_id=short["source_id"],
+                        project_id=short["project_id"],
+                        kind="vlm-scene-index",
+                        storage_path=str(art_dir / "vlm_scene_index.json"),
+                        payload_json=vlm_doc.model_dump(mode="json"),
+                        job_id=job.id,
+                    )
+
         try:
             plan = build_semantic_recap_director_plan(
                 candidate,
@@ -635,6 +664,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 sc_doc,
                 project_id=short["project_id"],
                 source_id=short["source_id"],
+                vlm_scene_index=vlm_doc,
             )
             timing_meta["director_plan"] = plan.model_dump(mode="json")
         except Exception as exc:
