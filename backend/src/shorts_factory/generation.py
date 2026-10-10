@@ -140,6 +140,10 @@ class GenerationConfig(BaseModel):
             updates["custom_instruction"] = self.custom_instruction
         if self.output_language is not None:
             updates["language"] = self.output_language
+        elif self.narration_voice and self.narration_voice.startswith("hi"):
+            updates["language"] = "hi"
+        elif self.narration_voice and self.narration_voice.startswith("en"):
+            updates["language"] = "en"
         # Keep min/max coherent when only one bound is provided — the stored
         # requirements must stay ShortRequirements-valid (min < max).
         if "min_duration_s" in updates and "max_duration_s" not in updates:
@@ -174,8 +178,15 @@ class GenerationConfig(BaseModel):
             update["render_encoder"] = self.render_encoder
         if self.captions_enabled is not None:
             update["render_caption_override"] = self.captions_enabled
-        if self.narration_voice:
-            voice = resolve_voice_model(settings, self.narration_voice)
+        selected_voice = self.narration_voice
+        if not selected_voice and self.output_language:
+            if self.output_language.startswith("hi"):
+                selected_voice = "hi_IN-pratham-medium"
+            elif self.output_language.startswith("en"):
+                selected_voice = "en_US-ryan-high"
+
+        if selected_voice:
+            voice = resolve_voice_model(settings, selected_voice)
             update["piper_model"] = voice.path
             # Drop any global .onnx.json so Piper re-derives the sidecar
             # belonging to the SELECTED voice (a stale config .json against

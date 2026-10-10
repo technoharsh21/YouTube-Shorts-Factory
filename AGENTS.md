@@ -18,6 +18,7 @@ This is a large, multi-session project. Never attempt to build the entire applic
 10. If context may be compressed, save the current state to project documentation BEFORE continuing.
 11. Prefer deterministic code for validation, deduplication, boundaries, state transitions, and rendering.
 12. Never trust raw LLM output without schema/business validation.
+13. Never run `git commit` or commit code changes without explicit user permission.
 
 ## Content/legal boundary
 
