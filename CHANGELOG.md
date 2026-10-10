@@ -1,5 +1,20 @@
 # Changelog
 
+## Anime Story Explainer & Reference Recap Engine (2026-10-10)
+
+- **Anime Story Explainer / Full Episode Recap Prompt Engine** (`backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md`, `backend/src/shorts_factory/ai/registry.py`, `backend/src/shorts_factory/narration/generate.py`):
+  - Created `anime-recap-v1.md` prompt specialized for chronological, scene-by-scene cause-and-effect story explainer narrations (350–450 words) matching high-retention cartoon/anime recaps (like benchmark `1.mp4`).
+  - Auto-routed `generate_narration` to `anime-recap-v1.md` when processing episode recaps or when tone is set to `anime_recap` / `story_explainer`.
+- **High-Speed TTS Pacing & Zero-Gap Voice Delivery** (`backend/src/shorts_factory/pipeline/shorts.py`, `backend/src/shorts_factory/render/production_style.py`):
+  - Added ultra-fast speech profile for recaps: `length_scale: 0.80` (~1.25x speed / 260–300 WPM) and minimized inter-sentence pause padding to `0.08s` (from `0.20s`).
+- **Karaoke Word-by-Word Highlighting & Bottom-Bar Safe-Zone Placement** (`backend/src/shorts_factory/subtitles/ass.py`, `backend/src/shorts_factory/subtitles/model.py`, `backend/src/shorts_factory/config.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
+  - Implemented dynamic ASS word karaoke generator: emits sub-second dialogue events highlighting active spoken words in bright yellow (`#FFE600`) over crisp white text (`#FFFFFF`) with dark outline.
+  - Added `position: "bottom-bar"` to place subtitles centered squarely inside the bottom Gaussian-blurred bar (`Y ≈ 1040–1080px` on 1280h canvas, ~11.5% margin), ensuring 100% of the centered anime footage remains completely visible and unblocked.
+- **Broadcast Loudness Mastering (-11 LUFS, 1.0 LRA)** (`backend/src/shorts_factory/audio/mix.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
+  - Added FFmpeg `-af loudnorm=I=-11:LRA=1:TP=-1.5` filter to `MixConfig` and `compose_audio`, mastering finished audio to punchy, radio-ready mobile earphone standards.
+- **Registered `_ANIME_RECAP` Preset & Style Profile** (`backend/src/shorts_factory/render/profile.py`, `backend/src/shorts_factory/render/production_style.py`):
+  - Registered `anime_recap` preset in renderer profile registry with `blurred_background` layout, bottom-bar captions, and ducked audio.
+
 ## YouTube Playlists Integration & Category-Aware Publishability Gate (2026-10-10)
 
 - **Redesigned Short Studio & Publishing Flow with Auto-Synced Metadata & Single Regenerate Action** (`apps/web/src/app/shorts/[id]/client.tsx`):

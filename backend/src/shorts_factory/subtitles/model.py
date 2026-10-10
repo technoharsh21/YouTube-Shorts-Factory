@@ -228,13 +228,15 @@ class CaptionStyle(BaseModel):
     bold: bool = True
     italic: bool = False
     highlight_color: str = "#FFE600"
+    karaoke: bool = False
     #: ASS BorderStyle 3 = opaque box behind text (off by default).
     background: bool = False
     #: Horizontal alignment; vertical placement via the safe-area margins.
     alignment: Literal["center"] = "center"
     #: Vertical band: ASS MarginV (from the bottom) is margin_bottom for
-    #: lower-middle; lower-third shifts it up by the lower-third anchor.
-    position: Literal["lower-middle", "lower-third"] = "lower-middle"
+    #: lower-middle; lower-third shifts it up by the lower-third anchor;
+    #: bottom-bar centers inside the bottom blurred background bar.
+    position: Literal["lower-middle", "lower-third", "bottom-bar"] = "lower-middle"
     #: Safe-area margins (px) validated against the render canvas.
     margin_left: int = Field(default=96, ge=0, le=540)
     margin_right: int = Field(default=96, ge=0, le=540)
@@ -247,7 +249,7 @@ class CaptionStyle(BaseModel):
     char_width_factor: float = Field(default=0.62, gt=0, le=1)
     line_height_factor: float = Field(default=1.35, gt=0, le=3)
 
-    @field_validator("primary_color", "outline_color")
+    @field_validator("primary_color", "outline_color", "highlight_color")
     @classmethod
     def _color(cls, v: str) -> str:
         if not _HEX_COLOR.match(v):

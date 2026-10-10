@@ -41,6 +41,10 @@ class MixConfig:
     ducking_ratio: float = 4.0
     ducking_attack_ms: float = 20.0
     ducking_release_ms: float = 250.0
+    loudness_norm: bool = False
+    target_lufs: float = -11.0
+    target_lra: float = 1.0
+    target_tp: float = -1.5
 
 
 def compose_audio(
@@ -80,6 +84,11 @@ def compose_audio(
     if narration_wav is not None:
         args += ["-i", str(narration_wav)]
 
+    norm_filter = (
+        f",loudnorm=I={cfg.target_lufs:.1f}:LRA={cfg.target_lra:.1f}:tp={cfg.target_tp:.1f}"
+        if cfg.loudness_norm else ""
+    )
+
     if narration_wav is not None and source_has_audio and cfg.source_volume > 0.0:
         if cfg.ducking:
             filter_str = (
@@ -91,22 +100,27 @@ def compose_audio(
                 f"ratio={cfg.ducking_ratio:.2f}:"
                 f"attack={cfg.ducking_attack_ms:.1f}:"
                 f"release={cfg.ducking_release_ms:.1f}[ducked_bed];"
-                f"[ducked_bed][voice_out]amix=inputs=2:duration=longest:normalize=0[mix]"
+                f"[ducked_bed][voice_out]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
         else:
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}[bed];"
                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
-                f"[bed][voice]amix=inputs=2:duration=longest:normalize=0[mix]"
+                f"[bed][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
         args += ["-filter_complex", filter_str, "-map", "[mix]"]
     elif narration_wav is not None:
         args += ["-filter_complex",
-                 f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice]",
+                 f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}{norm_filter}[voice]",
                  "-map", "[voice]"]
     else:
         # Narration disabled: source audio is primary — full volume.
-        args += ["-map", "0:a"]
+        if cfg.loudness_norm:
+            args += ["-filter_complex",
+                     f"[0:a]volume=1.0{norm_filter}[out]",
+                     "-map", "[out]"]
+        else:
+            args += ["-map", "0:a"]
 
     args += [
         "-vn",

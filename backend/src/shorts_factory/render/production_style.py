@@ -256,3 +256,50 @@ REFERENCE_STYLE_PROFILE = ProductionStyle(
         sentence_silence_s=0.20,
     ),
 )
+
+#: Authoritative style profile extracted from reference anime explainer 1.mp4.
+ANIME_RECAP_STYLE_PROFILE = ProductionStyle(
+    name="anime_recap",
+    framing=FramingMode.CENTERED,
+    pacing=VisualPacingSpec(
+        avg_beat_duration_s=2.0,
+        min_shot_duration_s=1.0,
+        max_shot_duration_s=3.5,
+    ),
+    zoom=ZoomSpec(
+        reaction_punch_scale=1.0,
+        payoff_punch_scale=1.0,
+        max_punch_scale=1.0,
+    ),
+    captions=CaptionStyleSpec(
+        max_words=4,
+        max_chars=24,
+        min_duration_s=0.30,
+        max_duration_s=1.5,
+        font_size=64,
+        bold=True,
+        italic=False,
+        primary_color="#FFFFFF",
+        outline_color="#000000",
+        outline_width=4,
+        highlight_color="#FFE600",
+        margin_bottom=220,
+    ),
+    audio=AudioDuckingSpec(
+        narration_volume=1.0,
+        source_volume=0.08,
+        ducking_enabled=True,
+        ducking_threshold=0.08,
+        ducking_ratio=4.0,
+        ducking_attack_ms=15.0,
+        ducking_release_ms=200.0,
+    ),
+    narrator=NarratorProfileSpec(
+        voice_model="runtime/piper-voices/en_US-ryan-high.onnx",
+        target_wpm=260.0,
+        max_wpm=300.0,
+        piper_length_scale=0.80,
+        sentence_silence_s=0.08,
+        tone="fast_anime_explainer",
+    ),
+)

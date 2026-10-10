@@ -368,3 +368,11 @@ Status: Accepted (2026-10-10)
 2. **Unified Batch Coordination & Database Provenance (`batch/repo.py`, `db/repos.py`)**:
    - Every Short is instantiated with its explicit `GenerationConfig` (language, voice, volumes, tone, framing, captions) and requirements.
    - All Shorts are linked into a single database `Batch` with typed `BatchItemSelection` records, allowing the existing Batch Tracker UI (`/batches/[id]`) to display progress, state transitions, and per-item retry controls seamlessly with zero regressions to existing single-short or episode-recap workflows.
+
+## ADR-036 — Semantic Scene Matching Director Plan, High-Speed Pacing, Yellow Karaoke Subtitles, and Broadcast Audio Mastering
+Status: Accepted (2026-10-10)
+
+1. **Semantic Scene Matching (`director/semantic_matcher.py`, `pipeline/shorts.py`)**: For full-episode story recaps, video assembly aligns each voiceover narration segment with the semantically corresponding chronological scene in the source video transcript. It uses token-overlap matching weighted with forward chronological progress, snapping shot boundaries to `ScenesDocument` cuts while locking layout to `LayoutName.CENTERED` / `LayoutName.BLURRED_BACKGROUND` to prevent face-crop distortions.
+2. **High-Speed TTS Pacing & Minimal Pauses (`pipeline/shorts.py`, `narration/generate.py`)**: Episode recaps target 260–300 WPM with `length_scale: 0.80` (~1.25x speed) and `sentence_silence: 0.08s` to match viral cartoon/anime recap benchmark cadence.
+3. **Word-by-Word Yellow Karaoke Subtitles in Bottom Bar Safe-Zone (`subtitles/ass.py`, `subtitles/model.py`, `config.py`)**: ASS subtitle generation emits sub-second active-word highlights in bright yellow (`#FFE600`) over white text (`#FFFFFF`) with a clean dark outline. The subtitles are positioned inside the bottom blurred background bar (`position: "bottom-bar"`, `margin_v ≈ 11.5%` of height), leaving 100% of the centered 16:9 episode footage clear and unobstructed.
+4. **Broadcast Loudness Mastering (`audio/mix.py`)**: Standardizes voiceover audio with EBU R128 / mobile loudness normalization (`-af loudnorm=I=-11:LRA=1:TP=-1.5`) for punchy, distortion-free playback on mobile devices.

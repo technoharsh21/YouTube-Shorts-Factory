@@ -539,7 +539,7 @@ class TestThumbnailHandler:
             media_root=base_settings.resolved_media_root(),
             temp_dir=base_settings.resolved_temp_dir(),
             thumbnails_enabled=True,
-            thumbnail_width=320, thumbnail_height=180,
+            thumbnail_width=180, thumbnail_height=320,
             caption_source="narration",
         )
         tdeps = make_deps(db, storage, thumb_settings)
@@ -556,8 +556,8 @@ class TestThumbnailHandler:
         thumb = meta.get("thumbnail", {})
         assert thumb.get("generated") is True
         assert thumb.get("strategy") in ("visual-peak", "narration-hook", "midpoint")
-        assert thumb.get("width") == 320
-        assert thumb.get("height") == 180
+        assert thumb.get("width") == 180
+        assert thumb.get("height") == 320
         path = thumb.get("path")
         assert path and Path(path).is_file()
         # JPEG SOI magic.

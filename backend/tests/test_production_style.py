@@ -226,3 +226,125 @@ def test_director_crop_strategy_support():
     assert CropStrategy.CARD.value == "card"
     assert CropStrategy.SMART.value == "smart"
     assert CropStrategy.FULL_BLEED.value == "full_bleed"
+
+
+def test_anime_recap_profile_and_preset():
+    """Anime recap style profile and preset are registered with reference specs."""
+    from shorts_factory.render.production_style import ANIME_RECAP_STYLE_PROFILE
+
+    style = ANIME_RECAP_STYLE_PROFILE
+    assert style.name == "anime_recap"
+    assert style.framing == FramingMode.CENTERED
+    assert style.narrator.target_wpm == 260.0
+    assert style.narrator.piper_length_scale == 0.80
+    assert style.narrator.sentence_silence_s == 0.08
+    assert style.captions.margin_bottom == 220
+    assert style.captions.highlight_color == "#FFE600"
+
+    preset = get_preset("anime_recap")
+    assert preset.name == "anime_recap"
+    assert preset.layout == LayoutName.BLURRED_BACKGROUND
+    assert preset.caption_profile.bottom_margin_px == 220
+    assert preset.audio_mix.ducking is True
+
+
+def test_ass_karaoke_word_highlighting_and_bottom_bar():
+    """Karaoke ASS rendering emits per-word highlighted dialogues in bottom-bar position."""
+    from shorts_factory.subtitles.ass import margin_v, render_ass
+    from shorts_factory.subtitles.model import Caption, CaptionDocument, CaptionStyle, CaptionWord
+
+    style = CaptionStyle(
+        font="DejaVu Sans",
+        font_size=64,
+        primary_color="#FFFFFF",
+        outline_color="#000000",
+        highlight_color="#FFE600",
+        karaoke=True,
+        position="bottom-bar",
+        margin_bottom=220,
+    )
+    assert margin_v(style, 1920) == 221  # round(1920 * 0.115)
+    assert margin_v(style, 1280) == 147  # round(1280 * 0.115)
+
+    doc = CaptionDocument(
+        short_id="s_test",
+        candidate_id="c_test",
+        caption_source="narration",
+        language="en",
+        duration_s=2.0,
+        timing_fingerprint="fp1",
+        grouping_fingerprint="fp2",
+        style_fingerprint="fp3",
+        created_at="2026-10-10T12:00:00Z",
+        captions=[
+            Caption(
+                caption_id="cap1",
+                start_s=0.0,
+                end_s=1.0,
+                lines=["Nobita aimed"],
+                source="narration",
+                timing_origin="narration-word-timestamps",
+                segment_id="seg1",
+                words=[
+                    CaptionWord(text="Nobita", start_s=0.0, end_s=0.5),
+                    CaptionWord(text="aimed", start_s=0.5, end_s=1.0),
+                ],
+            )
+        ],
+    )
+    ass_text = render_ass(doc, style, canvas_width=1080, canvas_height=1920)
+    assert "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,{\\c&H0000E6FF&}Nobita{\\c&H00FFFFFF&} aimed" in ass_text
+    assert "Dialogue: 0,0:00:00.50,0:00:01.00,Default,,0,0,0,,Nobita {\\c&H0000E6FF&}aimed{\\c&H00FFFFFF&}" in ass_text
+
+
+def test_audio_mix_loudness_normalization(tmp_path: Path):
+    """Audio composition adds loudnorm filter when loudness_norm=True."""
+    cfg = MixConfig(
+        source_volume=0.08,
+        narration_volume=1.0,
+        ducking=True,
+        loudness_norm=True,
+        target_lufs=-11.0,
+        target_lra=1.0,
+        target_tp=-1.5,
+    )
+    mock_ffmpeg = MagicMock(spec=FFmpegService)
+    mock_ffmpeg.ffmpeg_path = "ffmpeg"
+
+    source_wav = tmp_path / "test_src.mp4"
+    source_wav.write_bytes(b"dummy")
+    narration_wav = tmp_path / "test_narr.wav"
+    narration_wav.write_bytes(b"dummy")
+    out_wav = tmp_path / "test_out.wav"
+
+    def fake_run(exe, args, timeout):
+        out_part = tmp_path / "test_out.wav.part"
+        out_part.write_bytes(b"fake_wav_bytes")
+
+    mock_ffmpeg.run.side_effect = fake_run
+
+    compose_audio(
+        mock_ffmpeg,
+        source_path=source_wav,
+        start_s=0.0,
+        end_s=10.0,
+        source_has_audio=True,
+        narration_wav=narration_wav,
+        out_path=out_wav,
+        cfg=cfg,
+    )
+
+    args = mock_ffmpeg.run.call_args[0][1]
+    filter_arg = args[args.index("-filter_complex") + 1]
+    assert "loudnorm=I=-11.0:LRA=1.0:tp=-1.5" in filter_arg
+
+
+def test_anime_recap_prompt_loading():
+    """Anime recap prompt loads from registry and renders variables."""
+    from shorts_factory.ai.registry import ANIME_RECAP_PROMPT_PATH, load_prompt
+
+    spec = load_prompt(ANIME_RECAP_PROMPT_PATH)
+    assert spec.id == "moment-narration/anime-recap"
+    assert spec.version == 1
+    assert "CHRONOLOGICAL SCENE-BY-SCENE STORYTELLING" in spec.body
+

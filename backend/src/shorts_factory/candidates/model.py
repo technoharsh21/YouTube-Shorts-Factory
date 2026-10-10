@@ -121,7 +121,7 @@ class Candidate(BaseModel):
                 f"{self.duration_s} != end_s - start_s"
             )
         if self.generation_method == "episode_recap" and (
-            self.duration_s <= 0 or self.duration_s > (self.end_s - self.start_s)
+            self.duration_s <= 0 or self.duration_s > (self.end_s - self.start_s + 1e-3)
         ):
             raise ValueError(
                 f"candidate {self.candidate_id}: episode_recap duration_s "

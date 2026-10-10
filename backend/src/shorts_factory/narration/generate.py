@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..ai.providers import LLMProvider, ProviderError
-from ..ai.registry import NARRATE_PROMPT_PATH, PromptSpec, load_prompt
+from ..ai.registry import ANIME_RECAP_PROMPT_PATH, NARRATE_PROMPT_PATH, PromptSpec, load_prompt
 from ..ai.schemas import NarrationResponse, extract_json_object
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
@@ -150,7 +150,15 @@ def generate_narration(
     timing stage fails loudly so narration is regenerated with a tighter
     word budget; nothing is silently truncated.
     """
-    prompt = prompt or load_prompt(NARRATE_PROMPT_PATH)
+    if prompt is None:
+        if (getattr(candidate, "generation_method", "") == "episode_recap"
+                or (requirements.tone or "").lower() in ("anime_recap", "anime", "recap", "story_explainer")):
+            prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
+            if words_per_minute == 150.0:
+                words_per_minute = 240.0
+                max_words_per_minute = 300.0
+        else:
+            prompt = load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
     budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:

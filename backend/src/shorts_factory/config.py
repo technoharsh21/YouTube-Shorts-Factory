@@ -234,8 +234,9 @@ class Settings(BaseSettings):
     caption_bold: bool = True
     caption_italic: bool = False
     caption_highlight_color: str = "#FFE600"
+    caption_karaoke: bool = False
     caption_background: bool = False
-    caption_position: Literal["lower-middle", "lower-third"] = "lower-middle"
+    caption_position: Literal["lower-middle", "lower-third", "bottom-bar"] = "lower-middle"
     # Safe-area margins in render pixels (1080x1920 reference).
     caption_margin_left: int = Field(default=96, ge=0, le=540)
     caption_margin_right: int = Field(default=96, ge=0, le=540)
@@ -456,6 +457,7 @@ class Settings(BaseSettings):
             bold=self.caption_bold,
             italic=self.caption_italic,
             highlight_color=self.caption_highlight_color,
+            karaoke=self.caption_karaoke,
             background=self.caption_background,
             position=self.caption_position,
             margin_left=self.caption_margin_left,

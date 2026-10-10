@@ -602,10 +602,48 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         queue.complete(job.id, {"status": "failed"})
         return
 
+    timing_meta: dict[str, Any] = {"timing_wpm": timed.words_per_minute}
+    short_meta = short.get("meta") or {}
+    gen_cfg = short_meta.get("generation_config") or {}
+    is_recap = (
+        candidate.generation_method == "episode_recap"
+        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+    )
+    if is_recap:
+        from ..director.semantic_matcher import build_semantic_recap_director_plan
+        from ..media.scenes import ScenesDocument
+        from ..media.transcript import TranscriptDocument
+
+        t_doc = None
+        t_art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
+        if t_art and t_art.storage_path and Path(t_art.storage_path).is_file():
+            with contextlib.suppress(Exception):
+                t_doc = TranscriptDocument.model_validate_json(Path(t_art.storage_path).read_text(encoding="utf-8"))
+
+        sc_doc = None
+        sc_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
+        if sc_art and sc_art.storage_path and Path(sc_art.storage_path).is_file():
+            with contextlib.suppress(Exception):
+                sc_doc = ScenesDocument.model_validate_json(Path(sc_art.storage_path).read_text(encoding="utf-8"))
+
+        try:
+            plan = build_semantic_recap_director_plan(
+                candidate,
+                timed,
+                t_doc,
+                sc_doc,
+                project_id=short["project_id"],
+                source_id=short["source_id"],
+            )
+            timing_meta["director_plan"] = plan.model_dump(mode="json")
+        except Exception as exc:
+            log.warning("semantic recap director plan failed: %s", exc)
+
     deps.shorts.set_stage_output(
         short["id"],
         narration=timed.model_dump(mode="json"),
-        meta={"timing_wpm": timed.words_per_minute},
+        meta=timing_meta,
     )
     deps.shorts.set_status(short["id"], "timing")
     queue.complete(job.id, {"short_id": short["id"], "timed": True,
@@ -648,13 +686,23 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         return
 
     tts_adapter = make_tts(deps.settings.tts_provider)
+    short_meta = short.get("meta") or {}
+    gen_cfg = short_meta.get("generation_config") or {}
+    is_recap = (
+        gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+        or short_meta.get("generation_method") == "episode_recap"
+    )
+    eff_length_scale = 0.80 if is_recap else deps.settings.piper_length_scale
+    eff_sentence_silence = 0.08 if is_recap else deps.settings.piper_sentence_silence
+
     cfg = TTSConfig(
         provider=deps.settings.tts_provider,
         executable=deps.settings.piper_executable,
         model=deps.settings.piper_model,
         config=deps.settings.piper_config,
-        length_scale=deps.settings.piper_length_scale,
-        sentence_silence=deps.settings.piper_sentence_silence,
+        length_scale=eff_length_scale,
+        sentence_silence=eff_sentence_silence,
     )
     fp = cfg.fingerprint(script.full_text)
 
@@ -741,6 +789,13 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     from ..render.profile import profile_from_settings
 
     profile = profile_from_settings(deps.settings)
+    short_meta = short.get("meta") or {}
+    gen_cfg = short_meta.get("generation_config") or {}
+    is_recap = (
+        candidate.generation_method == "episode_recap"
+        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+    )
     source_vol = (
         0.0
         if candidate.generation_method == "episode_recap"
@@ -750,6 +805,10 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         source_volume=source_vol,
         narration_volume=profile.audio_mix.narration_volume,
         ducking=profile.audio_mix.ducking if source_vol > 0.0 else False,
+        loudness_norm=is_recap or profile.audio_mix.ducking,
+        target_lufs=-11.0,
+        target_lra=1.0,
+        target_tp=-1.5,
     )
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     compose_end_s = candidate.start_s + eff_duration_s
@@ -927,7 +986,24 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or (short.get("requirements") or {}).get("output_language")
         or s.caption_language_tag
     )
+    short_meta = short.get("meta") or {}
+    gen_cfg = short_meta.get("generation_config") or {}
+    is_recap = (
+        candidate.generation_method == "episode_recap"
+        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+    )
     cap_style = s.caption_style()
+    if is_recap:
+        cap_style = cap_style.model_copy(update={
+            "position": "bottom-bar",
+            "karaoke": True,
+            "highlight_color": "#FFE600",
+            "primary_color": "#FFFFFF",
+            "outline_color": "#000000",
+            "outline_width": 4,
+            "bold": True,
+        })
     if req_lang.startswith("hi"):
         cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
     try:
@@ -1223,11 +1299,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             }
 
             def _resolve_shot_layout(crop_val: str, prof_l: LayoutName) -> LayoutName:
+                if prof_l in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND):
+                    return prof_l
                 if prof_l is LayoutName.SMART or crop_val == "smart":
                     return LayoutName.SMART
-                if prof_l not in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND):
-                    return prof_l
-                return layout_map.get(crop_val, LayoutName.CENTERED)
+                return layout_map.get(crop_val, prof_l)
 
             shot_specs = [
                 ShotRenderSpec(

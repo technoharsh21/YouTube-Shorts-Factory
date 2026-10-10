@@ -735,17 +735,23 @@ def start_episode_recap(
     run_repo.set_status(run["id"], "completed")
     run_repo.set_counts(run["id"], {"episode_recap": 1, "selected": 1})
 
-    candidate = generate_episode_recap_candidate(
-        run_id=run["id"],
-        project_id=src.project_id,
-        source_id=source_id,
-        source_sha256=src.sha256 or "",
-        transcript=transcript,
-        scenes=scenes,
-        target_duration_s=req_body.duration_s,
-        intro_skip_s=req_body.intro_skip_s,
-        outro_skip_s=req_body.outro_skip_s,
-    )
+    try:
+        candidate = generate_episode_recap_candidate(
+            run_id=run["id"],
+            project_id=src.project_id,
+            source_id=source_id,
+            source_sha256=src.sha256 or "",
+            transcript=transcript,
+            scenes=scenes,
+            target_duration_s=req_body.duration_s,
+            intro_skip_s=req_body.intro_skip_s,
+            outro_skip_s=req_body.outro_skip_s,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to generate episode recap candidate: {exc}",
+        ) from exc
     cand_repo.insert_many([candidate])
 
     short = ShortRepository(_db).create(

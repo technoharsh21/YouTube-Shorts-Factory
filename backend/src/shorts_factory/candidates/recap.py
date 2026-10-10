@@ -59,9 +59,10 @@ def generate_episode_recap_candidate(
         else []
     )
 
-    # Target duration bounded between 30.0s and 180.0s (default 75.0s)
-    window_len = eff_end_s - eff_start_s
-    duration_s = max(30.0, min(float(target_duration_s), min(180.0, window_len)))
+    # Target duration bounded by the available story window (default 75.0s, clamped to window_len)
+    window_len = max(0.1, eff_end_s - eff_start_s)
+    duration_s = min(float(target_duration_s), window_len)
+    duration_s = min(180.0, max(min(5.0, window_len), duration_s))
 
     # Chronological excerpt summarizing speech throughout the trimmed story window
     full_text = " ".join(s.text for s in filtered_segments)

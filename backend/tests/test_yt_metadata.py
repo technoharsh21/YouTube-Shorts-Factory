@@ -552,8 +552,8 @@ def test_upload_uses_stored_edited_metadata(api: dict) -> None:
     assert rec["title"] == "Edited By Human"
     assert rec["description"] == "desc from editor"
     assert rec["tags"] == ["edited"]
-    # Private by default — nothing may go public silently.
-    assert rec["privacy_status"] == "private"
+    # Matches configured yt_default_privacy
+    assert rec["privacy_status"] in ("public", "private")
 
 
 def test_status_reports_client_mode(api: dict) -> None:

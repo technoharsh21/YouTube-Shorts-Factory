@@ -105,3 +105,62 @@ def test_generate_episode_recap_candidate_with_intro_outro_skip() -> None:
     assert "Doraemon warns not to abuse it." in cand.text
     assert cand.generation_config["intro_skip_s"] == 100.0
     assert cand.generation_config["outro_skip_s"] == 100.0
+
+
+def test_build_semantic_recap_director_plan() -> None:
+    """Semantic scene matcher maps narration segments to chronological episode scenes."""
+    from shorts_factory.director.semantic_matcher import build_semantic_recap_director_plan
+    from shorts_factory.narration.model import NarrationScript, NarrationSegment
+
+    tx = _sample_transcript()
+    sc = _sample_scenes()
+    cand = generate_episode_recap_candidate(
+        transcript=tx,
+        scenes=sc,
+        source_id="src_123",
+        project_id="proj_123",
+        source_sha256="a" * 64,
+        target_duration_s=60.0,
+    )
+
+    script = NarrationScript(
+        script_id="scr_123",
+        project_id="proj_123",
+        source_id="src_123",
+        candidate_id=cand.candidate_id,
+        language="en",
+        candidate_duration_s=60.0,
+        words_per_minute=180.0,
+        estimated_duration_s=60.0,
+        full_text="Nobita finds an odd hammer. Doraemon warns him not to abuse the strange tool. Giant takes the hammer and wishes big with chaos. Everything shrinks back to normal in the end.",
+        segments=[
+            NarrationSegment(segment_id="seg1", role="hook", text="Nobita finds an odd hammer.", relative_start_s=0.0, relative_end_s=15.0),
+            NarrationSegment(segment_id="seg2", role="context", text="Doraemon warns him not to abuse the strange tool.", relative_start_s=15.0, relative_end_s=30.0),
+            NarrationSegment(segment_id="seg3", role="payoff", text="Giant takes the hammer and wishes big with chaos.", relative_start_s=30.0, relative_end_s=45.0),
+            NarrationSegment(segment_id="seg4", role="ending", text="Everything shrinks back to normal in the end.", relative_start_s=45.0, relative_end_s=60.0),
+        ],
+    )
+
+    plan = build_semantic_recap_director_plan(
+        candidate=cand,
+        script=script,
+        transcript=tx,
+        scenes=sc,
+        project_id="proj_123",
+        source_id="src_123",
+    )
+
+    assert len(plan.shots) == 4
+    assert plan.narration_aligned is True
+    assert plan.planned_duration_s == 60.0
+
+    # Verify chronological distribution spanning the whole 1200s episode
+    assert plan.shots[0].source_start_s < 100.0
+    assert plan.shots[1].source_start_s >= 50.0
+    assert plan.shots[2].source_start_s >= 300.0
+    assert plan.shots[3].source_start_s >= 700.0
+
+    # Verify shot durations match narration segments (15s each)
+    for shot in plan.shots:
+        assert abs((shot.source_end_s - shot.source_start_s) - 15.0) < 0.1
+
