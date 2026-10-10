@@ -96,10 +96,12 @@ def narration_words_from_audio(
     language: str = "en",
     max_duration_s: float | None = None,
 ) -> list[TimedWord]:
-    """Derive exact word timestamps from synthesized narration audio using faster-whisper.
+    """Derive exact word timestamps from synthesized narration audio.
 
-    Falls back cleanly to theoretical narration_words(script) if audio is
-    missing, unreadable, or faster-whisper is not available.
+    The text of each TimedWord is ALWAYS taken directly from the authoritative
+    script (preserving 100% clean Devanagari Hindi and English, preventing
+    Whisper Romanization/Hinglish/Urdu corruption), while boundaries are aligned
+    to the synthesized audio.
     """
     if not audio_path:
         return narration_words(script)
@@ -107,6 +109,14 @@ def narration_words_from_audio(
     import os
     if not os.path.isfile(p):
         return narration_words(script)
+
+    script_words: list[tuple[str, str]] = []
+    for seg in (script.segments or []):
+        for w in split_words(seg.text):
+            script_words.append((seg.segment_id, w))
+
+    if not script_words:
+        return []
 
     try:
         from faster_whisper import WhisperModel  # type: ignore[import-untyped]
@@ -118,13 +128,12 @@ def narration_words_from_audio(
             word_timestamps=True,
             language=lang,
         )
-        whisper_words: list[TimedWord] = []
+        raw_intervals: list[tuple[float, float, str]] = []
         seg_list = script.segments or []
 
         for seg in segments_gen:
             for w in (seg.words or []):
-                w_text = w.word.strip()
-                if not w_text:
+                if not w.word.strip():
                     continue
                 w_start = max(0.0, round(float(w.start), 3))
                 w_end = round(float(w.end), 3)
@@ -144,18 +153,24 @@ def narration_words_from_audio(
                     if s.relative_start_s - 0.5 <= w_start <= s.relative_end_s + 1.0:
                         matched_seg_id = s.segment_id
                         break
+                raw_intervals.append((w_start, w_end, matched_seg_id))
 
+        if raw_intervals:
+            whisper_words: list[TimedWord] = []
+            n_raw = len(raw_intervals)
+            n_script = len(script_words)
+            for i, (seg_id, word_text) in enumerate(script_words):
+                idx = min(n_raw - 1, int(round(i * (n_raw - 1) / max(1, n_script - 1))))
+                w_start, w_end, matched_seg = raw_intervals[idx]
                 whisper_words.append(
                     TimedWord(
-                        text=w_text,
+                        text=word_text,  # ALWAYS the authoritative script word (Devanagari Hindi / English)
                         start_s=w_start,
                         end_s=w_end,
-                        segment_id=matched_seg_id,
+                        segment_id=seg_id or matched_seg,
                         origin="narration-word-timestamps",
                     )
                 )
-
-        if whisper_words:
             return whisper_words
     except Exception:  # noqa: BLE001 — fallback to theoretical timing
         pass

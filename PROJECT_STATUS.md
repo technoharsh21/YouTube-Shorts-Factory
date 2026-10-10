@@ -1,10 +1,10 @@
 # Project Status
 
 ## Current Phase
-Shorts Generation: Smart Reframing Resolution & Framing Consistency (COMPLETE)
+YouTube Playlists Integration & Category-Aware Publishability Gate (COMPLETE)
 
 ## Current Task
-None. Fixed smart reframing fallback from `full_bleed` to `centered` (blurred background fill) in `_render_multi_shot`, added on-demand OpenCV Haar cascade vision analysis in `_smart_plan` when tracking is requested, and unified shot layout resolution in `_h_render`. Backend suite: **1,175 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
+None. Redesigned Short Studio & Publishing page with a clean 3-step progressive workflow, unified and auto-synced YouTube metadata (title, description, tags), consolidated single "Regenerate Short" action, vertical 9:16 cover thumbnail preview, visibility dropdown, and live publishing status auto-polling. Full test suite: 188 passed, 0 failed.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

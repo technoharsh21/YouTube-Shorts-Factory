@@ -498,18 +498,17 @@ export default function ShortDetailClient({
   // ---- YouTube (Phase 8): connection + uploads, always from the backend ----
   const [ytConn, setYtConn] = useState<YouTubeConnection | null>(null);
   const [ytUploads, setYtUploads] = useState<YouTubeUpload[] | null>(null);
-  const [ytTitle, setYtTitle] = useState("");
 
-  // ---- YouTube metadata (AI draft -> human review/edit -> publish) ----
+  // ---- Unified YouTube metadata (auto-synced to upload) ----
   const [metaInfo, setMetaInfo] = useState<YouTubeMetadata | null>(null);
   const [metaBusy, setMetaBusy] = useState(false);
-  const [metaSaved, setMetaSaved] = useState<string | null>(null);
   const [metaErr, setMetaErr] = useState<string | null>(null);
   const [metaTick, setMetaTick] = useState(0);
-  const [mTitle, setMTitle] = useState("");
-  const [mDesc, setMDesc] = useState("");
-  const [mTags, setMTags] = useState("");
-  // Once the reviewer touches the fields, polling must not overwrite them.
+
+  const [ytTitle, setYtTitle] = useState("");
+  const [ytDesc, setYtDesc] = useState("");
+  const [ytTags, setYtTags] = useState("");
+  const [madeForKids, setMadeForKids] = useState<boolean>(false);
   const metaEdited = useRef(false);
 
   useEffect(() => {
@@ -521,10 +520,17 @@ export default function ShortDetailClient({
           if (cancelled) return;
           setMetaInfo(m);
           if (!metaEdited.current) {
-            setMTitle(m.title ?? "");
-            setMDesc(m.description ?? "");
-            setMTags((m.tags ?? []).join(", "));
-            setYtTitle((prev) => prev || m.title || "");
+            const shortReq = (short as unknown as { requirements?: { title?: string; tags?: string[] } }).requirements;
+            const metaObj = short.meta as Record<string, unknown> | null;
+            const hookText = (metaObj?.script as { hook?: string } | undefined)?.hook || (short.narration as { hook?: string } | null)?.hook;
+            const initTitle = m.title || short.meta?.title || shortReq?.title || hookText || "";
+            const initDesc = m.description || short.meta?.description || "";
+            const initTags = (m.tags && m.tags.length > 0)
+              ? m.tags.join(", ")
+              : (short.meta?.tags || shortReq?.tags || []).join(", ");
+            if (initTitle) setYtTitle(initTitle);
+            if (initDesc) setYtDesc(initDesc);
+            if (initTags) setYtTags(initTags);
           }
           if (
             m.state === "queued" &&
@@ -536,23 +542,34 @@ export default function ShortDetailClient({
             timer = window.setTimeout(tickFn, 2500);
           }
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!metaEdited.current) {
+            const shortReq = (short as unknown as { requirements?: { title?: string; tags?: string[] } }).requirements;
+            const metaObj = short.meta as Record<string, unknown> | null;
+            const hookText = (metaObj?.script as { hook?: string } | undefined)?.hook || (short.narration as { hook?: string } | null)?.hook;
+            const initTitle = short.meta?.title || shortReq?.title || hookText || "";
+            const initDesc = short.meta?.description || "";
+            const initTags = (short.meta?.tags || shortReq?.tags || []).join(", ");
+            if (initTitle) setYtTitle(initTitle);
+            if (initDesc) setYtDesc(initDesc);
+            if (initTags) setYtTags(initTags);
+          }
+        });
     };
     tickFn();
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [shortId, metaTick]);
+  }, [shortId, metaTick, short]);
 
   async function generateMetadata() {
     setMetaBusy(true);
     setMetaErr(null);
-    setMetaSaved(null);
     try {
+      metaEdited.current = false;
       await api(`/shorts/${shortId}/metadata/generate`, { method: "POST" });
-      setMetaSaved("Generation queued…");
-      setMetaTick((t) => t + 1); // restart the status poll
+      setMetaTick((t) => t + 1);
     } catch (e) {
       setMetaErr((e as Error).message);
     } finally {
@@ -560,28 +577,6 @@ export default function ShortDetailClient({
     }
   }
 
-  async function saveMetadata() {
-    setMetaBusy(true);
-    setMetaErr(null);
-    setMetaSaved(null);
-    try {
-      const body: Record<string, unknown> = { description: mDesc };
-      if (mTitle.trim()) body.title = mTitle.trim();
-      body.tags = mTags.split(",").map((t) => t.trim()).filter(Boolean);
-      const m = await api<YouTubeMetadata>(`/shorts/${shortId}/metadata`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      setMetaInfo(m);
-      setYtTitle(m.title ?? "");
-      setMetaSaved("Saved — publishing will use this text.");
-    } catch (e) {
-      setMetaErr((e as Error).message);
-    } finally {
-      setMetaBusy(false);
-    }
-  }
   const [ytBusy, setYtBusy] = useState(false);
   const [ytMsg, setYtMsg] = useState<string | null>(null);
   const [ytError, setYtError] = useState<string | null>(null);
@@ -595,6 +590,11 @@ export default function ShortDetailClient({
     typeof window === "undefined" ? "UTC" : "",
   );
 
+  const [selectedPrivacy, setSelectedPrivacy] = useState<string>("public");
+  const [ytPlaylists, setYtPlaylists] = useState<Array<{ id: string; title: string; item_count: number }> | null>(null);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>("");
+  const [playlistBusy, setPlaylistBusy] = useState<string | null>(null);
+
   const loadYouTube = useCallback(() => {
     void api<YouTubeConnection>("/youtube/status")
       .then(setYtConn)
@@ -605,23 +605,81 @@ export default function ShortDetailClient({
     void api<YouTubeSchedule[]>(`/shorts/${shortId}/youtube/schedules`)
       .then(setYtSchedules)
       .catch(() => null);
+    void api<Array<{ id: string; title: string; item_count: number }>>("/youtube/playlists")
+      .then(setYtPlaylists)
+      .catch(() => setYtPlaylists(null));
   }, [shortId]);
 
   useEffect(() => {
     loadYouTube();
   }, [loadYouTube]);
 
+  // Auto-poll YouTube status until upload and thumbnail jobs reach terminal state
+  useEffect(() => {
+    const hasActiveUpload = (ytUploads ?? []).some(
+      (u) =>
+        u.status === "pending" ||
+        u.status === "uploading" ||
+        u.thumbnail_status === "pending" ||
+        u.thumbnail_status === "uploading"
+    );
+    if (!hasActiveUpload && !ytBusy) return;
+
+    const timer = setInterval(() => {
+      loadYouTube();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [ytUploads, ytBusy, loadYouTube]);
+
+  async function addToPlaylist(pid: string, uploadId?: string) {
+    setPlaylistBusy(uploadId || 'busy');
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      await api(`/shorts/${shortId}/youtube/add-to-playlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playlist_id: pid }),
+      });
+      setYtMsg("Added to YouTube playlist successfully!");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPlaylistBusy(null);
+    }
+  }
+
   async function uploadToYouTube() {
     setYtBusy(true);
     setYtMsg(null);
     setYtError(null);
     try {
-      const qs = new URLSearchParams();
-      if (ytTitle.trim()) qs.set("title", ytTitle.trim());
-      await api(`/shorts/${shortId}/youtube/upload?${qs.toString()}`, {
+      // Auto-persist metadata locally
+      void api(`/shorts/${shortId}/metadata`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: ytTitle.trim() || undefined,
+          description: ytDesc.trim(),
+          tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : [],
+        }),
+      }).catch(() => null);
+
+      await api(`/shorts/${shortId}/youtube/upload`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: ytTitle.trim() || undefined,
+          description: ytDesc.trim() || "",
+          tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : [],
+          privacy_status: selectedPrivacy,
+          self_declared_made_for_kids: madeForKids,
+          playlist_id: selectedPlaylistId || undefined,
+          force: true,
+        }),
       });
-      setYtMsg("Upload requested — the worker will report progress.");
+      setYtMsg("Upload requested — publishing video and thumbnail...");
       loadYouTube();
     } catch (e) {
       setYtError(e instanceof Error ? e.message : String(e));
@@ -665,12 +723,16 @@ export default function ShortDetailClient({
     setYtMsg(null);
     setYtError(null);
     try {
-      const body: Record<string, string> = {
+      const body: Record<string, unknown> = {
         date: schedDate,
         time: schedTime,
         timezone: schedTz || "UTC",
+        title: ytTitle.trim() || undefined,
+        description: ytDesc.trim() || undefined,
+        tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
+        privacy_status: selectedPrivacy,
+        self_declared_made_for_kids: madeForKids,
       };
-      if (ytTitle.trim()) body.title = ytTitle.trim();
       const res = await api<{
         schedule: YouTubeSchedule;
         created: boolean;
@@ -1308,82 +1370,50 @@ export default function ShortDetailClient({
 
           {/* Action buttons */}
           {short.status === "failed" && (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 16 }}>
               <button
                 onClick={retryShort}
                 disabled={busy}
-                className="secondary"
+                className="btn primary"
                 title="Re-enter the pipeline at the first incomplete stage"
               >
-                {busy ? "Queuing…" : "Retry"}
+                {busy ? "Queuing…" : "Retry Generation"}
               </button>
             </div>
           )}
           {short.status === "completed" && (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 20 }}>
               {!review && (
-                <button onClick={startReview} disabled={busy}>
+                <button onClick={startReview} disabled={busy} className="btn primary">
                   Start Review
                 </button>
               )}
               {isReviewing && !isApproved && (
                 <>
-                  <button
-                    onClick={approve}
-                    disabled={busy}
-                  >
-                    Approve
+                  <button onClick={approve} disabled={busy} className="btn primary">
+                    ✓ Approve Short
                   </button>
-                  <button
-                    onClick={doReject}
-                    disabled={busy}
-                    className="btn danger"
-                  >
-                    Reject
+                  <button onClick={doReject} disabled={busy} className="btn danger">
+                    ✕ Reject
                   </button>
-                  <button className="secondary" onClick={doRequestChanges} disabled={busy}>
+                  <button className="btn secondary" onClick={doRequestChanges} disabled={busy}>
                     Needs Changes
                   </button>
                 </>
               )}
               {short.status === "completed" && (
-                <button className="secondary" onClick={updateNotes} disabled={busy}>
+                <button className="btn secondary sm" onClick={updateNotes} disabled={busy}>
                   Save Notes
                 </button>
               )}
               <button
                 onClick={regenerate}
                 disabled={busy}
-                className="btn ghost secondary sm"
+                className="btn secondary sm"
+                title="Regenerate this short with fresh narration, audio, and thumbnail assets"
               >
-                Regenerate
+                🔄 Regenerate Short
               </button>
-              <button
-                onClick={rerender}
-                disabled={busy}
-                style={{ color: 'var(--text-2)' }}
-                title="New version with the same script — unchanged artifacts are reused"
-              >
-                Re-render
-              </button>
-              {captions ? (
-                <button
-                  onClick={regenCaptions}
-                  disabled={busy}
-                  className="btn ghost secondary sm"
-                >
-                  Regenerate Captions
-                </button>
-              ) : null}
-              {thumbnail ? (
-                <button
-                  onClick={regenThumbnail}
-                  disabled={busy}
-                  className="btn ghost secondary sm"
-                >
-                  Regenerate Thumbnail
-                </button>
-              ) : null}
             </div>
           )}
 
@@ -1399,201 +1429,301 @@ export default function ShortDetailClient({
             </p>
           )}
 
-          {/* ---- Publish to YouTube (server-authoritative gates) ---- */}
+          {/* ---- Step 2: YouTube Metadata (Unified & Auto-Synced) ---- */}
           {short.status === "completed" && (
             <div
               style={{
-                marginTop: 24,
-                borderTop: "1px solid var(--border)",
-                paddingTop: 16,
+                marginTop: 20,
+                border: "1px solid var(--border)",
+                borderRadius: 8,
+                padding: 16,
+                backgroundColor: "var(--card-bg, rgba(255,255,255,0.01))",
               }}
             >
-              <h3 style={{ fontSize: 14, marginBottom: 8 }}>
-                Publish to YouTube
-              </h3>
-              <p style={{ fontSize: 13, marginBottom: 8 }}>
-                Status:{" "}
-                <strong
-                  style={{
-                    color:
-                      ytPanelState === "Published"
-                        ? "var(--ok)"
-                        : ytPanelState === "Failed"
-                          ? "var(--err)"
-                          : "var(--text)",
-                  }}
-                >
-                  {ytPanelState}
-                </strong>
-                {activeSchedule && (
-                  <span style={{ color: 'var(--text-2)' }}>
-                    {" "}
-                    &middot; v{activeSchedule.version_number} at{" "}
-                    {new Date(activeSchedule.scheduled_at_utc).toLocaleString()}{" "}
-                    ({activeSchedule.timezone}) [{activeSchedule.state}]
-                  </span>
-                )}
-              </p>
-              {metaInfo && (
-                <div
-                  style={{
-                    border: "1px solid var(--border)",
-                    borderRadius: 6,
-                    padding: 12,
-                    marginBottom: 10,
-                    fontSize: 13,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                      flexWrap: "wrap",
-                    }}
-                  >
-                    <strong>YouTube metadata</strong>
-                    <span style={{ color: "var(--text-3)" }}>
-                      {metaInfo.state === "generated"
-                        ? `AI draft (${metaInfo.provider ?? "?"}${
-                            metaInfo.model ? ` / ${metaInfo.model}` : ""
-                          }) — review before publishing`
-                        : metaInfo.state === "manual"
-                          ? "Edited here — publishing uses this text"
-                          : metaInfo.state === "queued"
-                            ? `Generating${
-                                metaInfo.job_state
-                                  ? ` (${metaInfo.job_state})`
-                                  : ""
-                              }…`
-                            : metaInfo.state === "error"
-                              ? `Last generation failed: ${
-                                  metaInfo.error ?? "unknown"
-                                }`
-                              : "No metadata yet — publishing would fall back to the hook text"}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 8,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                  >
-                    <input
-                      value={mTitle}
-                      onChange={(e) => {
-                        metaEdited.current = true;
-                        setMTitle(e.target.value);
-                      }}
-                      placeholder="Title (up to 100 characters)"
-                      maxLength={100}
-                      style={{ fontSize: 13 }}
-                    />
-                    <textarea
-                      value={mDesc}
-                      onChange={(e) => {
-                        metaEdited.current = true;
-                        setMDesc(e.target.value);
-                      }}
-                      placeholder="Description"
-                      rows={4}
-                      maxLength={5000}
-                      style={{ fontSize: 13, fontFamily: "inherit" }}
-                    />
-                    <input
-                      value={mTags}
-                      onChange={(e) => {
-                        metaEdited.current = true;
-                        setMTags(e.target.value);
-                      }}
-                      placeholder="Tags, comma-separated"
-                      style={{ fontSize: 13 }}
-                    />
-                    <div
-                      style={{
-                        display: "flex",
-                        gap: 8,
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <button
-                        onClick={() => void generateMetadata()}
-                        disabled={metaBusy || metaInfo.state === "queued"}
-                        title={
-                          metaInfo.state === "queued"
-                            ? "A generation job is already running"
-                            : "Generate a draft from this short's own narration"
-                        }
-                      >
-                        {metaInfo.state === "queued"
-                          ? "Generating…"
-                          : "Generate with AI"}
-                      </button>
-                      <button
-                        onClick={() => void saveMetadata()}
-                        disabled={metaBusy}
-                      >
-                        Save
-                      </button>
-                      {metaSaved && (
-                        <span style={{ color: "var(--ok)" }}>
-                          {metaSaved}
-                        </span>
-                      )}
-                      {metaErr && (
-                        <span style={{ color: "var(--err)" }}>{metaErr}</span>
-                      )}
-                    </div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 8,
+                  flexWrap: "wrap",
+                  marginBottom: 12,
+                }}
+              >
+                <div>
+                  <h3 style={{ fontSize: 15, margin: 0, fontWeight: 600 }}>
+                    Step 2: Video Title &amp; Description
+                  </h3>
+                  <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                    Auto-synced to YouTube publishing — edit anytime.
                   </div>
                 </div>
+                <button
+                  onClick={() => void generateMetadata()}
+                  disabled={metaBusy || metaInfo?.state === "queued"}
+                  className="btn secondary sm"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                  title="Generate title, description, and tags with AI"
+                >
+                  {metaBusy || metaInfo?.state === "queued" ? "✨ Generating AI Draft…" : "✨ Generate with AI"}
+                </button>
+              </div>
+
+              {metaErr && (
+                <div style={{ color: "var(--err)", fontSize: 12, marginBottom: 8 }}>
+                  {metaErr}
+                </div>
               )}
-              {!ytConn && <p style={{ color: 'var(--text-3)', fontSize: 13 }}>Loading…</p>}
-              {ytConn?.status !== "connected" && (
-                <p style={{ fontSize: 13 }}>
-                  Not connected.{" "}
-                  <a href="/settings#youtube">Connect YouTube in Settings</a>.
-                </p>
-              )}
-              {ytConn?.client_mode === "fake" && (
-                <p style={{ fontSize: 12, color: "var(--warn)" }}>
-                  Simulator mode (SSF_YT_CLIENT=fake): uploads are simulated
-                  locally — nothing reaches real YouTube.
-                </p>
-              )}
-              {ytConn?.status === "connected" && !isPublishable && (
-                <p style={{ fontSize: 13, color: 'var(--warn)' }}>
-                  Upload disabled — this version is not publishable. See the
-                  reasons above.
-                </p>
-              )}
-              {ytConn?.status === "connected" && isPublishable && (
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
+                      Title
+                    </label>
+                    <span style={{ fontSize: 11, color: ytTitle.length > 90 ? "var(--warn)" : "var(--text-3)" }}>
+                      {ytTitle.length}/100
+                    </span>
+                  </div>
                   <input
                     value={ytTitle}
-                    onChange={(e) => setYtTitle(e.target.value)}
-                    placeholder="YouTube title (required)"
+                    onChange={(e) => {
+                      metaEdited.current = true;
+                      setYtTitle(e.target.value);
+                    }}
+                    placeholder="Short Title (up to 100 characters)"
                     maxLength={100}
-                    style={{ fontSize: 13, flex: 1 }}
+                    style={{ fontSize: 13, width: "100%" }}
                   />
-                  <button onClick={uploadToYouTube} disabled={busy || ytBusy}>
-                    Upload Now
-                  </button>
-                  {!activeSchedule && (
+                </div>
+
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
+                      Description
+                    </label>
+                    <span style={{ fontSize: 11, color: ytDesc.length > 4500 ? "var(--warn)" : "var(--text-3)" }}>
+                      {ytDesc.length}/5000
+                    </span>
+                  </div>
+                  <textarea
+                    value={ytDesc}
+                    onChange={(e) => {
+                      metaEdited.current = true;
+                      setYtDesc(e.target.value);
+                    }}
+                    placeholder="Short description and hashtags..."
+                    rows={4}
+                    maxLength={5000}
+                    style={{ fontSize: 13, width: "100%", resize: "vertical", fontFamily: "inherit" }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)", display: "block", marginBottom: 4 }}>
+                    Tags (comma-separated)
+                  </label>
+                  <input
+                    value={ytTags}
+                    onChange={(e) => {
+                      metaEdited.current = true;
+                      setYtTags(e.target.value);
+                    }}
+                    placeholder="shorts, gaming, facts, viral"
+                    style={{ fontSize: 13, width: "100%" }}
+                  />
+                  {ytTags && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                      {ytTags.split(",").map((t, idx) => t.trim() && (
+                        <span key={idx} style={{ fontSize: 11, padding: "2px 8px", borderRadius: 12, backgroundColor: "var(--bg-2)", border: "1px solid var(--border)", color: "var(--text-2)" }}>
+                          #{t.trim()}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ---- Step 3: Publish to YouTube ---- */}
+          {short.status === "completed" && (
+            <div
+              style={{
+                marginTop: 20,
+                border: "1px solid var(--border)",
+                borderRadius: 8,
+                padding: 16,
+                backgroundColor: "var(--card-bg, rgba(255,255,255,0.01))",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <h3 style={{ fontSize: 15, margin: 0, fontWeight: 600 }}>
+                  Step 3: Publish to YouTube
+                </h3>
+                {ytConn?.status === "connected" && (
+                  <span style={{ fontSize: 12, padding: "3px 10px", borderRadius: 12, backgroundColor: "rgba(34, 197, 94, 0.15)", color: "#22c55e", fontWeight: 500, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#22c55e" }} />
+                    {ytConn.channel_title ? `Channel: ${ytConn.channel_title}` : "Connected"}
+                  </span>
+                )}
+              </div>
+
+              {!ytConn && <p style={{ color: 'var(--text-3)', fontSize: 13 }}>Checking connection…</p>}
+              {ytConn?.status !== "connected" && (
+                <div style={{ padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 6, backgroundColor: "rgba(255,255,255,0.02)", fontSize: 13 }}>
+                  YouTube channel is not connected.{" "}
+                  <a href="/settings#youtube" style={{ color: "var(--accent)", fontWeight: 500 }}>
+                    Connect YouTube Channel in Settings →
+                  </a>
+                </div>
+              )}
+
+              {ytConn?.status === "connected" && !isPublishable && (
+                <div style={{ padding: "10px 14px", border: "1px solid var(--warn)", borderRadius: 6, backgroundColor: "var(--warn-dim)", fontSize: 13, color: "var(--warn)" }}>
+                  Upload disabled — this Short is not marked publishable yet. Check review status above.
+                </div>
+              )}
+
+              {ytConn?.status === "connected" && isPublishable && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                  {/* Thumbnail Preview Banner */}
+                  <div style={{ display: "flex", gap: 14, alignItems: "center", padding: "10px 14px", border: "1px solid var(--border)", borderRadius: 6, backgroundColor: "rgba(255,255,255,0.02)" }}>
+                    {short.meta?.thumbnail ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={`${API}/shorts/${shortId}/media/thumbnail`}
+                        alt="Thumbnail"
+                        style={{ width: 64, height: 96, objectFit: "cover", borderRadius: 4, border: "1px solid var(--border)" }}
+                      />
+                    ) : (
+                      <div style={{ width: 64, height: 96, display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "var(--bg-2)", borderRadius: 4, fontSize: 10, color: "var(--text-3)", textAlign: "center", border: "1px solid var(--border)", padding: 4 }}>
+                        No thumb
+                      </div>
+                    )}
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>Custom Cover Thumbnail</div>
+                      <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 2 }}>
+                        {short.meta?.thumbnail
+                          ? "9:16 vertical cover frame is ready and will be automatically set on YouTube."
+                          : "Custom cover frame ready for upload."}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Target Settings */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
+                    <div>
+                      <label htmlFor="detail-yt-privacy" style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)", display: "block", marginBottom: 4 }}>
+                        Visibility
+                      </label>
+                      <select
+                        id="detail-yt-privacy"
+                        value={selectedPrivacy}
+                        onChange={(e) => setSelectedPrivacy(e.target.value)}
+                        style={{ fontSize: 13, width: "100%" }}
+                      >
+                        <option value="public">Public (Everyone can watch)</option>
+                        <option value="unlisted">Unlisted (Anyone with link)</option>
+                        <option value="private">Private (Only you)</option>
+                      </select>
+                    </div>
+
+                    {ytPlaylists && ytPlaylists.length > 0 && (
+                      <div>
+                        <label htmlFor="detail-yt-playlist" style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)", display: "block", marginBottom: 4 }}>
+                          Target Playlist
+                        </label>
+                        <select
+                          id="detail-yt-playlist"
+                          value={selectedPlaylistId}
+                          onChange={(e) => setSelectedPlaylistId(e.target.value)}
+                          style={{ fontSize: 13, width: "100%" }}
+                        >
+                          <option value="">None (Upload only)</option>
+                          {ytPlaylists.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.title} ({p.item_count} items)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label htmlFor="detail-yt-kids" style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)", display: "block", marginBottom: 4 }}>
+                        Made for Kids
+                      </label>
+                      <select
+                        id="detail-yt-kids"
+                        value={madeForKids ? "true" : "false"}
+                        onChange={(e) => setMadeForKids(e.target.value === "true")}
+                        style={{ fontSize: 13, width: "100%" }}
+                      >
+                        <option value="false">No (Not made for kids)</option>
+                        <option value="true">Yes (Made for kids)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Primary Upload Actions */}
+                  <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
                     <button
-                      onClick={() => setShowSchedule(true)}
+                      onClick={uploadToYouTube}
                       disabled={busy || ytBusy}
+                      className="btn primary"
+                      style={{ fontSize: 14, padding: "8px 18px", display: "inline-flex", alignItems: "center", gap: 6 }}
                     >
-                      Schedule
+                      {ytBusy ? "🚀 Uploading…" : "🚀 Upload to YouTube"}
                     </button>
+                    {!activeSchedule && (
+                      <button
+                        onClick={() => setShowSchedule(!showSchedule)}
+                        disabled={busy || ytBusy}
+                        className="btn secondary"
+                        style={{ fontSize: 13 }}
+                      >
+                        📅 Schedule Upload
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Published Success Banner */}
+                  {ytUploads && ytUploads.find((u) => u.status === "uploaded" && u.youtube_video_id) && (
+                    <div style={{ padding: "14px 16px", backgroundColor: "rgba(34, 197, 94, 0.08)", border: "1px solid rgba(34, 197, 94, 0.3)", borderRadius: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, color: "#22c55e", fontWeight: 600, fontSize: 14 }}>
+                          <span>✓</span> Published on YouTube
+                        </div>
+                        <span style={{ fontSize: 11, padding: "2px 8px", borderRadius: 4, backgroundColor: "rgba(34, 197, 94, 0.15)", color: "#22c55e", textTransform: "uppercase", fontWeight: 600 }}>
+                          {ytUploads.find((u) => u.status === "uploaded")?.privacy_status || "public"}
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
+                        <a
+                          href={`https://youtube.com/shorts/${ytUploads.find((u) => u.status === "uploaded")?.youtube_video_id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 16px", backgroundColor: "#ff0000", color: "#fff", borderRadius: 6, fontSize: 13, fontWeight: 600, textDecoration: "none" }}
+                        >
+                          ▶ Watch on YouTube Shorts
+                        </a>
+                        <a
+                          href={`https://studio.youtube.com/video/${ytUploads.find((u) => u.status === "uploaded")?.youtube_video_id}/edit`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 14px", border: "1px solid var(--border)", borderRadius: 6, fontSize: 13, color: "var(--text-1)", textDecoration: "none" }}
+                        >
+                          Open in YouTube Studio
+                        </a>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}
+
               {ytConn?.status === "connected" && activeSchedule && (
-                <div style={{ marginTop: 8 }}>
+                <div style={{ marginTop: 12 }}>
                   <button
                     onClick={() => cancelSchedule(activeSchedule.id)}
                     disabled={ytBusy}
@@ -1603,17 +1733,20 @@ export default function ShortDetailClient({
                   </button>
                 </div>
               )}
+
+              {/* Schedule Drawer */}
               {showSchedule && (
                 <div
                   style={{
                     border: '1px solid var(--border)',
                     borderRadius: 6,
-                    padding: 12,
-                    marginTop: 8,
+                    padding: 14,
+                    marginTop: 12,
                     fontSize: 13,
+                    backgroundColor: "var(--bg-2)",
                   }}
                 >
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                     <label>
                       Date{" "}
                       <input
@@ -1656,33 +1789,30 @@ export default function ShortDetailClient({
                           </strong>
                           {" · Shows as in your browser: "}
                           {schedUtcPreview.toLocaleString()}
-                          <br />
-                          <span style={{ color: 'var(--text-3)' }}>
-                            The server recomputes the UTC time — this preview
-                            is advisory only.
-                          </span>
                         </>
                       )}
                     </p>
                   )}
-                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
                     <button
                       onClick={submitSchedule}
                       disabled={ytBusy || !schedUtcPreview || !schedDate || !schedTime}
+                      className="btn primary sm"
                     >
                       Confirm Schedule
                     </button>
-                    <button onClick={() => setShowSchedule(false)} disabled={ytBusy}>
+                    <button onClick={() => setShowSchedule(false)} disabled={ytBusy} className="btn secondary sm">
                       Discard
                     </button>
                   </div>
                 </div>
               )}
+
               {ytMsg && (
-                <p style={{ color: 'var(--ok)', fontSize: 13 }}>{ytMsg}</p>
+                <p style={{ color: 'var(--ok)', fontSize: 13, marginTop: 10 }}>{ytMsg}</p>
               )}
               {ytError && (
-                <p style={{ color: 'var(--err)', fontSize: 13 }}>{ytError}</p>
+                <p style={{ color: 'var(--err)', fontSize: 13, marginTop: 10 }}>{ytError}</p>
               )}
               {ytUploads && ytUploads.length > 0 && (
                 <table style={{ fontSize: 13, width: "100%", marginTop: 8 }}>
@@ -1691,6 +1821,7 @@ export default function ShortDetailClient({
                       <th align="left">Status</th>
                       <th align="left">Video</th>
                       <th align="left">Thumbnail</th>
+                      <th align="left">Playlist</th>
                       <th align="left">Created</th>
                     </tr>
                   </thead>
@@ -1728,6 +1859,31 @@ export default function ShortDetailClient({
                             >
                               Retry
                             </button>
+                          )}
+                        </td>
+                        <td>
+                          {u.status === "uploaded" && u.youtube_video_id ? (
+                            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                              <select
+                                style={{ fontSize: 12, padding: "2px 6px", maxWidth: 140 }}
+                                defaultValue=""
+                                disabled={playlistBusy === u.id || !ytPlaylists || ytPlaylists.length === 0}
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    void addToPlaylist(e.target.value, u.id);
+                                    e.target.value = "";
+                                  }
+                                }}
+                              >
+                                <option value="" disabled>Add to playlist…</option>
+                                {ytPlaylists?.map((p) => (
+                                  <option key={p.id} value={p.id}>{p.title}</option>
+                                ))}
+                              </select>
+                              {playlistBusy === u.id && <span style={{ fontSize: 11 }}>Adding…</span>}
+                            </div>
+                          ) : (
+                            "—"
                           )}
                         </td>
                         <td>

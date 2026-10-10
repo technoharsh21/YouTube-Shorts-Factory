@@ -165,16 +165,19 @@ export function KV({ rows }: {
 }
 
 /** Small action button helper: manages its own busy state + errors. */
-export function ActionButton({ children, onClick, variant, disabled, title }: {
+export function ActionButton({ children, onClick, variant, disabled, title, style, className }: {
   children: ReactNode;
   onClick: () => Promise<unknown> | void;
   variant?: 'secondary' | 'danger';
   disabled?: boolean;
   title?: string;
+  style?: import('react').CSSProperties;
+  className?: string;
 }) {
   return (
     <button
-      className={variant ?? ''}
+      className={`${variant ?? ''} ${className ?? ''}`.trim()}
+      style={style}
       disabled={disabled}
       title={title}
       onClick={async (e) => {

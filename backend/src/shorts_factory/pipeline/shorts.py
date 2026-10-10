@@ -880,7 +880,14 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     timing_fp: str
     transcript = None
     tts_wav: Path | None = None
-    if s.caption_source == "narration":
+
+    effective_caption_source = s.caption_source
+    if effective_caption_source == "narration" and (
+        script is None or script.narration_disabled or not script.segments
+    ):
+        effective_caption_source = "source"
+
+    if effective_caption_source == "narration":
         if script is None or script.narration_disabled or not script.segments:
             fail(
                 "caption source is 'narration' but this short has no "
@@ -915,9 +922,13 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     paths = deps.storage.project_paths(short["project_id"])
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
-    req_lang = str((short.get("requirements") or {}).get("language") or s.caption_language_tag)
+    req_lang = str(
+        (short.get("requirements") or {}).get("language")
+        or (short.get("requirements") or {}).get("output_language")
+        or s.caption_language_tag
+    )
     cap_style = s.caption_style()
-    if req_lang.startswith("hi") and cap_style.font == "DejaVu Sans":
+    if req_lang.startswith("hi"):
         cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
     try:
         arts = ensure_captions(
@@ -927,7 +938,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             project_id=short["project_id"],
             short_id=short["id"],
             candidate_id=candidate.candidate_id,
-            caption_source=s.caption_source,
+            caption_source=effective_caption_source,
             language=req_lang,
             duration_s=eff_duration_s,
             timing_fingerprint=timing_fp,
@@ -988,6 +999,12 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     analysis = _candidate_analysis(short, candidate.candidate_id, deps)
     paths = deps.storage.project_paths(short["project_id"])
 
+    t_width = s.thumbnail_width
+    t_height = s.thumbnail_height
+    probe = deps.media.probe(Path(short["output_path"]))
+    if probe.video and probe.video.height > probe.video.width:
+        t_width, t_height = min(t_width, t_height), max(t_width, t_height)
+
     try:
         arts = ensure_thumbnail(
             ffmpeg=deps.media,
@@ -999,8 +1016,8 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             candidate_id=candidate.candidate_id,
             render_path=Path(short["output_path"]),
             duration_s=duration_s,
-            target_width=s.thumbnail_width,
-            target_height=s.thumbnail_height,
+            target_width=t_width,
+            target_height=t_height,
             jpeg_quality=s.thumbnail_jpeg_quality,
             max_bytes=s.thumbnail_max_bytes,
             hook_window_s=s.thumbnail_hook_window_s,

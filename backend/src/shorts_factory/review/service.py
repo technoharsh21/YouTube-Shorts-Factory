@@ -273,11 +273,20 @@ def is_publishable(
         reasons.append(f"pipeline status is {short['status']!r}, not completed")
 
     if all_candidate_shorts:
-        newest = max(all_candidate_shorts, key=lambda s: s.get("created_at", ""))
-        if newest["id"] != short["id"]:
-            reasons.append(
-                f"a newer version exists ({newest['id']}); approval applies "
-                f"only to the latest version")
+        req = short.get("requirements") or {}
+        cat = req.get("category")
+        lang = req.get("output_language") or req.get("language")
+        same_kind = [
+            s for s in all_candidate_shorts
+            if (s.get("requirements") or {}).get("category") == cat
+            and ((s.get("requirements") or {}).get("output_language") or (s.get("requirements") or {}).get("language")) == lang
+        ]
+        if same_kind:
+            newest = max(same_kind, key=lambda s: s.get("created_at", ""))
+            if newest["id"] != short["id"]:
+                reasons.append(
+                    f"a newer version exists ({newest['id']}); approval applies "
+                    f"only to the latest version")
 
     review = get_review(short)
     if review is None:

@@ -119,10 +119,13 @@ No implementation phase has been completed in this specification package.
 - In `_render_multi_shot`, when a shot's layout is `LayoutName.SMART` and no `ReframingPlan` is available, layout falls back to `LayoutName.CENTERED` (blurred background fill with centered 16:9 video).
 - In `_smart_plan`, if vision analysis is not already stored for the candidate, `run_vision_analysis` is triggered on-demand using OpenCV Haar cascades to detect and track subjects, providing a genuine 9:16 moving crop window when smart reframing is chosen.
 - In `_h_render`, `_resolve_shot_layout` ensures that each shot's layout follows the user's chosen framing preference (`smart`, `presentation`, `centered`, etc.).
-
-
-
-
+### 1-Click Multi-Format Omni-Production Pack (`batch/pack.py`, `api/routes.py`, `apps/web/src/components/production-pack-modal.tsx`)
+- Orchestrates multi-format Short creation in one transaction: 5x Hindi moments, 5x English moments, 1x Hindi recap, 1x English recap, 2x dialogue shorts, 2x promo teasers.
+- Moment candidates are selected using diversity-aware greedy scoring with backfill up to requested count.
+- Dialogue candidates sort by `(speech_rate_wpm + word_count * 2.0 + final_score * 50.0)` with preserved source audio (`0.85`), lower narration (`0.20`), and punchline subtitle styling.
+- Teaser candidates sort by `(motion_score + visual_interest + final_score)` with fast-paced cliffhanger prompts clamped between 20–30s.
+- Recaps generate comprehensive narrative story arcs across the whole episode timeline at the user's chosen duration (default 75s) with muted source audio (`0.0`).
+- Every Short is linked into a unified `Batch` in status `generating` with `BatchItemSelection` entries, enabling unified tracking in `/batches/[id]` with color-coded format badges and per-item retry controls.
 ## Future implementation requirements
 
 ### Job idempotency

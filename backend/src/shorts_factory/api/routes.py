@@ -66,6 +66,8 @@ from .schemas import (
     MetadataGenerateResponse,
     MetadataResponse,
     MetadataUpdateRequest,
+    ProductionPackCreate,
+    ProductionPackResponse,
     ProjectCreate,
     ProjectListResponse,
     ProjectRename,
@@ -759,6 +761,47 @@ def start_episode_recap(
         extra={"context": {"short_id": short["id"], "candidate_id": candidate.candidate_id}},
     )
     return ShortStartResponse(short=_short_response(short), job=_job_response(job))
+
+
+@_sources.post(
+    "/{source_id}/production-pack",
+    response_model=ProductionPackResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def start_production_pack(
+    source_id: str,
+    body: ProductionPackCreate | None = None,
+) -> ProductionPackResponse:
+    """Generate a multi-format Omni-Production Pack (Hindi moments, English moments,
+    recaps, dialogues, teasers) in an atomic batch."""
+    assert _db is not None and _queue is not None
+    req_body = body or ProductionPackCreate()
+    from ..batch.pack import build_production_pack
+
+    try:
+        res = build_production_pack(
+            db=_db,
+            queue=_queue,
+            source_id=source_id,
+            req=req_body,
+            settings=_settings or Settings(),
+        )
+        log.info(
+            "production pack generated and queued",
+            extra={
+                "context": {
+                    "source_id": source_id,
+                    "batch_id": res.batch_id,
+                    "total": res.total_shorts_queued,
+                }
+            },
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 # ---------------------------------------------------------------------------

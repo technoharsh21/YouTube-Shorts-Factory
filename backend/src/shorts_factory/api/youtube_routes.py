@@ -25,9 +25,11 @@ from ..youtube import (
 from ..youtube.keystore import TokenKeyStore
 from ..youtube.model import PrivacyStatus, UploadMetadata
 from .schemas import (
+    YouTubeAddToPlaylistRequest,
     YouTubeScheduleCreate,
     YouTubeScheduleCreateResponse,
     YouTubeScheduleResponse,
+    YouTubeUploadCreate,
 )
 
 _youtube: YouTubeUploadService | None = None
@@ -96,22 +98,36 @@ def youtube_connect() -> dict[str, Any]:
 
 @_yt_conn.get("/callback")
 def youtube_callback(
-    code: str,
-    state: str,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
 ) -> RedirectResponse:
     """Handle Google's redirect after consent. Tokens never leave the server.
     Redirects to the web UI with ?result=ok or ?result=error."""
     svc = _yt_service()
     web_url = svc.settings.yt_web_url
+    if error:
+        return RedirectResponse(
+            f"{web_url}/youtube?youtube=error&reason={_safe_reason(error)}",
+            status_code=status.HTTP_302_FOUND)
+    if not code or not state:
+        return RedirectResponse(
+            f"{web_url}/youtube?youtube=error&reason=missing_code_or_state",
+            status_code=status.HTTP_302_FOUND)
     try:
         svc.complete_connect(code, state)
         return RedirectResponse(
-            f"{web_url}/settings?youtube=ok#youtube",
+            f"{web_url}/youtube?youtube=ok",
             status_code=status.HTTP_302_FOUND)
     except YouTubeApiError as exc:
         return RedirectResponse(
-            f"{web_url}/settings?youtube=error&reason="
-            f"{_safe_reason(str(exc))}#youtube",
+            f"{web_url}/youtube?youtube=error&reason="
+            f"{_safe_reason(str(exc))}",
+            status_code=status.HTTP_302_FOUND)
+    except Exception as exc:
+        return RedirectResponse(
+            f"{web_url}/youtube?youtube=error&reason="
+            f"{_safe_reason(str(exc))}",
             status_code=status.HTTP_302_FOUND)
 
 
@@ -140,6 +156,18 @@ def youtube_channel() -> dict[str, Any]:
     }
 
 
+@_yt_conn.get("/playlists")
+def youtube_playlists() -> list[dict[str, Any]]:
+    """Return authenticated channel's YouTube playlists."""
+    svc = _yt_service()
+    try:
+        return svc.list_playlists()
+    except YouTubeApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # Uploads
 # ---------------------------------------------------------------------------
@@ -147,15 +175,45 @@ def youtube_channel() -> dict[str, Any]:
 _short_yt = APIRouter(prefix="/shorts/{short_id}/youtube", tags=["youtube"])
 
 
+@_short_yt.post("/add-to-playlist")
+def youtube_add_to_playlist(
+    short_id: str,
+    body: YouTubeAddToPlaylistRequest | None = None,
+    playlist_id: str | None = None,
+) -> dict[str, Any]:
+    """Add an already uploaded Short to a YouTube playlist."""
+    svc = _yt_service()
+    target_playlist_id = (body.playlist_id if body else None) or playlist_id
+    if not target_playlist_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="playlist_id is required")
+    uploads = svc.upload_repo.list_for_short(short_id)
+    uploaded = next((u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None)
+    if not uploaded:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Short has not been uploaded to YouTube yet (upload first).")
+    try:
+        res = svc.add_to_playlist(uploaded["youtube_video_id"], target_playlist_id)
+        return {"status": "added", "video_id": uploaded["youtube_video_id"], "playlist_id": target_playlist_id, "result": res}
+    except YouTubeApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc)) from exc
+
+
 @_short_yt.post("/upload")
 def youtube_upload(
     short_id: str,
+    body: YouTubeUploadCreate | None = None,
     title: str | None = None,
     description: str = "",
     tags: str = "",
     category_id: str | None = None,
     privacy_status: PrivacyStatus | None = None,
     self_declared_made_for_kids: bool | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Initiate a YouTube upload for an approved short.
 
@@ -167,7 +225,6 @@ def youtube_upload(
     """
     svc = _yt_service()
 
-    # Determine defaults from existing metadata
     short_repo = ShortRepository(svc.db)
     short = short_repo.get(short_id)
     if not short:
@@ -176,43 +233,67 @@ def youtube_upload(
             detail=f"short {short_id} not found")
 
     meta = (short.get("meta") or {})
+    requirements = (short.get("requirements") or {})
 
-    # Build metadata
+    # Extract inputs from JSON body or query params
+    in_title = (body.title if body and body.title is not None else title)
+    in_description = (body.description if body and body.description is not None else description)
+    in_tags = (body.tags if body and body.tags is not None else tags)
+    in_cat = (body.category_id if body and body.category_id is not None else category_id)
+    in_privacy = (body.privacy_status if body and body.privacy_status is not None else privacy_status)
+    in_mfk = (body.self_declared_made_for_kids if body and body.self_declared_made_for_kids is not None else self_declared_made_for_kids)
+    in_force = (body.force if body and body.force is not None else force)
+
+    # Build robust title
     final_title = (
-        title
-        if title
-        else (meta.get("title") or (meta.get("script") or {}).get("hook", "") or "Short").strip()
+        in_title.strip()
+        if in_title and in_title.strip()
+        else (meta.get("title") or requirements.get("title") or (meta.get("script") or {}).get("hook", "") or "Short").strip()
     )
+    if not final_title:
+        final_title = "Short"
+
+    # Build robust description
     final_description = (
-        description
-        if description
-        else (meta.get("description") or "")
+        in_description.strip()
+        if in_description and in_description.strip()
+        else (meta.get("description") or "").strip()
     )
-    final_tags = [
-        t.strip()
-        for t in tags.split(",")
-        if t.strip()
-    ] if tags else list(meta.get("tags") or [])
+
+    # Build tags
+    if in_tags:
+        if isinstance(in_tags, list):
+            final_tags = [t.strip() for t in in_tags if t.strip()]
+        else:
+            final_tags = [t.strip() for t in in_tags.split(",") if t.strip()]
+    elif meta.get("tags"):
+        final_tags = list(meta.get("tags"))
+    else:
+        final_tags = list(requirements.get("tags") or [])
 
     try:
         metadata = UploadMetadata(
             title=final_title,
             description=final_description,
             tags=tuple(final_tags),
-            category_id=category_id or svc.settings.yt_default_category_id,
-            privacy_status=privacy_status or svc.settings.yt_default_privacy,
-            self_declared_made_for_kids=self_declared_made_for_kids,
+            category_id=in_cat or svc.settings.yt_default_category_id,
+            privacy_status=in_privacy or svc.settings.yt_default_privacy,
+            self_declared_made_for_kids=in_mfk,
         )
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc)) from exc
 
+    in_playlist = (body.playlist_id if body and body.playlist_id is not None else None)
+
     try:
         return svc.request_upload(
             short_id,
             metadata,
-            self_declared_made_for_kids=self_declared_made_for_kids,
+            self_declared_made_for_kids=in_mfk,
+            playlist_id=in_playlist,
+            force=in_force,
         )
     except UploadNotAllowed as exc:
         raise HTTPException(

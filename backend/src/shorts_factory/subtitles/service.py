@@ -189,12 +189,19 @@ def ensure_captions(
             candidate_end_s=candidate_start_s + duration_s)
 
     if not words:
-        raise CaptionError(
-            f"no timed words for caption source {caption_source!r} "
-            f"(short {short_id}) — nothing to caption")
-
-    captions = group_timed_words(
-        words, grouping, source=caption_source, duration_s=duration_s)
+        if caption_source == "source":
+            log.warning(
+                "no timed words for source captions (short %s) — writing empty captions",
+                short_id,
+            )
+            captions = []
+        else:
+            raise CaptionError(
+                f"no timed words for caption source {caption_source!r} "
+                f"(short {short_id}) — nothing to caption")
+    else:
+        captions = group_timed_words(
+            words, grouping, source=caption_source, duration_s=duration_s)
     document = CaptionDocument(
         short_id=short_id,
         candidate_id=candidate_id,

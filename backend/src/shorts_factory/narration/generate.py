@@ -116,9 +116,14 @@ def _build_payload(
             # Human-readable ("Hindi (hi)") so the model never has to guess
             # what an ISO code means for the OUTPUT language.
             "language": language_display(requirements.language),
+            "target_language_code": requirements.language,
             "subject": requirements.subject or "",
             "topic": requirements.topic or "",
-            "custom_instruction": requirements.custom_instruction or "",
+            "custom_instruction": (
+                f"Write all narration text strictly in {language_display(requirements.language)}. "
+                + "If the transcript is in a foreign language (Japanese, French, Spanish, etc.), translate the story into the requested target language. "
+                + (requirements.custom_instruction or "")
+            ).strip(),
         },
     }
     return json.dumps(payload, ensure_ascii=False, indent=1)

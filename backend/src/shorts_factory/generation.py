@@ -281,11 +281,31 @@ def _voice_quality(vid: str) -> str:
     return ""
 
 
+KNOWN_VOICE_LABELS: dict[str, str] = {
+    "hi_IN-pratham-medium": "Pratham (Male, Hindi)",
+    "hi_IN-rohan-medium": "Rohan (Male, Hindi)",
+    "hi_IN-priyamvada-medium": "Priyamvada (Female, Hindi)",
+    "en_US-ryan-high": "Ryan (Male, English - High Quality)",
+    "en_US-lessac-medium": "Lessac (Female, English)",
+}
+
+
 def _voice_label(path: Path, vid: str) -> str:
+    if vid in KNOWN_VOICE_LABELS:
+        return KNOWN_VOICE_LABELS[vid]
     doc = _voice_sidecar_doc(path)
     try:
         spec = doc.get("audio", {}).get("speaker", {})
-        name = spec.get("name") or vid
+        name = spec.get("name")
+        if not name:
+            dataset = doc.get("dataset")
+            if dataset and isinstance(dataset, str):
+                name = dataset.capitalize()
+        if not name and "-" in vid:
+            parts = vid.split("-")
+            if len(parts) >= 2:
+                name = parts[1].capitalize()
+        name = name or vid
         qual = ""
         if "high" in vid.lower():
             qual = " (high quality)"

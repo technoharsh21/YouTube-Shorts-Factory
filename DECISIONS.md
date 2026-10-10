@@ -355,7 +355,16 @@ Status: Accepted (2026-10-10)
 
 1. **Deterministic Centered Fallback (`render/vertical.py`)**: When a shot requests `LayoutName.SMART` and no `ReframingPlan` is available (or vision tracking finds no valid tracks), `_render_multi_shot` falls back to `LayoutName.CENTERED` (blurred background fill with centered 16:9 video) rather than `LayoutName.FULL_BLEED`, preventing unintended cropped blowups.
 2. **On-Demand Vision Tracking (`pipeline/shorts.py`)**: If smart reframing is requested and candidate vision analysis was not pre-computed, `_smart_plan` triggers `run_vision_analysis` using OpenCV Haar cascade face/motion detectors to construct a dynamic 9:16 crop window tracking the active subject.
+## ADR-035 — 1-Click Multi-Format Omni-Production Pack Orchestration
+Status: Accepted (2026-10-10)
 
-
-
-
+1. **Atomic Multi-Format Suite Generation (`batch/pack.py`, `api/routes.py`)**: A single API endpoint `POST /sources/{id}/production-pack` orchestrates and generates up to 16 coordinated Shorts from one video source in an atomic batch:
+   - 5x Hindi Highlight Moments (with Hindi narration & Devanagari subtitles)
+   - 5x English Highlight Moments (with English narration & styled captions)
+   - 1x Hindi Whole Episode Story Recap (75s narrative arc, muted source audio)
+   - 1x English Whole Episode Story Recap (75s narrative arc, muted source audio)
+   - 2x Popular Dialogue Punchline Shorts (dialogue-dense, preserved original audio 0.85 + captions)
+   - 2x Promo Teaser Shorts (high-motion, 20–30s fast-paced cliffhangers)
+2. **Unified Batch Coordination & Database Provenance (`batch/repo.py`, `db/repos.py`)**:
+   - Every Short is instantiated with its explicit `GenerationConfig` (language, voice, volumes, tone, framing, captions) and requirements.
+   - All Shorts are linked into a single database `Batch` with typed `BatchItemSelection` records, allowing the existing Batch Tracker UI (`/batches/[id]`) to display progress, state transitions, and per-item retry controls seamlessly with zero regressions to existing single-short or episode-recap workflows.

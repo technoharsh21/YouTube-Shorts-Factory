@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Badge, Card, EmptyState, ErrorState, KV, Loading, PageHeader, Stat } from '@/components/ui';
-import { api, useApi } from '@/lib/api';
+import { api, mediaUrl, useApi } from '@/lib/api';
 
 /* ── shapes from youtube_routes.py ─────────────────────────────────────── */
 
@@ -65,6 +65,7 @@ type ScheduleForm = {
   description: string;
   tags: string;
   category_id: string;
+  privacy_status: string;
   self_declared_made_for_kids: string;
 };
 
@@ -92,6 +93,9 @@ export default function YouTubePage() {
   const schedules = useApi<YouTubeSchedule[]>(
     shortId ? `/shorts/${encodeURIComponent(shortId)}/youtube/schedules` : null,
   );
+  const playlists = useApi<Array<{ id: string; title: string; item_count: number }>>(
+    connection.data?.status === 'connected' ? '/youtube/playlists' : null,
+  );
 
   /* action states */
   const [uploading, setUploading] = useState(false);
@@ -101,12 +105,14 @@ export default function YouTubePage() {
   const [disconnecting, setDisconnecting] = useState(false);
   const [connectBusy, setConnectBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>('');
+  const [playlistBusy, setPlaylistBusy] = useState<string | null>(null);
 
   /* schedule form */
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [sf, setSf] = useState<ScheduleForm>({
     date: '', time: '12:00', timezone: tz, title: '', description: '',
-    tags: '', category_id: '', self_declared_made_for_kids: 'false',
+    tags: '', category_id: '', privacy_status: 'public', self_declared_made_for_kids: 'false',
   });
 
   const connected = connection.data?.status === 'connected';
@@ -116,6 +122,19 @@ export default function YouTubePage() {
     shortDetail.data.review?.status === 'approved';
   const notPublishable = publishable.data && !publishable.data.publishable;
   const noShort = !shortId;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const ytStatus = params.get('youtube');
+    const reason = params.get('reason');
+    if (ytStatus === 'ok') {
+      connection.refresh();
+      setActionMsg('Successfully connected YouTube Channel!');
+    } else if (ytStatus === 'error') {
+      setActionMsg(`Connection error: ${reason || 'Failed to complete Google OAuth consent.'}`);
+    }
+  }, []);
 
   async function connectYouTube() {
     setConnectBusy(true);
@@ -143,6 +162,41 @@ export default function YouTubePage() {
     }
   }
 
+  useEffect(() => {
+    if (shortDetail.data?.meta) {
+      const m = shortDetail.data.meta as {
+        title?: string;
+        description?: string;
+        tags?: string[];
+      };
+      const req = (shortDetail.data as unknown as { requirements?: { title?: string; tags?: string[] } }).requirements;
+      setSf((prev) => ({
+        ...prev,
+        title: prev.title || m.title || req?.title || '',
+        description: prev.description || m.description || '',
+        tags: prev.tags || (m.tags ? m.tags.join(', ') : req?.tags ? req.tags.join(', ') : ''),
+      }));
+    }
+  }, [shortDetail.data]);
+
+  // Auto-poll upload list while jobs are active
+  useEffect(() => {
+    const hasActiveUpload = (uploads.data ?? []).some(
+      (u) =>
+        u.status === 'pending' ||
+        u.status === 'uploading' ||
+        u.thumbnail_status === 'pending' ||
+        u.thumbnail_status === 'uploading'
+    );
+    if (!hasActiveUpload && !uploading) return;
+
+    const timer = setInterval(() => {
+      void uploads.refresh();
+      void shortDetail.refresh();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [uploads.data, uploading]);
+
   async function uploadShort() {
     if (!shortId) return;
     setUploading(true);
@@ -152,16 +206,18 @@ export default function YouTubePage() {
       await api(`/shorts/${encodeURIComponent(shortId)}/youtube/upload`, {
         method: 'POST',
         json: {
-          title: sf.title || undefined,
-          description: sf.description || '',
-          tags: sf.tags || '',
+          title: sf.title.trim() || undefined,
+          description: sf.description.trim() || '',
+          tags: sf.tags.trim() || '',
           category_id: sf.category_id || undefined,
-          privacy_status: sf.self_declared_made_for_kids === 'true' ? 'private' : undefined,
+          privacy_status: sf.privacy_status || 'public',
           self_declared_made_for_kids: sf.self_declared_made_for_kids === 'true' ? true :
             sf.self_declared_made_for_kids === 'false' ? false : undefined,
+          playlist_id: selectedPlaylistId || undefined,
+          force: true,
         },
       });
-      setActionMsg('Upload started.');
+      setActionMsg('Upload started — video and thumbnail are uploading...');
       void uploads.refresh();
     } catch (e) {
       setUploadError(e instanceof Error ? e.message : String(e));
@@ -217,6 +273,22 @@ export default function YouTubePage() {
       void uploads.refresh();
     } catch (e) {
       setActionMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function addToPlaylist(sid: string, pid: string, uploadRecordId?: string) {
+    setPlaylistBusy(uploadRecordId || 'busy');
+    setActionMsg(null);
+    try {
+      await api(`/shorts/${encodeURIComponent(sid)}/youtube/add-to-playlist`, {
+        method: 'POST',
+        json: { playlist_id: pid },
+      });
+      setActionMsg('Added video to YouTube playlist successfully!');
+    } catch (e) {
+      setActionMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPlaylistBusy(null);
     }
   }
 
@@ -343,6 +415,25 @@ export default function YouTubePage() {
               </div>
             )}
 
+            {/* Custom Cover Thumbnail Preview */}
+            <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 14, padding: '10px 14px', border: '1px solid var(--border)', borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.02)' }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={mediaUrl(`/shorts/${shortId}/media/thumbnail`)}
+                alt="Thumbnail"
+                style={{ width: 64, height: 96, objectFit: 'cover', borderRadius: 4, border: '1px solid var(--border)' }}
+                onError={(e) => {
+                  (e.target as HTMLElement).style.display = 'none';
+                }}
+              />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Custom Cover Thumbnail</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                  This vertical cover frame will be automatically uploaded and set on your YouTube Short.
+                </div>
+              </div>
+            </div>
+
             {/* Upload + schedule actions */}
             {connected && (
               <div className="grid cols-2" style={{ marginTop: 16 }}>
@@ -376,6 +467,18 @@ export default function YouTubePage() {
                     />
                   </div>
                   <div className="field">
+                    <label htmlFor="yt-privacy">Visibility</label>
+                    <select
+                      id="yt-privacy"
+                      value={sf.privacy_status}
+                      onChange={(e) => setSf((p) => ({ ...p, privacy_status: e.target.value }))}
+                    >
+                      <option value="public">Public (Everyone can watch)</option>
+                      <option value="unlisted">Unlisted (Anyone with link)</option>
+                      <option value="private">Private (Only you)</option>
+                    </select>
+                  </div>
+                  <div className="field">
                     <label htmlFor="yt-mfk">Made for kids</label>
                     <select
                       id="yt-mfk"
@@ -387,6 +490,23 @@ export default function YouTubePage() {
                       <option value="true">Made for kids</option>
                     </select>
                   </div>
+                  {playlists.data && playlists.data.length > 0 && (
+                    <div className="field">
+                      <label htmlFor="yt-playlist-sel">Add to YouTube Playlist (optional)</label>
+                      <select
+                        id="yt-playlist-sel"
+                        value={selectedPlaylistId}
+                        onChange={(e) => setSelectedPlaylistId(e.target.value)}
+                      >
+                        <option value="">None (Upload only)</option>
+                        {playlists.data.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title} ({p.item_count} items)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <button
                     disabled={uploading || !canUpload || notPublishable !== false}
                     title={
@@ -484,6 +604,7 @@ export default function YouTubePage() {
                           <th>YouTube video</th>
                           <th>Privacy</th>
                           <th>Thumbnail</th>
+                          <th>Playlist</th>
                           <th>Error</th>
                         </tr>
                       </thead>
@@ -494,7 +615,15 @@ export default function YouTubePage() {
                             <td><Badge status={u.status} /></td>
                             <td>
                               {u.youtube_video_id ? (
-                                <span className="mono">{u.youtube_video_id}</span>
+                                <a
+                                  href={`https://www.youtube.com/watch?v=${u.youtube_video_id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="mono"
+                                  style={{ color: 'var(--accent)' }}
+                                >
+                                  {u.youtube_video_id}
+                                </a>
                               ) : (
                                 <span className="muted">—</span>
                               )}
@@ -513,6 +642,31 @@ export default function YouTubePage() {
                                 >
                                   Retry thumb
                                 </button>
+                              )}
+                            </td>
+                            <td>
+                              {u.status === 'uploaded' && u.youtube_video_id ? (
+                                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                  <select
+                                    style={{ fontSize: 11, padding: '2px 6px', maxWidth: 140 }}
+                                    defaultValue=""
+                                    disabled={playlistBusy === u.id || !playlists.data || playlists.data.length === 0}
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        void addToPlaylist(shortId, e.target.value, u.id);
+                                        e.target.value = '';
+                                      }
+                                    }}
+                                  >
+                                    <option value="" disabled>Add to playlist…</option>
+                                    {playlists.data?.map((p) => (
+                                      <option key={p.id} value={p.id}>{p.title}</option>
+                                    ))}
+                                  </select>
+                                  {playlistBusy === u.id && <span style={{ fontSize: 10 }}>Adding…</span>}
+                                </div>
+                              ) : (
+                                <span className="muted">—</span>
                               )}
                             </td>
                             <td style={{ fontSize: 12 }}>

@@ -154,6 +154,18 @@ class YouTubeClient(Protocol):
         that YouTube itself published a scheduled video."""
         ...
 
+    def list_my_playlists(
+        self, access_token: str
+    ) -> list[dict[str, Any]]:
+        """List authenticated user's YouTube playlists."""
+        ...
+
+    def add_video_to_playlist(
+        self, access_token: str, video_id: str, playlist_id: str
+    ) -> dict[str, Any]:
+        """Add a video to a specific playlist."""
+        ...
+
 
 def _redact_url(url: str) -> str:
     """Strip query/fragment — session URIs carry a private upload id and
@@ -286,9 +298,9 @@ class GoogleYouTubeClient:
             method="GET", headers=headers)
         data = json.loads(payload.decode("utf-8")) if payload else {}
         items = data.get("items") or []
-        if status == 200 and not items:
+        if not items:
             raise YouTubeApiError(
-                "channels.list returned no owned channel for this grant",
+                "No YouTube channel found for this Google account. Please open youtube.com and create a channel first, then reconnect.",
                 kind="permission")
         first = items[0]
         snippet = first.get("snippet", {})
@@ -304,12 +316,13 @@ class GoogleYouTubeClient:
         self, access_token: str, body: dict[str, Any], total_bytes: int
     ) -> str:
         headers = self._auth_headers(access_token)
-        headers["Content-Type"] = "application/json"
+        headers["Content-Type"] = "application/json; charset=UTF-8"
         headers["X-Upload-Content-Type"] = "video/mp4"
         headers["X-Upload-Content-Length"] = str(total_bytes)
+        payload = json.dumps(body).encode("utf-8")
         status, resp_headers, _ = self._raw(
             f"{UPLOAD_BASE}/videos?uploadType=resumable&part=snippet,status",
-            method="POST", headers=headers, body=b"{}",
+            method="POST", headers=headers, body=payload,
             ok_extra=frozenset({200}))
         location = resp_headers.get("Location")
         if status != 200 or not location:
@@ -376,7 +389,7 @@ class GoogleYouTubeClient:
         headers["Content-Type"] = "image/jpeg"
         headers["Content-Length"] = str(len(image_bytes))
         status, _, payload = self._raw(
-            f"{UPLOAD_BASE}/thumbnails/{video_id}?uploadType=media",
+            f"{UPLOAD_BASE}/thumbnails/set?videoId={urllib.parse.quote(video_id)}&uploadType=media",
             method="POST", headers=headers, body=image_bytes,
             ok_extra=frozenset({200}))
         data = json.loads(payload.decode("utf-8")) if payload else {}
@@ -430,6 +443,45 @@ class GoogleYouTubeClient:
                 kind="invalid_metadata")
         return _video_status_from_resource(items[0], video_id=video_id,
                                            code=code)
+
+    def list_my_playlists(self, access_token: str) -> list[dict[str, Any]]:
+        headers = self._auth_headers(access_token)
+        code, _, payload = self._raw(
+            f"{API_BASE}/playlists?part=snippet,contentDetails&mine=true&maxResults=50",
+            method="GET", headers=headers, ok_extra=frozenset({200}))
+        data = json.loads(payload.decode("utf-8")) if payload else {}
+        items = data.get("items") or []
+        results = []
+        for it in items:
+            snip = it.get("snippet", {})
+            cd = it.get("contentDetails", {})
+            results.append({
+                "id": str(it.get("id", "")),
+                "title": str(snip.get("title", "")),
+                "description": str(snip.get("description", "")),
+                "item_count": int(cd.get("itemCount", 0)),
+            })
+        return results
+
+    def add_video_to_playlist(
+        self, access_token: str, video_id: str, playlist_id: str
+    ) -> dict[str, Any]:
+        headers = self._auth_headers(access_token)
+        headers["Content-Type"] = "application/json"
+        body = json.dumps({
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {
+                    "kind": "youtube#video",
+                    "videoId": video_id,
+                },
+            }
+        }).encode("utf-8")
+        code, _, payload = self._raw(
+            f"{API_BASE}/playlistItems?part=snippet",
+            method="POST", headers=headers, body=body,
+            ok_extra=frozenset({200, 201}))
+        return json.loads(payload.decode("utf-8")) if payload else {}
 
 
 def _video_status_from_resource(

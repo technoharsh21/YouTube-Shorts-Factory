@@ -291,6 +291,26 @@ class FakeYouTubeClient:
             upload_status=str(video.get("uploadStatus") or "uploaded"),
         )
 
+    def list_my_playlists(self, access_token: str) -> list[dict[str, Any]]:
+        self.script._maybe_fail("list_my_playlists")
+        return [
+            {"id": "PL_sample_hindi", "title": "Hindi Highlights", "description": "Top Hindi moments", "item_count": 5},
+            {"id": "PL_sample_english", "title": "English Shorts", "description": "Best English clips", "item_count": 8},
+            {"id": "PL_sample_recaps", "title": "Episode Recaps", "description": "Story recaps", "item_count": 2},
+        ]
+
+    def add_video_to_playlist(
+        self, access_token: str, video_id: str, playlist_id: str
+    ) -> dict[str, Any]:
+        self.script._maybe_fail("add_video_to_playlist")
+        return {
+            "id": f"item_{video_id}_{playlist_id}",
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
+            },
+        }
+
 
 def _is_past(iso_ts: str) -> bool:
     """True when a YouTube publishAt instant has passed (fake clock)."""

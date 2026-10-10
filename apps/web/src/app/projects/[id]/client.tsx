@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiError,
@@ -28,6 +29,7 @@ import {
   type GenerationConfig,
   type RecapSettings,
 } from '@/components/generate-config';
+import { ProductionPackModal } from '@/components/production-pack-modal';
 import {
   SubtitlePickerModal,
   subtitleNote,
@@ -260,6 +262,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
   const [analyses, setAnalyses] = useState<Record<string, Analysis>>({});
   const [runs, setRuns] = useState<Record<string, CandidateRun[]>>({});
   const [candidates, setCandidates] = useState<Record<string, Candidate[]>>({});
+  const router = useRouter();
   const [batches, setBatches] = useState<Batch[]>([]);
   const [shorts, setShorts] = useState<ShortSummary[]>([]);
   const [publishableIds, setPublishableIds] = useState<Set<string>>(new Set());
@@ -271,6 +274,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     | { kind: 'recap'; sourceId: string }
     | null
   >(null);
+  const [packFor, setPackFor] = useState<{ sourceId: string; filename?: string } | null>(null);
   const [genBusy, setGenBusy] = useState(false);
   // Transcript-source picker open for a source (analyze gate 409).
   const [subFor, setSubFor] = useState<{ sourceId: string } | null>(null);
@@ -383,9 +387,9 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     const SHORT_DONE = new Set(['completed', 'failed', 'cancelled']);
     const active =
       Object.values(analyses).some((a) =>
-        a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING'),
+        Array.isArray(a?.stages) && a.stages.some((s) => s?.status === 'PENDING' || s?.status === 'RUNNING'),
       ) ||
-      Object.values(runs).some((rs) => rs.some((r) => !RUN_DONE.has(r.status))) ||
+      Object.values(runs).some((rs) => Array.isArray(rs) && rs.some((r) => r && !RUN_DONE.has(r.status))) ||
       batches.some((b) => !SHORT_DONE.has(b.status)) ||
       shorts.some((s) => !SHORT_DONE.has(s.status));
     if (!active) return;
@@ -558,15 +562,15 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     allSources.length > 0 &&
     allSources.every((s) => {
       const a = analyses[s.id];
-      if (!a) return false;
+      if (!a || !Array.isArray(a.stages)) return false;
       return a.stages.every(
-        (st) => st.status === 'COMPLETED' || st.status === 'not_started',
+        (st) => st?.status === 'COMPLETED' || st?.status === 'not_started',
       );
     });
 
   const analysisRunning = allSources.some((s) => {
     const a = analyses[s.id];
-    return a?.stages.some((st) => st.status === 'RUNNING' || st.status === 'PENDING');
+    return Array.isArray(a?.stages) && a.stages.some((st) => st?.status === 'RUNNING' || st?.status === 'PENDING');
   });
 
   const steps = deriveSteps(
@@ -587,15 +591,16 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
     selectableCandidates.length > 0;
 
   const analyzeActive = (s: Source) =>
-    analyses[s.id]?.stages.some(
-      (st) => st.status === 'PENDING' || st.status === 'RUNNING',
-    ) ?? false;
+    Array.isArray(analyses[s.id]?.stages) &&
+    (analyses[s.id].stages.some(
+      (st) => st?.status === 'PENDING' || st?.status === 'RUNNING',
+    ) ?? false);
 
   const analysisComplete = (s: Source) => {
     const a = analyses[s.id];
-    if (!a) return false;
+    if (!a || !Array.isArray(a.stages)) return false;
     return a.stages.every(
-      (st) => st.status === 'COMPLETED' || st.status === 'not_started',
+      (st) => st?.status === 'COMPLETED' || st?.status === 'not_started',
     );
   };
 
@@ -878,6 +883,24 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                     </ActionButton>
 
                     <ActionButton
+                      onClick={() => setPackFor({ sourceId: s.id, filename: s.filename })}
+                      disabled={!analysisComplete(s)}
+                      title={
+                        analysisComplete(s)
+                          ? 'Generate 1-Click Multi-Format Omni-Production Pack (16 Shorts: Hindi & English moments, recaps, dialogues, teasers)'
+                          : 'Analysis must complete before generating production pack'
+                      }
+                      style={{
+                        background: 'linear-gradient(135deg, var(--accent) 0%, #7c3aed 100%)',
+                        color: '#fff',
+                        fontWeight: 600,
+                        boxShadow: '0 2px 8px rgba(124, 58, 237, 0.35)',
+                      }}
+                    >
+                      📦 Omni-Production Pack (16 Shorts)
+                    </ActionButton>
+
+                    <ActionButton
                       onClick={() => setGenFor({ kind: 'recap', sourceId: s.id })}
                       disabled={!analysisComplete(s)}
                       title={
@@ -914,7 +937,7 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
                         </tr>
                       </thead>
                       <tbody>
-                        {a.stages.map((st) => (
+                        {(Array.isArray(a.stages) ? a.stages : []).map((st) => (
                           <tr key={st.stage}>
                             <td title={st.stage}>{fmtStage(st.stage)}</td>
                             <td>
@@ -1248,6 +1271,20 @@ export default function ProjectDetailClient({ projectId }: { projectId: string }
           }
           onDone={() => void subtitleChosen(subFor.sourceId)}
           onClose={() => setSubFor(null)}
+        />
+      )}
+
+      {packFor && (
+        <ProductionPackModal
+          sourceId={packFor.sourceId}
+          sourceFilename={packFor.filename}
+          isOpen={true}
+          onClose={() => setPackFor(null)}
+          onSuccess={async (batchId) => {
+            setPackFor(null);
+            await refresh();
+            router.push(`/batches/${batchId}`);
+          }}
         />
       )}
     </>

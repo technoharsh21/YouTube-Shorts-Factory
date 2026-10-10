@@ -38,9 +38,13 @@ CRITICAL RULES:
      * Segments 3, 4, 5... (commentary): The confrontation escalates, friction among allies/enemies, tactical moves, and hero resistance.
      * Penultimate Segment (payoff): The climactic turning point and shocking hidden revelation.
      * Final Segment (ending): The impactful aftermath, cliffhanger, or lingering takeaway.
-5. OUTPUT LANGUAGE IS BINDING:
-   - requirements.language names the language the narration must be spoken in.
-   - Write EVERY segment's "text" in that language and its native script (e.g. "Hindi (hi)" → Devanagari Hindi).
+5. STRICT TARGET LANGUAGE ENFORCEMENT (MANDATORY):
+   - requirements.language names the required spoken language for the narration.
+   - Write EVERY segment's "text" strictly in that target language and its native script:
+     * For "Hindi (hi)" or Hindi: Write exclusively in clean, natural Hindi in Devanagari script (हिन्दी).
+     * For "English (en)" or English: Write exclusively in natural, compelling English.
+   - TRANSLATION MANDATE: If the source transcript or video dialogue is in any other language (such as Japanese, French, Spanish, German, Chinese, etc.), you MUST translate the story and dialogue context into the requested target language.
+   - NEVER output text in Japanese, French, Spanish, or any language other than the requested output language.
 6. FACTUAL GROUND TRUTH:
    - Base all events strictly on the provided transcript. Do not invent unrelated plotlines.
 7. FORMAT:

@@ -96,6 +96,7 @@ class UploadMetadata(BaseModel):
             "tags": list(self.tags),
             "categoryId": self.category_id,
             "defaultLanguage": default_language,
+            "defaultAudioLanguage": default_language,
         }
         status: dict[str, Any] = {"privacyStatus": self.privacy_status}
         if self.self_declared_made_for_kids is not None:

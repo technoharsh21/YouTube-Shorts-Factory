@@ -103,8 +103,8 @@ export function useSubtitleTracks(sourceId: string | null) {
 
 /** Sensible preselection: stored choice > single track > audio fallback. */
 export function defaultChoice(data: SubtitleTracksResponse): string {
-  const usable = data.tracks.filter((t) => t.extractable);
-  const stored = data.selection as StoredSelection | null;
+  const usable = (Array.isArray(data?.tracks) ? data.tracks : []).filter((t) => t && t.extractable);
+  const stored = data?.selection as StoredSelection | null;
   if (stored?.method === 'transcription') return TRANSCRIBE_ID;
   if (
     stored?.method === 'subtitle_track' &&
@@ -133,8 +133,9 @@ export function SubtitleTrackFields({
   onChoice,
   name = 'sub-track',
 }: FieldsProps) {
-  const usable = data.tracks.filter((t) => t.extractable);
-  const blocked = data.tracks.filter((t) => !t.extractable);
+  const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
+  const usable = tracks.filter((t) => t && t.extractable);
+  const blocked = tracks.filter((t) => t && !t.extractable);
 
   return (
     <div className="gen-config">

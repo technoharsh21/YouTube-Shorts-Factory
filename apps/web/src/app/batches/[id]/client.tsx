@@ -80,6 +80,29 @@ const ellipsis = (s: string, max = 260) => (
   </span>
 );
 
+function categoryBadge(reason?: string) {
+  if (!reason) return null;
+  if (reason.includes('hindi_moment')) {
+    return <span className="chip" style={{ background: 'rgba(239, 68, 68, 0.15)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>🇮🇳 Hindi Moment</span>;
+  }
+  if (reason.includes('english_moment')) {
+    return <span className="chip" style={{ background: 'rgba(59, 130, 246, 0.15)', color: '#60a5fa', border: '1px solid rgba(59, 130, 246, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>🇬🇧 English Moment</span>;
+  }
+  if (reason.includes('hindi_recap')) {
+    return <span className="chip" style={{ background: 'rgba(234, 88, 12, 0.15)', color: '#fb923c', border: '1px solid rgba(234, 88, 12, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>🇮🇳 Hindi Recap</span>;
+  }
+  if (reason.includes('english_recap')) {
+    return <span className="chip" style={{ background: 'rgba(147, 51, 234, 0.15)', color: '#c084fc', border: '1px solid rgba(147, 51, 234, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>🇬🇧 English Recap</span>;
+  }
+  if (reason.includes('popular_dialogue')) {
+    return <span className="chip" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#34d399', border: '1px solid rgba(16, 185, 129, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>💬 Dialogue</span>;
+  }
+  if (reason.includes('promo_teaser')) {
+    return <span className="chip" style={{ background: 'rgba(236, 72, 153, 0.15)', color: '#f472b6', border: '1px solid rgba(236, 72, 153, 0.3)', fontSize: 10, padding: '1px 6px', fontWeight: 600 }}>🎬 Teaser</span>;
+  }
+  return null;
+}
+
 export default function BatchDetailClient({ batchId }: { batchId: string }) {
   const [batch, setBatch] = useState<Batch | null>(null);
   const [items, setItems] = useState<BatchItem[]>([]);
@@ -307,8 +330,11 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                     {items.map((item, idx) => (
                       <tr key={item.id}>
                         <td>
-                          <div style={{ fontWeight: 600 }}>
-                            Short {String(idx + 1).padStart(2, '0')}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 600 }}>
+                              Short {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            {categoryBadge(item.selection_reason)}
                           </div>
                           {item.short_id ? (
                             <Link href={`/shorts/${item.short_id}`} title={item.short_id} style={{ fontSize: 12 }}>

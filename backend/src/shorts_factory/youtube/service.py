@@ -307,6 +307,19 @@ class YouTubeUploadService:
             "connected_at": conn.get("connected_at"),
         }
 
+    def list_playlists(self) -> list[dict[str, Any]]:
+        """Return the authenticated user's YouTube playlists."""
+        conn = self.get_connection()
+        if not conn or conn.get("status") != "connected":
+            raise YouTubeApiError("not connected to YouTube", kind="auth")
+        token = self.get_access_token()
+        return self.client.list_my_playlists(token)
+
+    def add_to_playlist(self, video_id: str, playlist_id: str) -> dict[str, Any]:
+        """Add a published video to a playlist."""
+        token = self.get_access_token()
+        return self.client.add_video_to_playlist(token, video_id, playlist_id)
+
     # ------------------------------------------------------------------
     # Upload request (API → queue)
     # ------------------------------------------------------------------
@@ -317,9 +330,13 @@ class YouTubeUploadService:
         metadata: UploadMetadata,
         *,
         self_declared_made_for_kids: bool | None = None,
+        playlist_id: str | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
         """Gate: is_publishable → MP4 check → fingerprint → idempotent record
         → enqueue youtube.upload. Returns upload record info."""
+        import time
+
         short_repo = ShortRepository(self.db)
         short = short_repo.get(short_id)
         if not short:
@@ -346,27 +363,35 @@ class YouTubeUploadService:
 
         existing = self.upload_repo.get_by_fingerprint(fingerprint)
         if existing:
-            if existing["status"] == "uploaded":
+            if existing["status"] == "uploaded" and not force:
                 return {
                     "upload_id": existing["id"],
                     "youtube_video_id": existing["youtube_video_id"],
                     "status": "already_uploaded",
                     "fingerprint": fingerprint,
                 }
-            if existing["status"] in ("pending", "uploading"):
+            if existing["status"] in ("pending", "uploading") and not force:
                 return {
                     "upload_id": existing["id"],
                     "status": existing["status"],
                     "fingerprint": fingerprint,
                 }
-            # failed → retry the SAME record (fingerprint is UNIQUE; a new
-            # insert would collide). Re-enqueue a fresh job for it.
-            self.upload_repo.set_status(existing["id"], "pending")
+            # failed or force re-upload: reset session state and re-enqueue
+            with self.db.connect() as conn:
+                conn.execute(
+                    "UPDATE youtube_upload SET status = 'pending', title = ?, description = ?,"
+                    " tags_json = ?, category_id = ?, privacy_status = ?,"
+                    " resumable_uri = NULL, bytes_sent = 0, failure_reason = NULL, error_kind = NULL,"
+                    " thumbnail_status = 'none', thumbnail_error = NULL, updated_at = ?"
+                    " WHERE id = ?",
+                    (metadata.title, metadata.description, json.dumps(list(metadata.tags)),
+                     metadata.category_id, metadata.privacy_status, _utcnow_iso(), existing["id"]),
+                )
             with contextlib.suppress(ValueError):
                 self.queue.enqueue(
                     "youtube.upload",
-                    {"upload_id": existing["id"], "short_id": short_id},
-                    idempotency_key=f"youtube:{existing['id']}:video",
+                    {"upload_id": existing["id"], "short_id": short_id, "playlist_id": playlist_id},
+                    idempotency_key=f"youtube:{existing['id']}:video:{int(time.time())}",
                     max_attempts=2,
                 )
             return {
@@ -394,7 +419,7 @@ class YouTubeUploadService:
         with contextlib.suppress(ValueError):
             self.queue.enqueue(
                 "youtube.upload",
-                {"upload_id": record["id"], "short_id": short_id},
+                {"upload_id": record["id"], "short_id": short_id, "playlist_id": playlist_id},
                 idempotency_key=job_key,
                 max_attempts=2,
             )
@@ -600,6 +625,10 @@ class YouTubeUploadService:
             record, short_id=short_id, token=token, job=job, queue=queue,
             video_path=video_path)
         self._commit_upload(upload_id, job.id, queue, video)
+        playlist_id = job.input.get("playlist_id")
+        if playlist_id and video and video.get("id"):
+            with contextlib.suppress(Exception):
+                self.add_to_playlist(video["id"], playlist_id)
 
     def _perform_upload(
         self,
@@ -626,8 +655,18 @@ class YouTubeUploadService:
         upload_id = str(record["id"])
         video_bytes = Path(video_path).read_bytes()
         total = len(video_bytes)
+
+        short_repo = ShortRepository(self.db)
+        short = short_repo.get(short_id)
+        short_req = (short.get("requirements") or {}) if short else {}
+        short_lang = (
+            short_req.get("output_language")
+            or short_req.get("language")
+            or self.settings.yt_default_language
+            or "en"
+        )
         body = _build_body(
-            record, self.settings.yt_default_language, publish_at=publish_at)
+            record, short_lang, publish_at=publish_at)
 
         if record.get("resumable_uri"):
             # A persisted session URI means a previous attempt got at least

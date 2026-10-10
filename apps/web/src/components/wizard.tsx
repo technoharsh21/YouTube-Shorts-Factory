@@ -198,13 +198,35 @@ function Stepper({ phase, hasSource, flags, onJump }: {
 export default function Wizard({ projectId }: { projectId: string }) {
   const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
   const [source, setSource] = useState<Source | null>(null);
-  const [mode, setMode] = useState<'highlights' | 'recap'>('highlights');
+  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack'>('highlights');
   const [recapS, setRecapS] = useState(75);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
   const [count, setCount] = useState(5);
   const [minS, setMinS] = useState(15);
   const [maxS, setMaxS] = useState(60);
+
+  // Production pack options (when mode === 'pack')
+  const [includeHindiMoments, setIncludeHindiMoments] = useState(true);
+  const [hindiMomentsCount, setHindiMomentsCount] = useState(5);
+  const [includeEnglishMoments, setIncludeEnglishMoments] = useState(true);
+  const [englishMomentsCount, setEnglishMomentsCount] = useState(5);
+  const [includeHindiRecap, setIncludeHindiRecap] = useState(true);
+  const [includeEnglishRecap, setIncludeEnglishRecap] = useState(true);
+  const [includeDialogues, setIncludeDialogues] = useState(true);
+  const [dialoguesCount, setDialoguesCount] = useState(2);
+  const [includeTeasers, setIncludeTeasers] = useState(true);
+  const [teasersCount, setTeasersCount] = useState(2);
+  const [hindiVoice, setHindiVoice] = useState('');
+  const [englishVoice, setEnglishVoice] = useState('');
+
+  const packTotalCount = (includeHindiMoments ? hindiMomentsCount : 0) +
+    (includeEnglishMoments ? englishMomentsCount : 0) +
+    (includeHindiRecap ? 1 : 0) +
+    (includeEnglishRecap ? 1 : 0) +
+    (includeDialogues ? dialoguesCount : 0) +
+    (includeTeasers ? teasersCount : 0);
+
   const [runId, setRunId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -254,9 +276,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
     const res = await Promise.allSettled(
       ids.map((id) => api<ShortFull>(`/shorts/${id}`)),
     );
-    const m: Record<string, ShortFull> = {};
-    res.forEach((r, i) => { if (r.status === 'fulfilled') m[ids[i]] = r.value; });
-    setShortsMap(m);
+    setShortsMap((prev) => {
+      const next = { ...prev };
+      res.forEach((r, i) => {
+        if (r.status === 'fulfilled' && r.value) next[ids[i]] = r.value;
+      });
+      return next;
+    });
   }, [idsKey]);
 
   useEffect(() => {
@@ -274,19 +300,19 @@ export default function Wizard({ projectId }: { projectId: string }) {
   /** Load candidates from ALL completed runs (newest first) so Pick
    * shows the full history, not just the latest run. */
   async function loadAllCandidates(rs: CandidateRun[]) {
-    const completed = rs
-      .filter((r) => r.status === 'completed')
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const completed = (Array.isArray(rs) ? rs : [])
+      .filter((r) => r && r.status === 'completed')
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
     if (completed.length === 0) return;
     setRunId(completed[0].id);
     const lists = await Promise.allSettled(
       completed.map((r) =>
         api<Candidate[]>(`/candidate-runs/${r.id}/candidates`)
-          .then((cs) => cs.map((c) => ({ ...c, _runAt: r.created_at })))),
+          .then((cs) => (Array.isArray(cs) ? cs : []).map((c) => ({ ...c, _runAt: r.created_at })))),
     );
-    const all = lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
+    const all = lists.flatMap((l) => (l.status === 'fulfilled' && Array.isArray(l.value) ? l.value : []));
     const latest = all
-      .filter((c) => c._runAt === completed[0].created_at && SELECTABLE.has(c.status))
+      .filter((c) => c && c._runAt === completed[0].created_at && SELECTABLE.has(c.status))
       .sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
     setCandidates(all);
     setSelectedIds(latest.length > 0 ? [latest[0].id] : []);
@@ -298,26 +324,28 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setSubSynced(false);
     setError(null);
     try {
-      const [shorts, runs] = await Promise.all([
+      const [rawShorts, rawRuns] = await Promise.all([
         allShorts ?? api<ShortFull[]>(
           `/shorts/?project_id=${encodeURIComponent(projectId)}`,
-        ),
+        ).catch(() => [] as ShortFull[]),
         api<CandidateRun[]>(`/sources/${src.id}/candidate-runs`)
           .catch(() => [] as CandidateRun[]),
       ]);
+      const shorts = Array.isArray(rawShorts) ? rawShorts : [];
+      const runs = Array.isArray(rawRuns) ? rawRuns : [];
       const mine = shorts
-        .filter((s) => s.source_id === src.id)
-        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        .filter((s) => s && s.source_id === src.id)
+        .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
 
       // Candidates from EVERY completed run (newest first) so Pick shows the
       // full history; shorts already made from a candidate are badged.
       await loadAllCandidates(runs).catch(() => undefined);
-      setUsedCands(mine.map((s) => s.candidate_id).filter(Boolean) as string[]);
+      setUsedCands(mine.map((s) => s?.candidate_id).filter(Boolean) as string[]);
 
       if (mine.length > 0) {
-        setShortIds(mine.map((m) => m.id));
-        if (mine.some((s) => !SHORT_DONE.has(s.status))) { autoFlow.current = true; setPhase('generate'); return; }
-        if (mine.some((s) => s.status === 'completed' && s.review?.status !== 'approved')) {
+        setShortIds(mine.map((m) => m?.id).filter(Boolean) as string[]);
+        if (mine.some((s) => s && !SHORT_DONE.has(s.status))) { autoFlow.current = true; setPhase('generate'); return; }
+        if (mine.some((s) => s && s.status === 'completed' && s.review?.status !== 'approved')) {
           setPhase('review');
           return;
         }
@@ -326,7 +354,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       }
 
       const run = runs.length > 0
-        ? runs.reduce((a, b) => (a.created_at >= b.created_at ? a : b))
+        ? runs.reduce((a, b) => ((a?.created_at || '') >= (b?.created_at || '') ? a : b))
         : null;
       if (run && run.status === 'completed') { setPhase('pick'); return; }
       if (run && RUN_DONE.has(run.status)) {
@@ -341,8 +369,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
       const analysis = await api<Analysis>(`/sources/${src.id}/analysis`)
         .catch(() => null);
-      if (analysis && analysis.stages.some(
-        (s) => s.status === 'PENDING' || s.status === 'RUNNING')) {
+      if (analysis && Array.isArray(analysis.stages) && analysis.stages.some(
+        (s) => s && (s.status === 'PENDING' || s.status === 'RUNNING'))) {
         autoFlow.current = true;
         setPhase('analyze');
         return;
@@ -358,22 +386,24 @@ export default function Wizard({ projectId }: { projectId: string }) {
     resumed.current = true;
     void (async () => {
       try {
-        const sources = await api<Source[]>(`/sources/project/${projectId}`);
+        const rawSources = await api<Source[]>(`/sources/project/${projectId}`).catch(() => [] as Source[]);
+        const sources = Array.isArray(rawSources) ? rawSources : [];
         if (sources.length === 0) { setPhase('upload'); return; }
-        const shorts = await api<ShortFull[]>(
+        const rawShorts = await api<ShortFull[]>(
           `/shorts/?project_id=${encodeURIComponent(projectId)}`,
         ).catch(() => [] as ShortFull[]);
+        const shorts = Array.isArray(rawShorts) ? rawShorts : [];
         // An unfinished Short anywhere reopens that source's flow.
-        const inFlight = shorts.find((s) => !SHORT_DONE.has(s.status));
+        const inFlight = shorts.find((s) => s && !SHORT_DONE.has(s.status));
         const inReview = shorts.find(
-          (s) => s.status === 'completed' && s.review?.status !== 'approved',
+          (s) => s && s.status === 'completed' && s.review?.status !== 'approved',
         );
         const pickSrc = inFlight ?? inReview;
         const latest = sources.reduce((a, b) =>
-          a.created_at >= b.created_at ? a : b,
+          (a?.created_at || '') >= (b?.created_at || '') ? a : b,
         );
         if (pickSrc) {
-          const src = sources.find((s) => s.id === pickSrc.source_id) ?? latest;
+          const src = sources.find((s) => s && s.id === pickSrc.source_id) ?? latest;
           void resumeFromSource(src, shorts);
         } else {
           void resumeFromSource(latest, shorts);
@@ -396,11 +426,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
   /* ── Pollers (only while their step is showing) ────────────────────────── */
   const analysis = usePolling<Analysis>(
     phase === 'analyze' && source ? `/sources/${source.id}/analysis` : null,
-    (a) => a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING'),
+    (a) => Array.isArray(a?.stages) && a.stages.some((s) => s?.status === 'PENDING' || s?.status === 'RUNNING'),
   );
   const runs = usePolling<CandidateRun[]>(
     phase === 'moments' && source ? `/sources/${source.id}/candidate-runs` : null,
-    (rs) => rs.some((r) => !RUN_DONE.has(r.status)),
+    (rs) => Array.isArray(rs) && rs.some((r) => r && !RUN_DONE.has(r.status)),
   );
 
   /* ── Step transitions driven by polled state ───────────────────────────── */
@@ -413,8 +443,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (phase !== 'analyze') { advancedRef.current = false; return; }
     const a = analysis.data;
-    if (!a || advancedRef.current) return;
-    const failed = a.stages.find((s) => s.status === 'FAILED');
+    if (!a || advancedRef.current || !Array.isArray(a.stages)) return;
+    const failed = a.stages.find((s) => s?.status === 'FAILED');
     if (failed) {
       setError({
         message: `Analysis stage "${failed.stage}" failed: ${failed.error ?? 'no detail'}`,
@@ -422,8 +452,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
       });
       return;
     }
-    const active = a.stages.some((s) => s.status === 'PENDING' || s.status === 'RUNNING');
-    const anyDone = a.stages.some((s) => s.status === 'COMPLETED');
+    const active = a.stages.some((s) => s?.status === 'PENDING' || s?.status === 'RUNNING');
+    const anyDone = a.stages.some((s) => s?.status === 'COMPLETED');
     if (!active && anyDone && autoFlow.current) {
       advancedRef.current = true;
       void afterAnalyzeRef.current();
@@ -434,9 +464,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (phase !== 'moments') return;
     const rs = runs.data;
-    if (!rs || rs.length === 0) return;
-    const run = (runId && rs.find((r) => r.id === runId))
-      || rs.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
+    if (!Array.isArray(rs) || rs.length === 0) return;
+    const run = (runId && rs.find((r) => r && r.id === runId))
+      || rs.reduce((a, b) => ((a?.created_at || '') >= (b?.created_at || '') ? a : b));
     if (run.status === 'completed' && !autoFlow.current) return;
     if (run.status === 'completed') {
       setRunId(run.id);
@@ -460,6 +490,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, runs.data, runId]);
 
+  // Review → done when nothing un-approved remains (all shorts accounted for).
+  const reviewable = (Array.isArray(shortIds) ? shortIds : []).filter((id) => {
+    const s = shortsMap[id];
+    return s && s.status === 'completed' && s.review?.status !== 'approved';
+  });
+
   // Generate → review when every Short reached a terminal state.
   useEffect(() => {
     if (phase !== 'generate' || !idsKey) return;
@@ -467,15 +503,14 @@ export default function Wizard({ projectId }: { projectId: string }) {
     const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
     if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))
       && autoFlow.current) {
-      setPhase('review');
+      if (reviewable.length > 0) {
+        setPhase('review');
+      } else if (list.every((s) => s.status === 'completed')) {
+        setPhase('done');
+      }
     }
-  }, [phase, shortsMap, idsKey]);
+  }, [phase, shortsMap, idsKey, reviewable.length]);
 
-  // Review → done when nothing un-approved remains (all shorts accounted for).
-  const reviewable = shortIds.filter((id) => {
-    const s = shortsMap[id];
-    return s && s.status === 'completed' && s.review?.status !== 'approved';
-  });
   useEffect(() => {
     if (phase !== 'review' || !idsKey) return;
     const ids = idsKey.split(',');
@@ -485,13 +520,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
       setPhase('done');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, shortsMap, idsKey]);
+  }, [phase, shortsMap, idsKey, reviewable.length]);
 
   const activeId = (activeShortId && reviewable.includes(activeShortId))
     ? activeShortId
     : reviewable[0] ?? null;
   const activeShort = activeId ? shortsMap[activeId] ?? null : null;
-  const failedShorts = shortIds
+  const failedShorts = (Array.isArray(shortIds) ? shortIds : [])
     .map((id) => shortsMap[id])
     .filter((s) => s && (s.status === 'failed' || s.status === 'cancelled'));
 
@@ -610,7 +645,38 @@ export default function Wizard({ projectId }: { projectId: string }) {
     if (!source) return;
     setError(null);
     try {
-      if (mode === 'recap') {
+      if (mode === 'pack') {
+        const resp = await api<{ batch_id: string; total_shorts_queued: number; shorts: Array<{ short_id: string }> }>(
+          `/sources/${source.id}/production-pack`,
+          {
+            method: 'POST',
+            json: {
+              include_hindi_moments: includeHindiMoments,
+              hindi_moments_count: hindiMomentsCount,
+              include_english_moments: includeEnglishMoments,
+              english_moments_count: englishMomentsCount,
+              include_hindi_recap: includeHindiRecap,
+              include_english_recap: includeEnglishRecap,
+              recap_duration_s: recapS,
+              include_popular_dialogues: includeDialogues,
+              dialogues_count: dialoguesCount,
+              include_promo_teasers: includeTeasers,
+              teasers_count: teasersCount,
+              intro_skip_s: introSkipS,
+              outro_skip_s: outroSkipS,
+              hindi_voice: hindiVoice || undefined,
+              english_voice: englishVoice || undefined,
+              render_framing: gen.form.render_framing,
+              render_encoder: gen.form.render_encoder,
+              captions_enabled: gen.form.captions_enabled,
+            },
+          },
+        );
+        setShortIds(Array.isArray(resp?.shorts) ? resp.shorts.map((s) => s.short_id) : []);
+        setShortsMap({});
+        autoFlow.current = true;
+        setPhase('generate');
+      } else if (mode === 'recap') {
         const resp = await api<{ short: { id: string } }>(
           `/sources/${source.id}/episode-recap`,
           {
@@ -709,6 +775,23 @@ export default function Wizard({ projectId }: { projectId: string }) {
       setError({
         message: e instanceof Error ? e.message : String(e),
         retry: () => void retryShort(id),
+      });
+    }
+  }
+
+  async function retryAllFailed() {
+    setError(null);
+    try {
+      await Promise.allSettled(
+        failedShorts.map((f) => api(`/shorts/${f.id}/retry`, { method: 'POST' })),
+      );
+      autoFlow.current = true;
+      setPhase('generate');
+      await refreshShorts();
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void retryAllFailed(),
       });
     }
   }
@@ -877,7 +960,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
             </div>
 
             <h3 style={{ fontSize: 14, margin: '4px 0 8px' }}>Videos</h3>
-            {!homeSources.data || homeSources.data.length === 0 ? (
+            {!Array.isArray(homeSources.data) || homeSources.data.length === 0 ? (
               <EmptyState title="No videos yet"
                 hint="Upload one above to start a Short." />
             ) : (
@@ -887,7 +970,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </thead>
                 <tbody>
                   {homeSources.data.map((s) => {
-                    const n = homeShorts.filter((x) => x.source_id === s.id).length;
+                    const n = (Array.isArray(homeShorts) ? homeShorts : []).filter((x) => x && x.source_id === s.id).length;
                     return (
                       <tr key={s.id}>
                         <td>{s.filename}</td>
@@ -906,7 +989,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
             )}
 
             <h3 style={{ fontSize: 14, margin: '16px 0 8px' }}>Shorts</h3>
-            {homeShorts.length === 0 ? (
+            {!Array.isArray(homeShorts) || homeShorts.length === 0 ? (
               <p className="muted" style={{ fontSize: 12 }}>None yet.</p>
             ) : (
               <table style={{ fontSize: 12 }}>
@@ -916,7 +999,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 <tbody>
                   {homeShorts
                     .slice()
-                    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+                    .sort((a, b) => (b?.created_at || '').localeCompare(a?.created_at || ''))
                     .map((s) => (
                       <tr key={s.id}>
                         <td className="mono" title={s.id}>{s.id.slice(0, 8)}…</td>
@@ -924,7 +1007,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         <td>{s.review ? <Badge status={s.review.status} /> : '—'}</td>
                         <td>
                           <ActionButton onClick={() => void resumeFromSource(
-                            (homeSources.data ?? []).find((x) => x.id === s.source_id)
+                            (Array.isArray(homeSources.data) ? homeSources.data : []).find((x) => x && x.id === s.source_id)
                             ?? { id: s.source_id, project_id: projectId, filename: 'video', status: '', size_bytes: null, duration_s: null, created_at: s.created_at },
                             homeShorts,
                           )}>
@@ -1046,6 +1129,169 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 {' '}Full episode story recap — one narrated story short from
                 the whole episode.
               </label>
+              <label className="field">
+                <input type="radio" name="wizard-mode"
+                  checked={mode === 'pack'}
+                  onChange={() => setMode('pack')} />
+                {' '}<strong>📦 1-Click Omni-Production Pack ({packTotalCount} Shorts)</strong> — Generate Hindi moments, English moments, story recaps, dialogue punchlines, and promo teasers all at once.
+              </label>
+
+              {mode === 'pack' && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginBottom: 12 }}>
+                    {/* Hindi Moments */}
+                    <div style={{ padding: '8px 10px', border: includeHindiMoments ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeHindiMoments ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input type="checkbox" checked={includeHindiMoments} onChange={(e) => setIncludeHindiMoments(e.target.checked)} />
+                          🇮🇳 Hindi Moments
+                        </label>
+                        {includeHindiMoments && (
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            {[3, 5, 8].map((n) => (
+                              <button key={n} type="button" className={`chip ${hindiMomentsCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setHindiMomentsCount(n)}>
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* English Moments */}
+                    <div style={{ padding: '8px 10px', border: includeEnglishMoments ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeEnglishMoments ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input type="checkbox" checked={includeEnglishMoments} onChange={(e) => setIncludeEnglishMoments(e.target.checked)} />
+                          🇬🇧 English Moments
+                        </label>
+                        {includeEnglishMoments && (
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            {[3, 5, 8].map((n) => (
+                              <button key={n} type="button" className={`chip ${englishMomentsCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setEnglishMomentsCount(n)}>
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Hindi Recap */}
+                    <div style={{ padding: '8px 10px', border: includeHindiRecap ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeHindiRecap ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" checked={includeHindiRecap} onChange={(e) => setIncludeHindiRecap(e.target.checked)} />
+                        🇮🇳 Hindi Recap (1x)
+                      </label>
+                    </div>
+
+                    {/* English Recap */}
+                    <div style={{ padding: '8px 10px', border: includeEnglishRecap ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeEnglishRecap ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <input type="checkbox" checked={includeEnglishRecap} onChange={(e) => setIncludeEnglishRecap(e.target.checked)} />
+                        🇬🇧 English Recap (1x)
+                      </label>
+                    </div>
+
+                    {/* Dialogues */}
+                    <div style={{ padding: '8px 10px', border: includeDialogues ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeDialogues ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input type="checkbox" checked={includeDialogues} onChange={(e) => setIncludeDialogues(e.target.checked)} />
+                          💬 Dialogue Punchlines
+                        </label>
+                        {includeDialogues && (
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            {[1, 2, 3].map((n) => (
+                              <button key={n} type="button" className={`chip ${dialoguesCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setDialoguesCount(n)}>
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Promo Teasers */}
+                    <div style={{ padding: '8px 10px', border: includeTeasers ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeTeasers ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input type="checkbox" checked={includeTeasers} onChange={(e) => setIncludeTeasers(e.target.checked)} />
+                          🎬 Promo Teasers
+                        </label>
+                        {includeTeasers && (
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            {[1, 2, 3].map((n) => (
+                              <button key={n} type="button" className={`chip ${teasersCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setTeasersCount(n)}>
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid cols-3" style={{ marginTop: 8, maxWidth: 650 }}>
+                    <div className="field">
+                      <label htmlFor="wz-recap">Recap duration (s)</label>
+                      <input id="wz-recap" type="number" min={30} max={180} step={5}
+                        value={recapS}
+                        onChange={(e) => setRecapS(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-intro">Skip intro (s)</label>
+                      <input id="wz-intro" type="number" min={0} max={600} step={5}
+                        value={introSkipS}
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-outro">Skip outro (s)</label>
+                      <input id="wz-outro" type="number" min={0} max={600} step={5}
+                        value={outroSkipS}
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))} />
+                    </div>
+                  </div>
+
+                  <div className="grid cols-2" style={{ marginTop: 8, maxWidth: 650, gap: 12 }}>
+                    <div className="field">
+                      <label htmlFor="wz-pack-hi-voice">🇮🇳 Hindi Voice</label>
+                      <select
+                        id="wz-pack-hi-voice"
+                        value={hindiVoice}
+                        onChange={(e) => setHindiVoice(e.target.value)}
+                      >
+                        <option value="">Auto (Pratham - Male, Hindi)</option>
+                        {(gen.options?.voices ?? [])
+                          .filter((v) => (v.language ?? '') === 'hi')
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-pack-en-voice">🇬🇧 English Voice</label>
+                      <select
+                        id="wz-pack-en-voice"
+                        value={englishVoice}
+                        onChange={(e) => setEnglishVoice(e.target.value)}
+                      >
+                        <option value="">Auto (Ryan - Male, English)</option>
+                        {(gen.options?.voices ?? [])
+                          .filter((v) => (v.language ?? '') === 'en')
+                          .map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.label}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {mode === 'recap' && (
                 <div className="grid cols-3" style={{ marginTop: 6, maxWidth: 600 }}>
                   <div className="field">
@@ -1124,8 +1370,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
             {stepError}
             <div className="btn-row" style={{ marginTop: 12 }}>
               <button onClick={() => void startConfigure()}
-                disabled={busy || gen.error != null || (mode === 'highlights' && minS >= maxS)}>
+                disabled={busy || gen.error != null || (mode === 'highlights' && minS >= maxS) || (mode === 'pack' && packTotalCount <= 0)}>
                 {busy ? 'Starting…'
+                  : mode === 'pack' ? `🚀 Generate Production Pack (${packTotalCount} Shorts)`
                   : mode === 'recap' ? 'Generate recap' : 'Find my moments'}
               </button>
               <button className="ghost" onClick={() => setPhase('home')}
@@ -1145,7 +1392,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               starts the moment it finishes. You can leave this page; coming
               back reopens it.
             </p>
-            {analysis.data ? (
+            {analysis.data && Array.isArray(analysis.data.stages) ? (
               <table style={{ fontSize: 12, width: '100%' }}>
                 <thead>
                   <tr><th>Stage</th><th>Status</th><th>Progress</th></tr>
@@ -1167,10 +1414,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
             ) : (
               <Loading label="Queuing analysis…" />
             )}
-            {analysis.data && !analysis.data.stages.some(
-              (s) => s.status === 'PENDING' || s.status === 'RUNNING',
-            ) && (!analysis.data.stages.some((s) => s.status === 'COMPLETED')
-              || analysis.data.stages.some((s) => s.status === 'FAILED')) && (
+            {analysis.data && Array.isArray(analysis.data.stages) && !analysis.data.stages.some(
+              (s) => s?.status === 'PENDING' || s?.status === 'RUNNING',
+            ) && (!analysis.data.stages.some((s) => s?.status === 'COMPLETED')
+              || analysis.data.stages.some((s) => s?.status === 'FAILED')) && (
               <div className="btn-row" style={{ marginTop: 10 }}>
                 <button onClick={() => void startAnalyze()} disabled={busy}>
                   Run analysis
@@ -1187,11 +1434,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
             <p className="muted" style={{ marginTop: 0 }}>
               The AI is scoring segments and ranking the strongest candidates.
             </p>
-            {runs.data && runs.data.length > 0 ? (
+            {Array.isArray(runs.data) && runs.data.length > 0 ? (
               <table style={{ fontSize: 12 }}>
                 <tbody>
                   {(runId
-                    ? runs.data.filter((r) => r.id === runId)
+                    ? runs.data.filter((r) => r && r.id === runId)
                     : runs.data.slice(0, 1)
                   ).map((r) => (
                     <tr key={r.id}>
@@ -1223,7 +1470,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
             <p className="muted" style={{ marginTop: 0 }}>
               Tick any number of candidates — one Short is generated per tick.
             </p>
-            {candidates.filter((c) => SELECTABLE.has(c.status)).length === 0 ? (
+            {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
               <>
                 <EmptyState title="No candidates to pick"
                   hint="This video has no ranked highlight candidates yet (an episode-recap run doesn't produce any). Run a moments search to rank the best segments, then tick any number of them here." />
@@ -1236,16 +1483,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
             ) : (
               <div className="wizard-pick">
                 {(() => {
-                  const pickable = candidates
-                    .filter((c) => SELECTABLE.has(c.status))
+                  const pickable = (Array.isArray(candidates) ? candidates : [])
+                    .filter((c) => c && SELECTABLE.has(c.status))
                     .sort((a, b) =>
                       (b._runAt ?? '').localeCompare(a._runAt ?? '')
                       || (a.rank ?? 99) - (b.rank ?? 99));
                   const newest = pickable.length > 0 ? pickable[0]._runAt : null;
                   const used = new Set([
                     ...usedCands,
-                    ...Object.values(shortsMap)
-                      .map((s) => s.candidate_id)
+                    ...Object.values(shortsMap || {})
+                      .map((s) => s?.candidate_id)
                       .filter(Boolean) as string[],
                   ]);
                   let dividerShown = false;
@@ -1312,18 +1559,47 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 6. Generate (per-Short live rows) ─────────────────────────── */}
         {phase === 'generate' && (
-          <Card title="Step 6 · Generating your Shorts">
+          <Card title={`Step 6 · Generating ${shortIds.length} Short${shortIds.length !== 1 ? 's' : ''}`}>
             <p className="muted" style={{ marginTop: 0 }}>
               Narration → speech → edit → captions → render. The review step
               opens automatically when they complete. Safe to close this page.
             </p>
+            {failedShorts.length > 0 && (
+              <div
+                className="hint"
+                style={{
+                  color: 'var(--err)',
+                  background: 'rgba(239, 68, 68, 0.08)',
+                  border: '1px solid rgba(239, 68, 68, 0.25)',
+                  borderRadius: 'var(--radius)',
+                  padding: '8px 12px',
+                  marginBottom: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                }}
+              >
+                <span>
+                  ⚠️ {failedShorts.length} Short(s) failed during generation.
+                </span>
+                <button
+                  className="sm"
+                  style={{ background: 'var(--err)', borderColor: 'var(--err)' }}
+                  onClick={() => void retryAllFailed()}
+                >
+                  Retry all failed ({failedShorts.length})
+                </button>
+              </div>
+            )}
             {shortIds.length === 0 ? <Loading label="Starting generation…" /> : (
               <table style={{ fontSize: 12 }}>
                 <thead>
                   <tr><th>Short</th><th>Status</th><th>Detail</th></tr>
                 </thead>
                 <tbody>
-                  {shortIds.map((id, i) => {
+                  {(Array.isArray(shortIds) ? shortIds : []).map((id, i) => {
                     const s = shortsMap[id];
                     return (
                       <tr key={id}>
@@ -1345,16 +1621,38 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </table>
             )}
             {stepError}
+            <div className="btn-row" style={{ marginTop: 14 }}>
+              {reviewable.length > 0 && (
+                <button onClick={() => setPhase('review')}>
+                  Proceed to Review ({reviewable.length} ready) →
+                </button>
+              )}
+              {failedShorts.length > 0 && (
+                <button className="secondary" onClick={() => void retryAllFailed()}>
+                  Retry all failed ({failedShorts.length})
+                </button>
+              )}
+              <button
+                className="ghost"
+                onClick={() => {
+                  void homeSources.refresh();
+                  setHomeTick((t) => t + 1);
+                  setPhase('home');
+                }}
+              >
+                Back to overview
+              </button>
+            </div>
           </Card>
         )}
 
         {/* ── 7. Review queue ───────────────────────────────────────────── */}
         {phase === 'review' && (
           <Card title={`Step 7 · Review${shortIds.length > 1 ? ` — ${reviewable.length} left` : ''}`}>
-            {failedShorts.length > 0 && (
+            {(Array.isArray(failedShorts) ? failedShorts : []).length > 0 && (
               <div className="hint" style={{ color: 'var(--err)', marginBottom: 10 }}>
                 {failedShorts.length} Short(s) failed generation:{' '}
-                {failedShorts.map((f) => (
+                {(Array.isArray(failedShorts) ? failedShorts : []).map((f) => (
                   <span key={f.id} className="mono">
                     {f.id.slice(0, 8)}…{' '}
                     <button className="ghost sm" onClick={() => void retryShort(f.id)}>retry</button>{' '}
@@ -1376,7 +1674,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               <>
                 {reviewable.length > 1 && (
                   <div className="btn-row" style={{ marginBottom: 10 }}>
-                    {reviewable.map((id, i) => (
+                    {(Array.isArray(reviewable) ? reviewable : []).map((id, i) => (
                       <button key={id}
                         className={id === activeId ? '' : 'secondary'}
                         onClick={() => setActiveShortId(id)}>
@@ -1428,7 +1726,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </>
             )}
             <div className="btn-row" style={{ marginTop: 14 }}>
-              {runId && candidates.some((c) => SELECTABLE.has(c.status)) && (
+              {runId && (Array.isArray(candidates) ? candidates : []).some((c) => c && SELECTABLE.has(c.status)) && (
                 <button className="secondary" onClick={() => setPhase('pick')}>
                   Generate more from this run
                 </button>
@@ -1455,7 +1753,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   <tr><th>Short</th><th>Review</th><th /></tr>
                 </thead>
                 <tbody>
-                  {shortIds.map((id) => {
+                  {(Array.isArray(shortIds) ? shortIds : []).map((id) => {
                     const s = shortsMap[id];
                     return (
                       <tr key={id}>
@@ -1477,7 +1775,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </table>
             )}
             <div className="btn-row" style={{ marginTop: 14 }}>
-              {runId && candidates.some((c) => SELECTABLE.has(c.status)) && (
+              {runId && (Array.isArray(candidates) ? candidates : []).some((c) => c && SELECTABLE.has(c.status)) && (
                 <button className="secondary" onClick={() => setPhase('pick')}>
                   Generate more from this run
                 </button>

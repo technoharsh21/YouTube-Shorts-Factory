@@ -277,7 +277,7 @@ class Settings(BaseSettings):
     #: Fernet key (base64) used to encrypt stored refresh tokens. When unset,
     #  a key is auto-generated at storage/secrets/youtube.key (mode 0600).
     yt_token_key: SecretStr | None = None
-    yt_default_privacy: Literal["public", "unlisted", "private"] = "private"
+    yt_default_privacy: Literal["public", "unlisted", "private"] = "public"
     #: YouTube video category id (22 = People & Blogs).
     yt_default_category_id: str = "22"
     yt_default_language: str = "en"
@@ -395,6 +395,16 @@ class Settings(BaseSettings):
     api_cors_origins: str = (
         "http://localhost:3000,http://127.0.0.1:3000"
     )
+
+    @field_validator(
+        "ai_api_key", "vlm_api_key", "openshorts_api_key",
+        "yt_client_secret", "yt_token_key", mode="before"
+    )
+    @classmethod
+    def _clean_empty_secrets(cls, v: Any) -> Any:
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
     @field_validator("log_level")
     @classmethod

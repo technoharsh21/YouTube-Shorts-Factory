@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import random
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Protocol
@@ -51,29 +53,39 @@ class _HttpProviderBase:
     def _post_json(self, url: str, payload: dict[str, object],
                    headers: dict[str, str]) -> dict[str, object]:
         body = json.dumps(payload).encode("utf-8")
-        # Explicit User-Agent: some gateways sit behind CDNs that reject the
-        # default Python-urllib UA (Cloudflare error 1010). Callers may
-        # override via their own headers.
         req = urllib.request.Request(
             url, data=body,
             headers={"Content-Type": "application/json",
                      "User-Agent": USER_AGENT, **headers})
-        try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            # Read the error body but never echo request headers/backoff
-            # URLs that may embed a key (Gemini puts key in the URL).
-            detail = ""
-            with contextlib.suppress(Exception):
-                detail = exc.read().decode("utf-8", errors="replace")[:400]
-            safe_url = _redact_url(url)
-            raise ProviderError(
-                f"{self.name}: HTTP {exc.code} from {safe_url}: {detail}") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            safe_url = _redact_url(url)
-            raise ProviderError(
-                f"{self.name}: request to {safe_url} failed: {exc}") from None
+        raw = ""
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            try:
+                with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (429, 500, 502, 503, 504) and attempt < max_attempts - 1:
+                    delay = (attempt + 1) * 3.0 + random.uniform(0.5, 1.5)
+                    log.warning(
+                        "%s: HTTP %s received, retrying in %.1fs (attempt %d/%d)",
+                        self.name, exc.code, delay, attempt + 1, max_attempts)
+                    time.sleep(delay)
+                    continue
+                detail = ""
+                with contextlib.suppress(Exception):
+                    detail = exc.read().decode("utf-8", errors="replace")[:400]
+                safe_url = _redact_url(url)
+                raise ProviderError(
+                    f"{self.name}: HTTP {exc.code} from {safe_url}: {detail}") from None
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt < max_attempts - 1:
+                    delay = (attempt + 1) * 2.0
+                    time.sleep(delay)
+                    continue
+                safe_url = _redact_url(url)
+                raise ProviderError(
+                    f"{self.name}: request to {safe_url} failed: {exc}") from None
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:

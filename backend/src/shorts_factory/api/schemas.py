@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..candidates.scoring import ScoringWeights
 from ..generation import GenerationConfig
 from ..review.model import ReviewChecklist, ReviewNote
+from ..youtube.model import PrivacyStatus
 
 
 class ProjectCreate(BaseModel):
@@ -407,6 +408,21 @@ class YouTubeUploadResponse(BaseModel):
     youtube_response: dict[str, Any] = Field(default_factory=dict)
 
 
+class YouTubeUploadCreate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | str | None = None
+    category_id: str | None = None
+    privacy_status: PrivacyStatus | None = None
+    self_declared_made_for_kids: bool | None = None
+    playlist_id: str | None = None
+    force: bool = False
+
+
+class YouTubeAddToPlaylistRequest(BaseModel):
+    playlist_id: str = Field(min_length=1)
+
+
 class YouTubeScheduleCreate(BaseModel):
     """Scheduling request: wall-clock parts + IANA timezone. The server
     normalizes to UTC — the client never sends a UTC timestamp, so there is
@@ -744,3 +760,55 @@ class MetadataUpdateRequest(BaseModel):
     title: str | None = None
     description: str | None = None
     tags: list[str] | None = None
+
+
+# ── Production Pack (Multi-Format 1-Click Generation) ─────────────────
+
+
+class ProductionPackCreate(BaseModel):
+    """Configuration for 1-Click Multi-Format Omni-Production Pack generation."""
+
+    include_hindi_moments: bool = True
+    hindi_moments_count: int = Field(default=5, ge=1, le=10)
+    include_english_moments: bool = True
+    english_moments_count: int = Field(default=5, ge=1, le=10)
+    include_hindi_recap: bool = True
+    include_english_recap: bool = True
+    recap_duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
+    include_popular_dialogues: bool = True
+    dialogues_count: int = Field(default=2, ge=1, le=5)
+    include_promo_teasers: bool = True
+    teasers_count: int = Field(default=2, ge=1, le=5)
+
+    intro_skip_s: float = Field(default=0.0, ge=0.0)
+    outro_skip_s: float = Field(default=0.0, ge=0.0)
+    render_framing: Literal[
+        "centered", "smart", "full_bleed", "blurred_background",
+        "top_bottom", "presentation", "card"
+    ] = "centered"
+    render_encoder: Literal["cpu", "nvenc", "auto"] = "cpu"
+    captions_enabled: bool = True
+
+    hindi_voice: str | None = None
+    english_voice: str | None = None
+
+
+class PackShortItem(BaseModel):
+    short_id: str
+    #: Category: "hindi_moment", "english_moment", "hindi_recap",
+    #: "english_recap", "popular_dialogue", "promo_teaser"
+    category: str
+    language: str
+    duration_s: float
+    start_s: float
+    end_s: float
+    title: str = ""
+
+
+class ProductionPackResponse(BaseModel):
+    batch_id: str
+    source_id: str
+    project_id: str
+    total_shorts_queued: int
+    items: list[PackShortItem]
+    created_at: str

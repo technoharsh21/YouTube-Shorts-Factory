@@ -1,5 +1,83 @@
 # Changelog
 
+## YouTube Playlists Integration & Category-Aware Publishability Gate (2026-10-10)
+
+- **Redesigned Short Studio & Publishing Flow with Auto-Synced Metadata & Single Regenerate Action** (`apps/web/src/app/shorts/[id]/client.tsx`):
+  - Redesigned the Short Detail page into a clean, 3-step progressive workflow: (1) Quality & Review, (2) YouTube Metadata & SEO, (3) Publish to YouTube.
+  - Unified all Title, Description, and Tags inputs with live character counters (`/100`, `/5000`) and tag chips preview. All edits are auto-synced live to the YouTube upload payload without requiring manual "Save Metadata" clicks first.
+  - Added one-click **"✨ Generate with AI"** metadata drafting with active status spinner.
+  - Consolidated confusing multiple regenerate actions into a single clean **"🔄 Regenerate Short"** button.
+  - Added prominent **"✓ Published on YouTube"** success card with direct links to **"▶ Watch on YouTube Shorts"** and **"Open in YouTube Studio"**.
+- **YouTube Upload Visibility Selector & Live Status Auto-Polling** (`apps/web/src/app/shorts/[id]/client.tsx`, `apps/web/src/app/youtube/page.tsx`, `backend/src/shorts_factory/config.py`):
+  - Changed default YouTube upload visibility from `private` to `public`.
+  - Added Visibility dropdown (`Public`, `Unlisted`, `Private`) in both the Short details page and YouTube hub.
+  - Added live auto-polling so the frontend automatically refreshes every 2 seconds while uploads/thumbnails are processing and flips to a prominent **"✓ Published to YouTube"** card with direct Shorts & YouTube Studio links as soon as upload completes.
+- **Vertical 9:16 Thumbnail Extraction for Shorts** (`backend/src/shorts_factory/pipeline/shorts.py`):
+  - Updated thumbnail extraction to probe video orientation and preserve vertical 9:16 aspect ratio (720x1280) for vertical Shorts rather than forcing horizontal 16:9 crop.
+- **YouTube Upload Schema & Forward Ref Resolution Fix** (`backend/src/shorts_factory/api/schemas.py`, `backend/src/shorts_factory/api/youtube_routes.py`, `backend/src/shorts_factory/youtube/service.py`):
+  - Fixed `PydanticUserError` in FastAPI dependency resolver caused by unimported `PrivacyStatus` type in `schemas.py`, which had resulted in `HTTP 500` / `Failed to fetch` when clicking "Upload Now".
+  - Passed `playlist_id` from upload request body through job queue to worker, automatically adding published videos to the user's selected YouTube playlist upon upload completion.
+- **YouTube Resumable Upload Metadata Payload Fix** (`backend/src/shorts_factory/youtube/client.py`):
+  - Fixed `start_resumable_upload` to serialize and send the full JSON `body` (`title`, `description`, `tags`, `categoryId`, `defaultLanguage`, `defaultAudioLanguage`, `privacyStatus`, `selfDeclaredMadeForKids`) instead of hardcoded empty `b"{}"` payload.
+  - Fixes issue where uploaded YouTube videos appeared with title "unknown" and blank description.
+- **YouTube Custom Thumbnail Endpoint URL Fix** (`backend/src/shorts_factory/youtube/client.py`):
+  - Fixed `set_thumbnail` URL from invalid `thumbnails/{video_id}` (HTTP 404) to official Google YouTube Data API v3 endpoint `thumbnails/set?videoId={video_id}&uploadType=media`.
+- **Dynamic Short Language & Audio Language Mapping** (`backend/src/shorts_factory/youtube/model.py`, `backend/src/shorts_factory/youtube/service.py`):
+  - Added `defaultAudioLanguage` and dynamically set `defaultLanguage` + `defaultAudioLanguage` to match the Short's language (`"hi"` for Hindi Shorts, `"en"` for English Shorts).
+- **YouTube Upload Route Request Body & Re-upload Support** (`backend/src/shorts_factory/api/schemas.py`, `backend/src/shorts_factory/api/youtube_routes.py`, `backend/src/shorts_factory/youtube/service.py`, `apps/web/src/app/youtube/page.tsx`, `apps/web/src/app/shorts/[id]/client.tsx`):
+  - Added `YouTubeUploadCreate` Pydantic schema to parse JSON request body on `POST /shorts/{short_id}/youtube/upload`.
+  - Added `force: bool` support to allow clean re-upload when a video has been deleted from YouTube.
+  - Automatically pre-populate title, description, and tags from generated AI metadata in the YouTube hub upload form.
+
+- **Gemini & AI Provider Rate-Limit Backoff & Retry** (`backend/src/shorts_factory/ai/providers.py`):
+  - Added automatic HTTP 429 and 5xx exponential backoff retry loop (with random jitter across 4 attempts) in `_HttpProviderBase._post_json`.
+  - Fixes parallel batch generation failures (`HTTP 429 Too Many Requests`) when generating 16 Shorts simultaneously against Gemini rate limits.
+- **Pure Devanagari Hindi Subtitle Script Locking (Prevent Whisper Overwrite)** (`backend/src/shorts_factory/subtitles/timing.py`):
+  - In `narration_words_from_audio()`, fixed subtitle text generation so that `TimedWord` text is strictly preserved from the authoritative `script.segments` rather than being overwritten with raw Faster-Whisper ASR tokens.
+  - Prevents Whisper from substituting phonetically transcribed Romanized Hindi ("aa raha he") or Urdu/Arabic-like tokens onto Hindi Shorts, guaranteeing 100% authentic Devanagari Hindi (हिन्दी) typography and pure English subtitles.
+- **Speech Rate & Natural Pacing Optimization** (`backend/src/shorts_factory/batch/pack.py`, `backend/src/shorts_factory/tts/engine.py`):
+  - In `batch/pack.py`, configured tuned `speech_rate` across all pack formats (`1.12x` for Hindi moments and story recaps, `1.08x` for English moments and recaps, `1.15x` for promo teasers).
+  - In `_synthesize_segmented_piper`, reduced inter-segment silence padding from `0.25–0.35s` to crisp, dynamic `0.10–0.18s` pauses for modern high-retention pacing.
+- **Male Hindi Default Voice Selection & Descriptive Voice Labels** (`backend/src/shorts_factory/batch/pack.py`, `backend/src/shorts_factory/generation.py`, `apps/web/src/components/production-pack-modal.tsx`, `apps/web/src/components/wizard.tsx`):
+  - Changed default Hindi voice from female (`hi_IN-priyamvada-medium`) to male (`hi_IN-pratham-medium`), with male `hi_IN-rohan-medium` as second priority.
+  - Enhanced voice labeling across backend and frontend to include clear gender and language markers (`Pratham (Male, Hindi)`, `Rohan (Male, Hindi)`, `Priyamvada (Female, Hindi)`, `Ryan (Male, English - High Quality)`, `Lessac (Female, English)`).
+  - Added Hindi and English voice selection dropdowns directly into Wizard Step 2 pack configuration.
+- **YouTube OAuth Callback Resilience & Auto Keyfile Fallback** (`backend/src/shorts_factory/api/youtube_routes.py`, `backend/src/shorts_factory/youtube/keystore.py`, `backend/src/shorts_factory/config.py`, `apps/web/src/app/youtube/page.tsx`):
+  - Fixed `TokenStoreError` when `SSF_YT_TOKEN_KEY` is empty/blank in `.env` by automatically cleaning empty string secrets and falling back to the auto-generated Fernet keyfile at `storage/secrets/youtube.key`.
+  - Hardened `/youtube/callback` endpoint to handle optional parameters, catch all exceptions, and redirect to the frontend with clear error banners instead of throwing 500 pages.
+- **Complete Database & Storage Purge**:
+  - Wiped all stale projects, jobs, attempts, candidates, and media files, reinitializing a clean SQLite database at schema version 14.
+
+## 1-Click Multi-Format Omni-Production Pack (2026-10-10)
+
+- **1-Click Multi-Format Omni-Production Pack** (`backend/src/shorts_factory/batch/pack.py`, `backend/src/shorts_factory/batch/__init__.py`, `backend/src/shorts_factory/api/schemas.py`, `backend/src/shorts_factory/api/routes.py`):
+  - Built unified multi-format production pack orchestrator creating up to 16 coordinated Shorts from a single video source in one click:
+    - **5x Hindi Highlight Moments** (top-scored diverse highlight moments with Hindi script & Devanagari subtitles)
+    - **5x English Highlight Moments** (top-scored diverse highlight moments with English script & styled word captions)
+    - **1x Hindi Whole Episode Story Recap (75s)** (whole-episode narrative story arc in Hindi with muted source audio)
+    - **1x English Whole Episode Story Recap (75s)** (whole-episode narrative story arc in English with muted source audio)
+    - **2x Popular Dialogue Punchline Shorts** (highest dialogue-density windows with preserved original audio `0.85` and punchline captions)
+    - **2x Promotional Teaser Shorts (20–30s)** (fast-paced high-motion cliffhangers with CTA hooks)
+  - Creates typed `Short` records with custom `GenerationConfig`, links them under a unified `Batch` in the database, and atomically enqueues pipeline jobs on `JobQueue`.
+  - Added `POST /sources/{source_id}/production-pack` API endpoint returning `ProductionPackResponse` with detailed breakdown.
+- **Frontend Omni-Production Pack UI Modal & Action Button** (`apps/web/src/components/production-pack-modal.tsx`, `apps/web/src/app/projects/[id]/client.tsx`, `apps/web/src/app/batches/[id]/client.tsx`, `apps/web/src/components/ui.tsx`, `apps/web/src/components/wizard.tsx`):
+  - Created `ProductionPackModal` with granular format toggles, quantity counters, language/voice selectors, timeline intro/outro trimming, and 9:16 interactive wireframe layout preview.
+  - Added 3rd mode option (`📦 1-Click Omni-Production Pack`) in Creation Wizard Step 2 with full format customization and direct batch generation flow.
+  - Added primary `📦 Omni-Production Pack (16 Shorts)` action button on analyzed source cards in the Project Workspace.
+  - Enhanced Batch tracker table (`/batches/[id]`) with color-coded format badges (`🇮🇳 Hindi Moment`, `🇬🇧 English Moment`, `🇮🇳 Hindi Recap`, `🇬🇧 English Recap`, `💬 Dialogue`, `🎬 Teaser`).
+  - Hardened all array mappings (`.map`, `.filter`, `.some`, `.every`) across [`wizard.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/wizard.tsx), [`subtitle-picker.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/subtitle-picker.tsx), and [`client.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/app/projects/[id]/client.tsx) with strict `Array.isArray(...)` fallbacks, eliminating runtime `Cannot read properties of undefined (reading 'map')` crashes on page resume and in-flight polling states.
+- **Automatic Caption Source Fallback & Sparse Dialogue Resilience** (`pipeline/shorts.py`, `subtitles/service.py`):
+  - Added automatic fallback from `caption_source="narration"` to `"source"` in `_h_caption` when a Short has no synthesized voiceover (such as popular dialogue punchlines, promotional teasers, or shorts with `narration_preference="original_audio"`). Eliminates the `caption source is 'narration' but this short has no narration` failure.
+  - Gracefully handles windows with sparse/zero spoken words in `ensure_captions()` by generating empty valid subtitle documents rather than raising a hard `CaptionError`, allowing videos to render cleanly.
+- **Strict Target Language Enforcement & Translation Mandate** (`ai/prompts/moment-narration/generate-v3.md`, `narration/generate.py`, `pipeline/shorts.py`):
+  - Updated narration prompt and requirements payload with explicit translation directives: narration and captions are strictly written in the target language (100% pure Devanagari Hindi for Hindi, and 100% natural English for English) regardless of whether source video audio/subtitles are Japanese, French, Spanish, or foreign dialogue.
+  - Automatically activates `Noto Sans Devanagari` font whenever target language is Hindi (`hi`).
+- **Enhanced Wizard Generation Failure Handling & Live State Tracking** (`apps/web/src/components/wizard.tsx`):
+  - Changed `shortsMap` updater in `refreshShorts` to preserve previous entries across polling ticks, preventing transient dropouts from stalling auto-progression.
+  - Added prominent failure alert banner on Step 6 Generate with a 1-click `Retry all failed` button and direct navigation to Review when successful shorts are ready.
+- **Comprehensive Verification & Regression Suite** (`backend/tests/test_production_pack.py`):
+  - Added unit and integration tests verifying 16-short suite creation, custom format counts, missing source handling, and state machine integrity. All 1,178 backend tests pass; `mypy --strict` (140 source files) clean; Next.js production build clean.
+
 ## Smart Reframing On-Demand Tracking & Centered Blurred Background Fallback (2026-10-10)
 
 - **Smart Framing Fallback Fix** (`render/vertical.py`): In `_render_multi_shot`, changed the fallback layout for shots requesting `LayoutName.SMART` from `LayoutName.FULL_BLEED` to `LayoutName.CENTERED`. Prevents smart reframing requests from accidentally rendering as full bleed 9:16 crops when a reframing plan is unavailable.

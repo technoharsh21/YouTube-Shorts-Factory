@@ -54,21 +54,22 @@ class TokenKeyStore:
     @property
     def key_source(self) -> str:
         """'env' when SSF_YT_TOKEN_KEY provides the key, else 'keyfile'."""
-        return "env" if self._settings.yt_token_key is not None else "keyfile"
+        key = self._settings.yt_token_key
+        return "env" if (key is not None and key.get_secret_value().strip()) else "keyfile"
 
     def _fernet_instance(self) -> Fernet:
         if self._fernet is not None:
             return self._fernet
         key = self._settings.yt_token_key
-        if key is not None:
+        if key is not None and key.get_secret_value().strip():
             raw = key.get_secret_value().strip().encode("utf-8")
             try:
                 self._fernet = Fernet(raw)
+                return self._fernet
             except (ValueError, TypeError) as exc:
                 raise TokenStoreError(
                     "SSF_YT_TOKEN_KEY is not a valid Fernet key (must be a"
                     " urlsafe-base64 32-byte key)") from exc
-            return self._fernet
         self._fernet = Fernet(self._load_or_create_keyfile())
         return self._fernet
 
