@@ -616,6 +616,10 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         from ..media.transcript import TranscriptDocument
         from ..vlm.scene_indexer import VLMSceneIndexDocument, index_source_scenes_with_vlm
 
+        source = None
+        with contextlib.suppress(Exception):
+            source = _source(short["source_id"], deps)
+
         t_doc = None
         t_art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
         if t_art and t_art.storage_path and Path(t_art.storage_path).is_file():
