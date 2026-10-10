@@ -53,13 +53,18 @@ class GenerationConfig(BaseModel):
     # ≤180s — stored requirements must stay ShortRequirements-valid).
     min_duration_s: float | None = Field(default=None, gt=0, le=180)
     max_duration_s: float | None = Field(default=None, gt=0, le=180)
+    intro_skip_s: float | None = Field(default=None, ge=0)
+    outro_skip_s: float | None = Field(default=None, ge=0)
 
     # ── Video style (render profile subsystem — presets are the vocabulary) ──
     #: Named render preset name (see render/profile.PRESETS): controls
     #: captions, framing/layout, audio ducking and pacing defaults.
     render_profile: str | None = None
-    #: Framing for presets that don't pin a layout (legacy per-knob path).
-    render_framing: Literal["centered", "smart"] | None = None
+    #: Framing layout strategy (centered, smart, full_bleed, presentation, card, top_bottom).
+    render_framing: Literal[
+        "centered", "smart", "full_bleed", "blurred_background",
+        "top_bottom", "presentation", "card"
+    ] | None = None
     render_encoder: Literal["cpu", "nvenc", "auto"] | None = None
     #: Explicit caption on/off. Applied ONLY on top of the style: presets
     #: carry their own caption choice; this override wins when set.
@@ -125,6 +130,10 @@ class GenerationConfig(BaseModel):
             updates["min_duration_s"] = self.min_duration_s
         if self.max_duration_s is not None:
             updates["max_duration_s"] = self.max_duration_s
+        if self.intro_skip_s is not None:
+            updates["intro_skip_s"] = self.intro_skip_s
+        if self.outro_skip_s is not None:
+            updates["outro_skip_s"] = self.outro_skip_s
         if self.tone is not None:
             updates["tone"] = self.tone
         if self.custom_instruction is not None:

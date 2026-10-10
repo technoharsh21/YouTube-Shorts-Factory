@@ -23,8 +23,10 @@ import { useApi } from '@/lib/api';
 export type GenerationConfig = {
   min_duration_s?: number;
   max_duration_s?: number;
+  intro_skip_s?: number;
+  outro_skip_s?: number;
   render_profile?: string;
-  render_framing?: 'centered' | 'smart';
+  render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background';
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
   captions_enabled?: boolean;
   narration_voice?: string;
@@ -60,9 +62,11 @@ type ConfigOptions = {
   voices: VoiceOption[];
   /** Languages with at least one installed voice (always includes en). */
   languages?: { code: string; label: string }[];
-  defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s'>> & {
+  defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s' | 'intro_skip_s' | 'outro_skip_s'>> & {
     min_duration_s: number;
     max_duration_s: number;
+    intro_skip_s: number;
+    outro_skip_s: number;
   };
 };
 
@@ -77,8 +81,11 @@ const PROFILE_LABELS: Record<string, string> = {
 };
 
 const FRAMING_LABELS: Record<string, string> = {
-  centered: 'Centered (fit width, blurred fill)',
-  smart: 'Smart (subject-tracked reframing)',
+  centered: 'Centered (Fit 16:9, Blurred Background Fill)',
+  smart: 'Smart (Subject-Tracked Dynamic Reframing)',
+  full_bleed: 'Full Bleed (9:16 Vertical Crop / Fill)',
+  presentation: 'Presentation Card (Inset Video + Deep Blur)',
+  top_bottom: 'Top & Bottom (Video on Top, Space Below)',
 };
 
 const ENCODER_LABELS: Record<string, string> = {
@@ -94,6 +101,8 @@ type FormState = ConfigOptions['defaults'];
 const DEFAULT_FORM: FormState = {
   min_duration_s: 15,
   max_duration_s: 60,
+  intro_skip_s: 0,
+  outro_skip_s: 0,
   render_profile: '',
   render_framing: 'centered',
   render_encoder: 'cpu',
@@ -123,6 +132,8 @@ export function buildConfig(
   if (!opts.skipDuration) {
     if (form.min_duration_s !== d.min_duration_s) cfg.min_duration_s = form.min_duration_s;
     if (form.max_duration_s !== d.max_duration_s) cfg.max_duration_s = form.max_duration_s;
+    if (form.intro_skip_s !== d.intro_skip_s) cfg.intro_skip_s = form.intro_skip_s;
+    if (form.outro_skip_s !== d.outro_skip_s) cfg.outro_skip_s = form.outro_skip_s;
   }
   if (form.render_profile !== d.render_profile) cfg.render_profile = form.render_profile || undefined;
   if (form.render_framing !== d.render_framing) cfg.render_framing = form.render_framing;
@@ -182,6 +193,216 @@ export function bestVoiceForLanguage(voices: VoiceOption[], lang: string): strin
   return match[0].id;
 }
 
+export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
+  const isCentered = framing === 'centered' || framing === 'blurred_background';
+  const isSmart = framing === 'smart';
+  const isFullBleed = framing === 'full_bleed';
+  const isPresentation = framing === 'presentation' || framing === 'card';
+  const isTopBottom = framing === 'top_bottom';
+
+  return (
+    <div
+      className="framing-preview-box"
+      style={{
+        width: 110,
+        height: 195,
+        borderRadius: 10,
+        border: '2px solid var(--border, #333)',
+        background: '#13151f',
+        position: 'relative',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        boxShadow: '0 4px 14px rgba(0,0,0,0.4)',
+        flexShrink: 0,
+        userSelect: 'none',
+      }}
+      title={`Framing layout: ${framing}`}
+    >
+      {/* Background layer representing blurred backdrop */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: isFullBleed
+            ? 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)'
+            : 'radial-gradient(circle, #312e81 0%, #0f172a 100%)',
+          filter: isFullBleed ? 'none' : 'blur(3px)',
+          opacity: isFullBleed ? 0.3 : 0.85,
+        }}
+      />
+
+      {/* Blur pattern stripes */}
+      {!isFullBleed && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            backgroundImage:
+              'repeating-linear-gradient(45deg, rgba(255,255,255,0.05) 0, rgba(255,255,255,0.05) 4px, transparent 4px, transparent 8px)',
+            opacity: 0.7,
+          }}
+        />
+      )}
+
+      {/* Top Label */}
+      <div
+        style={{
+          position: 'absolute',
+          top: 5,
+          left: 4,
+          right: 4,
+          fontSize: 7.5,
+          fontWeight: 700,
+          textTransform: 'uppercase',
+          letterSpacing: 0.4,
+          color: '#cbd5e1',
+          textAlign: 'center',
+          zIndex: 2,
+          background: 'rgba(0,0,0,0.65)',
+          borderRadius: 3,
+          padding: '1px 2px',
+        }}
+      >
+        {isFullBleed ? '9:16 Full Bleed' : isTopBottom ? 'Blurred Bottom' : isPresentation ? 'Blurred Canvas' : 'Blurred Fill'}
+      </div>
+
+      {/* Center Video Content */}
+      {isCentered && (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: 62, // 16:9 aspect inside 110 width
+            background: 'linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+            boxShadow: '0 2px 8px rgba(0,0,0,0.6)',
+            borderTop: '1px solid rgba(255,255,255,0.3)',
+            borderBottom: '1px solid rgba(255,255,255,0.3)',
+          }}
+        >
+          <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff', textShadow: '0 1px 2px #000' }}>
+            16:9 Video
+          </span>
+          <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>
+            Fit in Center
+          </span>
+        </div>
+      )}
+
+      {isPresentation && (
+        <div
+          style={{
+            position: 'relative',
+            width: '92%',
+            height: 56,
+            background: 'linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%)',
+            borderRadius: 6,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+            boxShadow: '0 4px 10px rgba(0,0,0,0.6)',
+            border: '1.5px solid rgba(255,255,255,0.4)',
+          }}
+        >
+          <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff' }}>Inset Card</span>
+          <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>94% Width</span>
+        </div>
+      )}
+
+      {isFullBleed && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+          }}
+        >
+          <span style={{ fontSize: 9.5, fontWeight: 800, color: '#ffffff' }}>Full 9:16 Frame</span>
+          <span style={{ fontSize: 7.5, color: 'rgba(255,255,255,0.9)' }}>Zoom & Crop</span>
+        </div>
+      )}
+
+      {isTopBottom && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 70,
+            background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+            borderBottom: '1.5px solid rgba(255,255,255,0.3)',
+          }}
+        >
+          <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff' }}>Top Video</span>
+          <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>Caption area below</span>
+        </div>
+      )}
+
+      {isSmart && (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: 85,
+            background: 'linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+            boxShadow: '0 2px 8px rgba(0,0,0,0.6)',
+          }}
+        >
+          <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff' }}>Subject Tracked</span>
+          <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>Dynamic Reframe</span>
+        </div>
+      )}
+
+      {/* Subtitles Area Indicator */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 6,
+          left: 6,
+          right: 6,
+          zIndex: 4,
+          background: 'rgba(0,0,0,0.75)',
+          borderRadius: 3,
+          padding: '2px 3px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          border: '1px solid rgba(255,255,255,0.18)',
+        }}
+      >
+        <span style={{ fontSize: 6.5, color: '#fde047', fontWeight: 700, letterSpacing: 0.2 }}>
+          [ Subtitles ]
+        </span>
+      </div>
+    </div>
+  );
+}
+
 type PanelProps = {
   form: FormState;
   onChange: (next: FormState) => void;
@@ -213,7 +434,7 @@ export function GenerateConfigFields({
     <div className="gen-config">
       {showDuration && (
         <fieldset className="gen-config-group">
-          <legend>Short duration</legend>
+          <legend>Short duration & Trim</legend>
           <div className="grid cols-2">
             <div className="field">
               <label htmlFor="gc-min">Min duration (s)</label>
@@ -228,6 +449,22 @@ export function GenerateConfigFields({
                 onChange={(e) => set('max_duration_s', Number(e.target.value))} />
             </div>
           </div>
+          <div className="grid cols-2" style={{ marginTop: 8 }}>
+            <div className="field">
+              <label htmlFor="gc-intro">Skip intro / opening (s)</label>
+              <input id="gc-intro" type="number" min={0} max={600} step={5}
+                value={form.intro_skip_s ?? 0}
+                onChange={(e) => set('intro_skip_s', Math.max(0, Number(e.target.value) || 0))} />
+              <div className="hint">Skip opening theme & credits from video sampling.</div>
+            </div>
+            <div className="field">
+              <label htmlFor="gc-outro">Skip outro / credits (s)</label>
+              <input id="gc-outro" type="number" min={0} max={600} step={5}
+                value={form.outro_skip_s ?? 0}
+                onChange={(e) => set('outro_skip_s', Math.max(0, Number(e.target.value) || 0))} />
+              <div className="hint">Skip ending credits & preview from video sampling.</div>
+            </div>
+          </div>
           {form.min_duration_s >= form.max_duration_s && (
             <div className="hint" style={{ color: 'var(--err)' }}>
               Min must be less than max.
@@ -238,7 +475,7 @@ export function GenerateConfigFields({
       )}
 
       <fieldset className="gen-config-group">
-        <legend>Video style</legend>
+        <legend>Video style & Framing</legend>
         <div className="field">
           <label htmlFor="gc-profile">Style (render preset)</label>
           <select id="gc-profile" value={form.render_profile}
@@ -264,24 +501,60 @@ export function GenerateConfigFields({
             {' '}Burn word captions{form.render_profile ? ' (overrides the style)' : ''}
           </label>
         </div>
-        <div className="grid cols-2">
-          <div className="field">
-            <label htmlFor="gc-framing">Framing</label>
-            <select id="gc-framing" value={form.render_framing}
-              onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
-              {Object.entries(FRAMING_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>{l}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="gc-encoder">Encoder</label>
-            <select id="gc-encoder" value={form.render_encoder}
-              onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
-              {Object.entries(ENCODER_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>{l}</option>
-              ))}
-            </select>
+
+        {/* Visual Framing selector with side-by-side wireframe layout preview */}
+        <div className="field" style={{ marginTop: 10 }}>
+          <label htmlFor="gc-framing">Framing & Layout Strategy</label>
+          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', marginTop: 4 }}>
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <select id="gc-framing" value={form.render_framing}
+                onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
+                {Object.entries(FRAMING_LABELS).map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </select>
+              <div className="btn-row" style={{ margin: 0, gap: 4, flexWrap: 'wrap' }}>
+                {Object.keys(FRAMING_LABELS).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`chip ${form.render_framing === k ? 'active' : 'ghost'}`}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      border: form.render_framing === k ? '1px solid var(--accent)' : '1px solid var(--border)',
+                      background: form.render_framing === k ? 'var(--accent-dim)' : 'transparent',
+                    }}
+                    onClick={() => set('render_framing', k as FormState['render_framing'])}
+                  >
+                    {k === 'centered' ? 'Centered Blur' : k === 'smart' ? 'Smart Reframe' : k === 'full_bleed' ? 'Full Bleed' : k === 'presentation' ? 'Card Inset' : 'Top & Bottom'}
+                  </button>
+                ))}
+              </div>
+              <div className="hint">
+                {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
+                {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
+                {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
+                {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
+                {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
+              </div>
+              <div className="field" style={{ marginTop: 4 }}>
+                <label htmlFor="gc-encoder">Encoder</label>
+                <select id="gc-encoder" value={form.render_encoder}
+                  onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
+                  {Object.entries(ENCODER_LABELS).map(([v, l]) => (
+                    <option key={v} value={v}>{l}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Visual 9:16 layout wireframe mockup */}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+              <FramingPreview framing={form.render_framing} />
+              <span style={{ fontSize: 10, color: 'var(--muted, #888)', fontWeight: 600 }}>9:16 Preview</span>
+            </div>
           </div>
         </div>
       </fieldset>

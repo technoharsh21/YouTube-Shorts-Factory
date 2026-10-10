@@ -348,8 +348,10 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
                     top_margin_px=preset.caption_profile.top_margin_px))
         return preset
 
-    layout = (LayoutName.SMART if settings.render_framing == "smart"
-              else LayoutName.CENTERED)
+    try:
+        layout = LayoutName(settings.render_framing)
+    except (ValueError, TypeError):
+        layout = LayoutName.CENTERED
     captions_on = (settings.captions_enabled if caption_override is None
                    else caption_override)
     return RenderProfile(

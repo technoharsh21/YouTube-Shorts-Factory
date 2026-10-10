@@ -210,6 +210,8 @@ def _window_config(
         min_duration_s=wmin,
         max_duration_s=wmax,
         overlap_s=overlap,
+        intro_skip_s=req.intro_skip_s,
+        outro_skip_s=req.outro_skip_s,
         context_padding_s=cfg.context_padding_s,
         scene_snap_s=cfg.scene_snap_s,
     )

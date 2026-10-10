@@ -1,10 +1,10 @@
 # Project Status
 
 ## Current Phase
-Seamless Narration Pacing & Full-Timeline Voice Coverage (COMPLETE)
+Shorts Generation: Intro/Outro Skip, Framing Preview & Audio/Video Sync (COMPLETE)
 
 ## Current Task
-None. Eliminated inter-segment sound gaps (clamped to natural 0.25–0.35s breath pauses in `_synthesize_segmented_piper` and `timing.py`) and eliminated silent tails at the end of Shorts (raised word budget to 82–90% timeline coverage with prompt v3 enforcement across 60–120s videos). Backend suite: **1,170 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
+None. Added always-visible skip intro / outro controls to Short generation (windows filtered within `[eff_min_start, eff_max_end]`), generalized adaptive Short duration and proportional montage shot scaling across all narrated shorts (eliminating trailing silent video), added framing layout options with live interactive 9:16 wireframe preview, and resolved Hindi font rendering to `Noto Sans Devanagari`. Backend suite: **1,174 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

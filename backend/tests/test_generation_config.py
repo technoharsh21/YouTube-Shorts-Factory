@@ -632,3 +632,100 @@ def test_config_options_lists_languages(client: TestClient) -> None:
     assert any(lang["code"] == "en" and lang["label"] == "English"
                for lang in body["languages"])
     assert body["defaults"]["output_language"] == "en"
+
+
+def test_generation_config_framing_and_skip() -> None:
+    from shorts_factory.render.profile import LayoutName, profile_from_settings
+
+    cfg = GenerationConfig(
+        intro_skip_s=12.0,
+        outro_skip_s=8.0,
+        render_framing="presentation",
+    )
+    reqs = cfg.merged_requirements({"min_duration_s": 15.0, "max_duration_s": 60.0})
+    assert reqs["intro_skip_s"] == 12.0
+    assert reqs["outro_skip_s"] == 8.0
+
+    s = cfg.apply_to(Settings(_env_file=None))
+    assert s.render_framing == "presentation"
+    prof = profile_from_settings(s)
+    assert prof.layout is LayoutName.PRESENTATION
+
+    # Test other framing choices
+    for framing, expected_layout in [
+        ("full_bleed", LayoutName.FULL_BLEED),
+        ("top_bottom", LayoutName.TOP_BOTTOM),
+        ("centered", LayoutName.CENTERED),
+        ("smart", LayoutName.SMART),
+    ]:
+        c = GenerationConfig(render_framing=framing)
+        st = c.apply_to(Settings(_env_file=None))
+        p = profile_from_settings(st)
+        assert p.layout is expected_layout
+
+
+def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path) -> None:
+    import wave
+
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.pipeline.shorts import _get_effective_recap_duration
+
+    wav_file = tmp_path / "tts.wav"
+    with wave.open(str(wav_file), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        # Write 20.0 seconds of audio = 320,000 frames
+        w.writeframes(b"\x00\x00" * 320000)
+
+    class FakeArtifact:
+        storage_path = str(wav_file)
+        def is_file(self):
+            return True
+        def __str__(self):
+            return str(wav_file)
+
+    class FakeArtifactRepo:
+        def list_for_source(self, sid):
+            return []
+        def latest_for_source(self, sid, kind):
+            return None
+
+    class FakeDeps:
+        artifacts = FakeArtifactRepo()
+
+    deps = FakeDeps()
+
+    # Short with candidate duration 31.0s, generation_method = "window" (NOT recap)
+    cand = Candidate(
+        candidate_id="cand_1",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="a" * 64,
+        start_s=0.0,
+        end_s=31.0,
+        duration_s=31.0,
+        transcript_segment_ids=["s1"],
+        generation_method="transcript_window",
+        created_at=datetime.now(UTC),
+    )
+    assert cand.duration_s == 31.0
+
+    short = {
+        "id": "short_1",
+        "source_id": "src_1",
+        "tts_fingerprint": "tts_fp_1",
+    }
+
+    # Monkeypatch _artifact_for to return fake TTS WAV
+    from shorts_factory.pipeline import shorts as smod
+    orig_artifact_for = smod._artifact_for
+    try:
+        smod._artifact_for = lambda src_id, kind, d, fingerprint=None: FakeArtifact()
+        eff_dur = _get_effective_recap_duration(short, cand, deps)
+        # 20.0s + 1.8s = 21.8s
+        assert abs(eff_dur - 21.8) < 0.05
+    finally:
+        smod._artifact_for = orig_artifact_for
+

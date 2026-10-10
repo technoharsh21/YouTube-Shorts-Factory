@@ -41,6 +41,10 @@ class ShortRequirements(BaseModel):
                        description="Requested number of Shorts.")
     min_duration_s: float = Field(default=15.0, gt=0, le=600)
     max_duration_s: float = Field(default=60.0, gt=0, le=600)
+    #: Skip beginning / intro theme & credits (seconds).
+    intro_skip_s: float = Field(default=0.0, ge=0.0)
+    #: Skip ending / outro credits & preview (seconds).
+    outro_skip_s: float = Field(default=0.0, ge=0.0)
     #: Content type slug (extensible). See KNOWN_CONTENT_TYPES.
     content_type: str = "interesting"
     language: str = Field(default="en", min_length=2, max_length=10)

@@ -22,6 +22,8 @@ Post-passes:
 
 from __future__ import annotations
 
+from typing import Any
+
 from .model import Caption, CaptionGroupingConfig, CaptionSource, CaptionWord
 from .timing import SENTENCE_END, TimedWord
 
@@ -72,7 +74,7 @@ def group_timed_words(
     if current:
         groups.append(current)
 
-    raw: list[list] = []
+    raw: list[list[Any]] = []
     for g in groups:
         g_start = g[0].start_s
         g_end = max(g_start + 0.001, max(w.end_s for w in g))

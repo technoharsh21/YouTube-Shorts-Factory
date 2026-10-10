@@ -159,10 +159,13 @@ class Settings(BaseSettings):
     render_preset: str = "slow"
     render_audio_bitrate: str = "192k"
     render_gblur_sigma: float = Field(default=20.0, gt=0, le=100)
-    #: Framing mode (Phase 5): "centered" = exact Phase 4 behaviour;
-    #: "smart" = subject-aware crop from a validated reframing plan
-    #: (falls back to centered when no valid plan exists).
-    render_framing: Literal["centered", "smart"] = "centered"
+    #: Framing mode: "centered" = fit width with blurred background fill;
+    #: "smart" = subject-aware reframing; "full_bleed" = 9:16 crop fill;
+    #: "presentation" / "card" = centered inset card; "top_bottom" = top video.
+    render_framing: Literal[
+        "centered", "smart", "full_bleed", "blurred_background",
+        "top_bottom", "presentation", "card"
+    ] = "centered"
 
     # Vision (Phase 5) — optional visual intelligence. Disabled by default:
     # with vision_enabled=false the pipeline is bit-identical to Phase 4.

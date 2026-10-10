@@ -45,6 +45,10 @@ class WindowConfig(BaseModel):
     min_duration_s: float = Field(default=15.0, gt=0)
     max_duration_s: float = Field(default=60.0, gt=0)
     overlap_s: float = Field(default=5.0, ge=0)
+    #: Skip beginning / intro theme & credits (seconds).
+    intro_skip_s: float = Field(default=0.0, ge=0)
+    #: Skip ending / outro credits & preview (seconds).
+    outro_skip_s: float = Field(default=0.0, ge=0)
     #: Extra seconds of transcript context shown to the evaluator on each
     #: side (does NOT change candidate boundaries).
     context_padding_s: float = Field(default=5.0, ge=0, le=120)
@@ -98,6 +102,17 @@ def generate_windows(
 ) -> list[WindowCandidate]:
     """Deterministic window pass over a transcript. Pure function."""
     segments = sorted(transcript.segments, key=lambda s: s.start)
+    if config.intro_skip_s > 0 or config.outro_skip_s > 0:
+        eff_min_start = max(0.0, config.intro_skip_s)
+        eff_max_end = (
+            (transcript.source_duration_s - config.outro_skip_s)
+            if (transcript.source_duration_s and config.outro_skip_s > 0)
+            else None
+        )
+        segments = [
+            s for s in segments
+            if s.start >= eff_min_start and (eff_max_end is None or s.end <= eff_max_end)
+        ]
     if not segments:
         return []
 

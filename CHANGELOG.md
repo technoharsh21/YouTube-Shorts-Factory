@@ -1,5 +1,27 @@
 # Changelog
 
+## Shorts Generation: Always-Visible Intro/Outro Skip, Framing Layout Preview, Audio/Video Duration Sync & Hindi Typography (2026-10-10)
+
+- **Always-Visible Skip Intro & Skip Outro Controls** (`candidates/requirements.py`, `candidates/windows.py`, `pipeline/candidates.py`, `apps/web/src/components/generate-config.tsx`, `apps/web/src/components/wizard.tsx`, `apps/web/src/app/batches/page.tsx`):
+  - Made `intro_skip_s` and `outro_skip_s` first-class fields on `ShortRequirements` and `WindowConfig`.
+  - In `generate_windows()`, transcript segments and candidate sliding windows are deterministically filtered within `[eff_min_start, eff_max_end]`, preventing opening themes, title sequences, and ending credits from being sliced into candidate highlight moments.
+  - Added always-visible `Skip intro (s)` and `Skip outro (s)` inputs alongside duration settings across Creation Wizard Step 2, Workspace Generation Modal, and Batches Creation UI.
+- **Eliminated Trailing Silent Video for All Narrated Shorts** (`pipeline/shorts.py`, `audio/mix.py`):
+  - Removed `candidate.generation_method != "episode_recap"` restriction from `_get_effective_recap_duration()` so that whenever synthesized narration audio (`tts_dur_s > 0`) is present on ANY Short, $T_{\text{effective}} = \min(\text{candidate.duration\_s}, T_{\text{audio}} + 1.8\text{s})$.
+  - In `_h_render`, generalized multi-shot scaling across all director montage plans so shot cuts scale proportionally across $T_{\text{effective}}$ with 100% video coverage and a clean 1.8s outro visual buffer, eliminating non-voice dead silence at the end of Shorts (such as in Short `1948beef64bd48c2852e978f83dcf204`).
+  - Added `apad=whole_dur={duration_s:.3f}` to audio mixing filter complex in `audio/mix.py` to ensure composite audio strictly matches duration without stream clipping.
+- **Framing Options & Interactive 9:16 Visual Layout Preview** (`render/profile.py`, `config.py`, `generation.py`, `apps/web/src/components/generate-config.tsx`):
+  - Expanded `render_framing` enum across backend and frontend (`centered`, `smart`, `full_bleed`, `presentation`, `top_bottom`, `blurred_background`).
+  - Added `FramingPreview` 9:16 wireframe component in `generate-config.tsx` with live interactive visual representations of blurred background canvas, centered video insets, top/bottom bands, and caption safe-zones.
+- **Hindi Font & Devanagari Typography Resolution** (`pipeline/shorts.py`):
+  - In `ensure_captions`, when language is Hindi (`language.startswith("hi")`) and the default `DejaVu Sans` font is configured, the font family is automatically resolved to `Noto Sans Devanagari`, ensuring clean rendering of Hindi Devanagari script glyphs without missing boxes or fallback rendering issues.
+- **Full Test & Build Verification** (`tests/test_candidates.py`, `tests/test_generation_config.py`):
+  - Added unit test coverage for intro/outro window trimming and adaptive duration bounding across all short types. Full backend suite: 1,174 passed, 5 skipped; mypy --strict (139 files) + ruff clean; Next.js frontend build clean.
+
+## RootLayout Hydration Mismatch Guard (2026-10-10)
+
+- **Browser Extension Hydration Guard** (`apps/web/src/app/layout.tsx`): Added `suppressHydrationWarning` to `<html>` and `<body>` tags in `RootLayout`. Prevents Next.js / React 19 hydration mismatch console errors caused by third-party browser extensions (such as ColorZilla injecting `cz-shortcut-listen`, password managers, quick blox, or dark mode plugins) injecting attributes into root tags before React hydrates.
+
 ## Multilingual Subtitle Alignment & Strict Monotonic Caption Bounds (2026-10-10)
 
 - **Strict Non-Overlapping Caption Ordering** (`subtitles/grouping.py`): Enforced monotonic non-decreasing start times and non-overlapping bounds across caption groups in `group_timed_words`. Fixes validation crashes (`caption cap-xxx overlaps or is unordered (starts X, previous ended Y)`) when acoustic Whisper word timestamps from continuous speech or multilingual TTS (such as Hindi Piper TTS) have minor inter-segment boundary overlaps.

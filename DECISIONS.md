@@ -335,4 +335,20 @@ Status: Accepted (2026-10-10)
 1. **Adaptive Duration Bounding (`pipeline/shorts.py`)**: For episode recap Shorts, the rendered video duration is dynamically adapted to the actual narration audio duration plus a clean $1.8\text{s}$ ending visual buffer ($T_{\text{effective}} = \min(\text{candidate.duration\_s}, T_{\text{audio}} + 1.8\text{s})$).
 2. **Montage Proportional Shot Scaling (`pipeline/shorts.py`)**: When rendering multi-shot montage plans for an adaptive duration, individual shot durations are scaled proportionally ($d_i \times \frac{T_{\text{effective}}}{T_{\text{plan}}}$) across the full episode timeline. This guarantees the final Short concludes cleanly right after the narrator's final words without cutting off visual coverage or leaving 30–40 seconds of silent non-voice video at the end.
 
+## ADR-031 — Candidate Window Filtering with Source Intro and Outro Skip Bounds
+Status: Accepted (2026-10-10)
+
+1. **Source Window Filtering (`candidates/windows.py`, `candidates/requirements.py`)**: When slicing candidate highlight moments, `intro_skip_s` and `outro_skip_s` define an effective sampling window `[eff_min_start, eff_max_end]`. Transcript segments falling outside this range are excluded prior to sliding window generation, preventing opening themes and end credits from appearing in candidate moments.
+
+## ADR-032 — Generalized Narration-Driven Duration Adaptation for All Narrated Shorts
+Status: Accepted (2026-10-10)
+
+1. **Unified Effective Duration (`pipeline/shorts.py`)**: Generalizes adaptive narration bounding beyond `episode_recap` to all narrated Shorts. Whenever synthesized narration audio exists (`tts_dur_s > 0`), the pipeline sets $T_{\text{effective}} = \min(\text{candidate.duration\_s}, T_{\text{audio}} + 1.8\text{s})$ and scales multi-shot montage plans across $T_{\text{effective}}$. This guarantees that Shorts with shorter dialogue or narration scripts do not play trailing silent video.
+
+## ADR-033 — Devanagari Font Binding for Hindi Subtitle Rendering
+Status: Accepted (2026-10-10)
+
+1. **Automatic Hindi Font Resolution (`pipeline/shorts.py`)**: When subtitle language is Hindi (`hi`/`hi_IN`) and the default `DejaVu Sans` font is specified, `ensure_captions` resolves font family to `Noto Sans Devanagari`, ensuring all Devanagari script glyphs, matras, and conjuncts render crisply in ASS subtitles without missing glyph boxes.
+
+
 

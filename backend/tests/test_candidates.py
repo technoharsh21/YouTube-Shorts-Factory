@@ -1046,3 +1046,34 @@ class TestWindowRequirementsNarrowing:
             assert w.duration_s <= cfg.max_duration_s + 1e-6, (
                 f"window {w.start_s}-{w.end_s} exceeds requested max "
                 f"{cfg.max_duration_s}")
+
+    def test_generated_windows_respect_intro_outro_skip(self) -> None:
+        from shorts_factory.candidates import windows as wmod
+        from shorts_factory.config import Settings
+        from shorts_factory.pipeline.candidates import _window_config
+
+        s = Settings(_env_file=None)
+        req = ShortRequirements(
+            min_duration_s=8.0,
+            max_duration_s=20.0,
+            intro_skip_s=15.0,
+            outro_skip_s=10.0,
+        )
+        cfg = _window_config(s, req)
+        assert cfg.intro_skip_s == 15.0
+        assert cfg.outro_skip_s == 10.0
+
+        segs = [
+            {"id": f"s{i}", "start": i * 5.0, "end": i * 5.0 + 4.5,
+             "text": f"segment number {i}"}
+            for i in range(20)  # 100s of transcript (0 to 100s)
+        ]
+        doc = _transcript(segs)
+        doc.source_duration_s = 100.0
+        wins = wmod.generate_windows(doc, None, cfg)
+        assert wins, "expected windows from filtered transcript"
+        for w in wins:
+            assert w.start_s >= 15.0 - 1e-6, f"window {w.start_s} starts before intro_skip_s 15.0"
+            assert w.end_s <= (100.0 - 10.0) + 1e-6, (
+                f"window {w.end_s} ends after outro_skip_s boundary 90.0"
+            )

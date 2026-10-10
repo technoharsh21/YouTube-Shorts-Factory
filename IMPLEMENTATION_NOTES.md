@@ -99,6 +99,23 @@ No implementation phase has been completed in this specification package.
 - `_h_caption`, `_h_compose`, `_h_render`, and `_h_validate` strictly bind to $T_{\text{effective}}$.
 - In `_h_render`, multi-shot director plans have their shot durations scaled proportionally ($d_i \times \frac{T_{\text{effective}}}{T_{\text{plan}}}$) across the full montage. This ensures 100% video montage coverage while the Short finishes cleanly 1.8s after narration ends, leaving 0.0 seconds of silent non-voice video at the end.
 
+## Shorts Generation: Intro/Outro Skip, Framing Preview & Multilingual Subtitles (2026-10-10)
+
+### Candidate Intro & Outro Exclusion (`candidates/windows.py`, `candidates/requirements.py`)
+- `WindowConfig` and `ShortRequirements` expose `intro_skip_s: float = 0.0` and `outro_skip_s: float = 0.0`.
+- In `generate_windows()`, transcript segments are filtered by `seg.start_s >= eff_min_start` and `seg.end_s <= eff_max_end`, where `eff_min_start = max(0.0, intro_skip_s)` and `eff_max_end = max(eff_min_start + min_duration_s, total_dur - outro_skip_s)`.
+- Sliding candidate window start and end points are constrained within these effective boundaries, preventing theme songs, opening logos, and closing credits from being included in Shorts candidates.
+
+### Universal Narration-Driven Duration Adaptation (`pipeline/shorts.py`)
+- `_get_effective_recap_duration` checks `tts_dur_s > 0` regardless of `candidate.generation_method`.
+- Whenever voiceover audio is synthesized, the short duration automatically adapts to narration length plus a 1.8s outro buffer ($T_{\text{effective}} = \min(T_{\text{candidate}}, T_{\text{audio}} + 1.8\text{s})$).
+- Proportional montage scaling in `_h_render` scales all planned cuts across $T_{\text{effective}}$, eliminating trailing silent video across all Short generation methods (moment highlights and episode recaps alike).
+
+### Hindi Font Resolution (`pipeline/shorts.py`)
+- When `language.startswith("hi")` and default font `DejaVu Sans` is specified, `ensure_captions` auto-resolves font family to `Noto Sans Devanagari`.
+- Ensures clean rendering of complex Devanagari conjuncts and matras in ASS subtitles without missing character boxes.
+
+
 
 ## Future implementation requirements
 

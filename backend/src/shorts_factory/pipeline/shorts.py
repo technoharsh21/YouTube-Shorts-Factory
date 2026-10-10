@@ -238,13 +238,11 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
 def _get_effective_recap_duration(
     short: dict[str, Any], candidate: Candidate, deps: ShortDeps
 ) -> float:
-    """For episode recaps, adapt the Short duration to the real narration audio + 1.8s buffer.
+    """Adapt the Short duration to the real narration audio + 1.8s buffer when narration exists.
 
     Eliminates non-voice silent video tails when narration completes early.
+    For un-narrated shorts (original audio only or no TTS), returns the full candidate duration.
     """
-    if candidate.generation_method != "episode_recap":
-        return candidate.duration_s
-
     tts_dur_s: float | None = None
     if short.get("tts_fingerprint"):
         tts_art = _artifact_for(
@@ -917,6 +915,10 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     paths = deps.storage.project_paths(short["project_id"])
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
+    req_lang = str((short.get("requirements") or {}).get("language") or s.caption_language_tag)
+    cap_style = s.caption_style()
+    if req_lang.startswith("hi") and cap_style.font == "DejaVu Sans":
+        cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
     try:
         arts = ensure_captions(
             artifact_repo=deps.artifacts,
@@ -926,11 +928,11 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short_id=short["id"],
             candidate_id=candidate.candidate_id,
             caption_source=s.caption_source,
-            language=s.caption_language_tag,
+            language=req_lang,
             duration_s=eff_duration_s,
             timing_fingerprint=timing_fp,
             grouping=s.caption_grouping(),
-            style=s.caption_style(),
+            style=cap_style,
             canvas_width=s.render_width,
             canvas_height=s.render_height,
             script=script,
@@ -1174,8 +1176,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 for sp in director_plan.shots
             ]
             eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
-            is_recap = candidate.generation_method == "episode_recap"
-            if is_recap and shot_specs and eff_duration_s < candidate.duration_s - 0.35:
+            if shot_specs and eff_duration_s < candidate.duration_s - 0.35:
                 total_orig_s = sum(s.end_s - s.start_s for s in shot_specs)
                 if total_orig_s > 0:
                     scale = eff_duration_s / total_orig_s

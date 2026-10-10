@@ -646,7 +646,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
         method: 'POST',
         json: {
           source_id: source.id,
-          requirements: { count, min_duration_s: minS, max_duration_s: maxS },
+          requirements: {
+            count,
+            min_duration_s: minS,
+            max_duration_s: maxS,
+            intro_skip_s: introSkipS,
+            outro_skip_s: outroSkipS,
+          },
         },
       });
       setRunId(resp.run.id);
@@ -1063,24 +1069,42 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
               )}
               {mode === 'highlights' && (
-                <div className="grid cols-3" style={{ marginTop: 6 }}>
-                  <div className="field">
-                    <label htmlFor="wz-count">Candidates to find</label>
-                    <input id="wz-count" type="number" min={1} max={50}
-                      value={count}
-                      onChange={(e) => setCount(Number(e.target.value))} />
+                <div style={{ marginTop: 6 }}>
+                  <div className="grid cols-3">
+                    <div className="field">
+                      <label htmlFor="wz-count">Candidates to find</label>
+                      <input id="wz-count" type="number" min={1} max={50}
+                        value={count}
+                        onChange={(e) => setCount(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-min">Min length (s)</label>
+                      <input id="wz-min" type="number" min={1} max={179}
+                        value={minS}
+                        onChange={(e) => setMinS(Number(e.target.value))} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-max">Max length (s)</label>
+                      <input id="wz-max" type="number" min={2} max={180}
+                        value={maxS}
+                        onChange={(e) => setMaxS(Number(e.target.value))} />
+                    </div>
                   </div>
-                  <div className="field">
-                    <label htmlFor="wz-min">Min length (s)</label>
-                    <input id="wz-min" type="number" min={1} max={179}
-                      value={minS}
-                      onChange={(e) => setMinS(Number(e.target.value))} />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="wz-max">Max length (s)</label>
-                    <input id="wz-max" type="number" min={2} max={180}
-                      value={maxS}
-                      onChange={(e) => setMaxS(Number(e.target.value))} />
+                  <div className="grid cols-2" style={{ marginTop: 8 }}>
+                    <div className="field">
+                      <label htmlFor="wz-intro">Skip intro / opening (s)</label>
+                      <input id="wz-intro" type="number" min={0} max={600} step={5}
+                        value={introSkipS}
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))} />
+                      <div className="hint">Skip opening theme & credits from moment discovery.</div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-outro">Skip outro / credits (s)</label>
+                      <input id="wz-outro" type="number" min={0} max={600} step={5}
+                        value={outroSkipS}
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))} />
+                      <div className="hint">Skip ending credits & preview from moment discovery.</div>
+                    </div>
                   </div>
                 </div>
               )}

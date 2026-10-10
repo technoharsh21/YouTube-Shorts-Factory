@@ -102,7 +102,7 @@ def compose_audio(
         args += ["-filter_complex", filter_str, "-map", "[mix]"]
     elif narration_wav is not None:
         args += ["-filter_complex",
-                 f"[1:a]volume={cfg.narration_volume:.4f}[voice]",
+                 f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice]",
                  "-map", "[voice]"]
     else:
         # Narration disabled: source audio is primary — full volume.

@@ -102,6 +102,8 @@ export default function BatchesPage() {
   const [count, setCount] = useState(5);
   const [minDur, setMinDur] = useState(15);
   const [maxDur, setMaxDur] = useState(60);
+  const [introSkip, setIntroSkip] = useState(0);
+  const [outroSkip, setOutroSkip] = useState(0);
   const [contentType, setContentType] = useState('interesting');
   const [language, setLanguage] = useState('en');
   const [tone, setTone] = useState('');
@@ -166,6 +168,8 @@ export default function BatchesPage() {
     const requirements: Record<string, unknown> = {
       min_duration_s: minDur,
       max_duration_s: maxDur,
+      intro_skip_s: introSkip,
+      outro_skip_s: outroSkip,
       content_type: contentType,
       language: language.trim(),
       custom_instruction: customInstruction,
@@ -316,6 +320,18 @@ export default function BatchesPage() {
                   Min must be less than max — pick a valid range before submitting.
                 </div>
               )}
+            </div>
+            <div className="field">
+              <label htmlFor="batch-intro-skip">Skip intro / opening (s)</label>
+              <input id="batch-intro-skip" type="number" min={0} max={600} step={5}
+                value={introSkip} onChange={(e) => setIntroSkip(Math.max(0, Number(e.target.value) || 0))} />
+              <div className="hint">Skip opening theme & credits from moment discovery.</div>
+            </div>
+            <div className="field">
+              <label htmlFor="batch-outro-skip">Skip outro / credits (s)</label>
+              <input id="batch-outro-skip" type="number" min={0} max={600} step={5}
+                value={outroSkip} onChange={(e) => setOutroSkip(Math.max(0, Number(e.target.value) || 0))} />
+              <div className="hint">Skip ending credits & preview from moment discovery.</div>
             </div>
             <div className="field">
               <label htmlFor="batch-content-type">Content type</label>
