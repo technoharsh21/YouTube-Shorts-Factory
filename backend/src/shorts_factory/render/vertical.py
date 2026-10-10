@@ -364,11 +364,11 @@ def _render_multi_shot(
         crop_filters: list[str] | None = None
         if layout is LayoutName.SMART:
             if plan is None:
-                # No tracking geometry for this window: prefer a sharp
-                # full-bleed frame over the blurred-background default.
-                log.info("smart shot has no reframing plan — using full_bleed",
+                # No tracking geometry for this window: fall back to
+                # centered blurred-background framing.
+                log.info("smart shot has no reframing plan — using centered fallback",
                          extra={"context": {"shot": i}})
-                layout = LayoutName.FULL_BLEED
+                layout = LayoutName.CENTERED
             else:
                 crop_filters = _smart_crop_filters(plan, shot.start_s)
 

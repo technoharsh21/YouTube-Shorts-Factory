@@ -1,10 +1,10 @@
 # Project Status
 
 ## Current Phase
-Shorts Generation: Intro/Outro Skip, Framing Preview & Audio/Video Sync (COMPLETE)
+Shorts Generation: Smart Reframing Resolution & Framing Consistency (COMPLETE)
 
 ## Current Task
-None. Added always-visible skip intro / outro controls to Short generation (windows filtered within `[eff_min_start, eff_max_end]`), generalized adaptive Short duration and proportional montage shot scaling across all narrated shorts (eliminating trailing silent video), added framing layout options with live interactive 9:16 wireframe preview, and resolved Hindi font rendering to `Noto Sans Devanagari`. Backend suite: **1,174 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
+None. Fixed smart reframing fallback from `full_bleed` to `centered` (blurred background fill) in `_render_multi_shot`, added on-demand OpenCV Haar cascade vision analysis in `_smart_plan` when tracking is requested, and unified shot layout resolution in `_h_render`. Backend suite: **1,175 passed, 5 skipped**; mypy --strict (139 files) + ruff + Next.js build all clean.
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

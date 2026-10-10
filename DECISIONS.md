@@ -350,5 +350,12 @@ Status: Accepted (2026-10-10)
 
 1. **Automatic Hindi Font Resolution (`pipeline/shorts.py`)**: When subtitle language is Hindi (`hi`/`hi_IN`) and the default `DejaVu Sans` font is specified, `ensure_captions` resolves font family to `Noto Sans Devanagari`, ensuring all Devanagari script glyphs, matras, and conjuncts render crisply in ASS subtitles without missing glyph boxes.
 
+## ADR-034 — Smart reframing fallback to centered blurred background
+Status: Accepted (2026-10-10)
+
+1. **Deterministic Centered Fallback (`render/vertical.py`)**: When a shot requests `LayoutName.SMART` and no `ReframingPlan` is available (or vision tracking finds no valid tracks), `_render_multi_shot` falls back to `LayoutName.CENTERED` (blurred background fill with centered 16:9 video) rather than `LayoutName.FULL_BLEED`, preventing unintended cropped blowups.
+2. **On-Demand Vision Tracking (`pipeline/shorts.py`)**: If smart reframing is requested and candidate vision analysis was not pre-computed, `_smart_plan` triggers `run_vision_analysis` using OpenCV Haar cascade face/motion detectors to construct a dynamic 9:16 crop window tracking the active subject.
+
+
 
 

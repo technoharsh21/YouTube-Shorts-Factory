@@ -729,3 +729,25 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
     finally:
         smod._artifact_for = orig_artifact_for
 
+
+def test_smart_framing_layout_and_fallback_to_centered() -> None:
+    from shorts_factory.config import Settings
+    from shorts_factory.generation import GenerationConfig
+    from shorts_factory.render.layouts import build_filter_graph
+    from shorts_factory.render.profile import LayoutName, profile_from_settings
+    from shorts_factory.render.vertical import RenderConfig
+
+    # 1. Config applies smart framing layout to profile
+    cfg = GenerationConfig(render_framing="smart")
+    settings = cfg.apply_to(Settings())
+    prof = profile_from_settings(settings)
+    assert prof.layout is LayoutName.SMART
+
+    # 2. Verify filter graph for SMART layout with plan=None builds centered blurred background,
+    # NOT full_bleed crop=w:h
+    graph = build_filter_graph(RenderConfig(), LayoutName.SMART, None, None)
+    assert "gblur" in graph
+    assert "scale=1080:-2" in graph
+    assert "flags=lanczos,crop=1080:1920" not in graph
+
+

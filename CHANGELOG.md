@@ -1,5 +1,12 @@
 # Changelog
 
+## Smart Reframing On-Demand Tracking & Centered Blurred Background Fallback (2026-10-10)
+
+- **Smart Framing Fallback Fix** (`render/vertical.py`): In `_render_multi_shot`, changed the fallback layout for shots requesting `LayoutName.SMART` from `LayoutName.FULL_BLEED` to `LayoutName.CENTERED`. Prevents smart reframing requests from accidentally rendering as full bleed 9:16 crops when a reframing plan is unavailable.
+- **On-Demand Vision Analysis** (`pipeline/shorts.py`): In `_smart_plan`, added automatic on-demand vision analysis (`run_vision_analysis` using OpenCV Haar cascades for face/person/motion tracking) when vision analysis was not pre-computed during candidate discovery. Enables real subject tracking for smart framing during Short rendering.
+- **Director Shot Layout Honor** (`pipeline/shorts.py`): In `_h_render`, generalized `_resolve_shot_layout` so that each multi-shot director cut inherits the user's chosen framing layout (such as `smart`, `presentation`, `centered`), ensuring consistent composition across the full Short.
+- **Unit & Pipeline Regression Tests** (`tests/test_generation_config.py`): Added `test_smart_framing_layout_and_fallback_to_centered`. Full backend suite passes (1,175 passed, 5 skipped); mypy --strict (139 files) + ruff clean; Next.js frontend build clean.
+
 ## Shorts Generation: Always-Visible Intro/Outro Skip, Framing Layout Preview, Audio/Video Duration Sync & Hindi Typography (2026-10-10)
 
 - **Always-Visible Skip Intro & Skip Outro Controls** (`candidates/requirements.py`, `candidates/windows.py`, `pipeline/candidates.py`, `apps/web/src/components/generate-config.tsx`, `apps/web/src/components/wizard.tsx`, `apps/web/src/app/batches/page.tsx`):

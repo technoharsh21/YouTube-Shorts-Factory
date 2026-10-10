@@ -115,6 +115,12 @@ No implementation phase has been completed in this specification package.
 - When `language.startswith("hi")` and default font `DejaVu Sans` is specified, `ensure_captions` auto-resolves font family to `Noto Sans Devanagari`.
 - Ensures clean rendering of complex Devanagari conjuncts and matras in ASS subtitles without missing character boxes.
 
+### Smart Reframing Fallback & On-Demand Vision Tracking (`render/vertical.py`, `pipeline/shorts.py`)
+- In `_render_multi_shot`, when a shot's layout is `LayoutName.SMART` and no `ReframingPlan` is available, layout falls back to `LayoutName.CENTERED` (blurred background fill with centered 16:9 video).
+- In `_smart_plan`, if vision analysis is not already stored for the candidate, `run_vision_analysis` is triggered on-demand using OpenCV Haar cascades to detect and track subjects, providing a genuine 9:16 moving crop window when smart reframing is chosen.
+- In `_h_render`, `_resolve_shot_layout` ensures that each shot's layout follows the user's chosen framing preference (`smart`, `presentation`, `centered`, etc.).
+
+
 
 
 ## Future implementation requirements

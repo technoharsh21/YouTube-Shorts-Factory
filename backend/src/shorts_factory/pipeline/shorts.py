@@ -1049,6 +1049,46 @@ def _smart_plan(
     )
     analysis: VisionAnalysis | None = _candidate_analysis(
         short, candidate.candidate_id, deps)
+    if analysis is None and deps.media is not None:
+        try:
+            from ..vision.service import run_vision_analysis
+            s_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
+            scenes_doc = None
+            if s_art is not None and s_art.storage_path and Path(s_art.storage_path).is_file():
+                with contextlib.suppress(Exception):
+                    scenes_doc = ScenesDocument.model_validate(
+                        json.loads(Path(s_art.storage_path).read_text()))
+            paths = deps.storage.project_paths(short["project_id"])
+            art_dir = paths.analysis / "vision" / candidate.candidate_id
+            analysis_settings = deps.settings
+            if analysis_settings.vision_detector == "none":
+                analysis_settings = dataclasses.replace(
+                    analysis_settings, vision_detector="haar", vision_enabled=True)
+            video_p = Path(source.get("storage_path") or "")
+            if video_p.is_file() and source.get("sha256"):
+                analysis = run_vision_analysis(
+                    deps.media,
+                    video_path=video_p,
+                    source_id=short["source_id"],
+                    source_sha256=source["sha256"],
+                    candidate_id=candidate.candidate_id,
+                    start_s=candidate.start_s,
+                    end_s=candidate.end_s,
+                    settings=analysis_settings,
+                    scenes=scenes_doc,
+                    project_id=short["project_id"],
+                    job_id=job.id,
+                    artifact_repo=deps.artifacts,
+                    analysis_meta={"source": "on-demand-render"},
+                    art_dir=art_dir,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "on-demand vision analysis failed",
+                extra={"context": {"short": short["id"], "error": str(exc)}},
+            )
+            analysis = None
+
     if analysis is None:
         return None, {"framing": "centered-fallback",
                       "framing_reason": "no vision analysis for candidate"}
@@ -1164,12 +1204,19 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "presentation": LayoutName.PRESENTATION,
                 "card": LayoutName.CARD,
             }
+
+            def _resolve_shot_layout(crop_val: str, prof_l: LayoutName) -> LayoutName:
+                if prof_l is LayoutName.SMART or crop_val == "smart":
+                    return LayoutName.SMART
+                if prof_l not in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND):
+                    return prof_l
+                return layout_map.get(crop_val, LayoutName.CENTERED)
+
             shot_specs = [
                 ShotRenderSpec(
                     start_s=sp.source_start_s,
                     end_s=sp.source_end_s,
-                    layout=layout_map.get(
-                        sp.crop_strategy.value, LayoutName.CENTERED),
+                    layout=_resolve_shot_layout(sp.crop_strategy.value, profile.layout),
                     transition=sp.transition_out,
                     punch_in_scale=sp.punch_in_scale,
                 )
