@@ -75,6 +75,8 @@ def caption_fingerprint(
     style: CaptionStyle,
     canvas_width: int,
     canvas_height: int,
+    text_hook: str | None = None,
+    series_badge: str | None = None,
 ) -> str:
     return stable_fingerprint({
         "schema": 1,
@@ -85,6 +87,8 @@ def caption_fingerprint(
         "grouping": grouping.fingerprint(),
         "style": style.fingerprint(),
         "canvas": [canvas_width, canvas_height],
+        "text_hook": text_hook or "",
+        "series_badge": series_badge or "",
     })
 
 
@@ -139,6 +143,9 @@ def ensure_captions(
     candidate_start_s: float = 0.0,
     job_id: str | None = None,
     tts_audio_path: Path | None = None,
+    text_hook: str | None = None,
+    hook_duration_s: float = 2.5,
+    series_badge: str | None = None,
 ) -> CaptionArtifacts:
     """Produce (or reuse) validated ASS + SRT sidecars for one short."""
     if caption_source == "none":
@@ -147,7 +154,8 @@ def ensure_captions(
         caption_source=caption_source, language=language,
         duration_s=duration_s, timing_fingerprint=timing_fingerprint,
         grouping=grouping, style=style,
-        canvas_width=canvas_width, canvas_height=canvas_height)
+        canvas_width=canvas_width, canvas_height=canvas_height,
+        text_hook=text_hook, series_badge=series_badge)
 
     # Reuse: newest artifact whose fingerprint matches exactly, both files
     # still present. (Scan, not latest_for_source: a sibling short may own
@@ -226,7 +234,9 @@ def ensure_captions(
     ass_path, srt_path = stem.with_suffix(".ass"), stem.with_suffix(".srt")
     if not ass_path.is_file():
         write_ass(document, style, str(ass_path),
-                  canvas_width=canvas_width, canvas_height=canvas_height)
+                  canvas_width=canvas_width, canvas_height=canvas_height,
+                  text_hook=text_hook, hook_duration_s=hook_duration_s,
+                  series_badge=series_badge)
         write_srt(document, str(srt_path))
         # Machine-readable document beside the sidecars: reuse and the API
         # read the validated model, not a re-parse of the ASS file.

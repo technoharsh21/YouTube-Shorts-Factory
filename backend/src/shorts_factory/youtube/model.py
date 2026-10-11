@@ -42,11 +42,15 @@ class UploadMetadata(BaseModel):
     title: str = Field(min_length=1, max_length=MAX_TITLE_LEN)
     description: str = Field(default="", max_length=MAX_DESCRIPTION_LEN)
     tags: tuple[str, ...] = Field(default=(), max_length=MAX_TAGS)
-    category_id: str = "22"
+    category_id: str = "24"
     privacy_status: PrivacyStatus = "private"
     #: None = leave unset (YouTube treats unset as not-made-for-kids for
     #  regular content; we never assert kids content without an explicit flag).
     self_declared_made_for_kids: bool | None = None
+    #: High-engagement discussion starter for the pinned comment on YouTube.
+    pinned_comment: str = ""
+    #: YouTube video ID of related short/video to funnel traffic into.
+    related_video_id: str | None = None
 
     @field_validator("title")
     @classmethod

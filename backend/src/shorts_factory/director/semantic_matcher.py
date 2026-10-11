@@ -211,8 +211,12 @@ def build_semantic_recap_director_plan(
                 narration_segment_id=seg.segment_id,
                 emphasis="keyword" if purpose in (ShotPurpose.HOOK, ShotPurpose.PAYOFF) else "none",
                 transition_out="dissolve" if i == num_segs - 2 else "",
-                crop_strategy=CropStrategy.PRESENTATION,
-                punch_in_scale=1.15 if purpose is ShotPurpose.PAYOFF else 1.0,
+                punch_in_scale=(
+                    1.25 if purpose is ShotPurpose.HOOK
+                    else 1.20 if purpose is ShotPurpose.PAYOFF
+                    else 1.10 if i % 2 == 1
+                    else 1.0
+                ),
                 rationale=f"Semantic recap visual for {seg.segment_id} ({seg.role})",
             )
         )

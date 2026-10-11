@@ -433,4 +433,30 @@ Status: Accepted (2026-10-11)
      - `generate-v1.md` AI prompt strictly requires LLM output in English regardless of the video's audio or transcript language.
      - `pipeline/shorts.py` explicitly passes `language="en"` to `generate_metadata` so manual and automated workflows generate English YouTube metadata.
 
+## ADR-041 — High-Retention Viral Hook Video Style and Default Entertainment Category
+Status: Accepted (2026-10-11)
+
+1. **Dedicated High-Retention Video Preset & Prompt (`viral-hook-v1.md`, `production_style.py`, `profile.py`)**:
+   - Preserves 100% backward compatibility with existing narration prompts (`generate-v3.md`, `anime-recap-v1.md`).
+   - Introduces new `viral-hook-v1.md` prompt (`VIRAL_HOOK_PROMPT_PATH`) targeting YouTube Shorts recommendation algorithms (VVSA > 80%, APV > 100%).
+   - Enforces 4 psychological hook archetypes for Segment 1 (Curiosity Gap, Contrarian Shock, In Medias Res, Direct Challenge) with strict 10–18 word sub-2.5-second delivery.
+   - Requires on-screen text hook headlines for silent mobile viewers.
+   - Registers `viral_hook` render profile with 1.25x punch-in zoom, safe-zone captions, and 175 WPM dynamic narration.
+2. **Default YouTube Category: Entertainment (`config.py`, `model.py`, `metadata_builder.py`)**:
+   - Configures default YouTube video category to `24` ("Entertainment"), replacing legacy category `22` ("People & Blogs") across `Settings.yt_default_category_id`, `.env`, and automated metadata builders.
+
+## ADR-042 — Sticky Text-Hook Title Banner, Dynamic Pacing Punch-ins, and Infinite Seamless Loop
+Status: Accepted (2026-10-11)
+
+1. **Sticky Top Text-Hook Banner for Silent Viewers (`subtitles/ass.py`, `subtitles/service.py`, `pipeline/shorts.py`)**:
+   - `render_ass` and `write_ass` support `text_hook` and `hook_duration_s` (default 2.5s), burning a dedicated `HookBanner` ASS style (bold yellow `&H0000FFFF&` with heavy black outline, Alignment 8 Top-Center, MarginV safe area at top of canvas).
+   - Guarantees silent mobile scrollers see the high-stakes curiosity headline immediately on Frame 1 without sound.
+   - Separate Layer 1 placement ensures zero overlap with bottom-anchored spoken subtitles.
+2. **Dynamic Visual Pacing & Punch-in Zooms (`director/semantic_matcher.py`)**:
+   - Enhanced `semantic_matcher.py` with multi-tier punch-ins: `1.25x` on Hook beats, `1.20x` on Payoff beats, and `1.10x` on alternating action shots.
+   - Delivers regular visual pattern interrupts every 2.0–2.8s to prevent mid-video retention decay.
+3. **Infinite Seamless Loop Engine (`viral-hook-v1.md`)**:
+   - Mandated grammatical loop bridge in Segment `ending`: the final sentence acts as an unresolved clause that flows grammatically directly back into Segment `hook` when the video auto-replays on YouTube, boosting Average Percentage Viewed (APV) above 100%.
+
+
 

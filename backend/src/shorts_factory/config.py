@@ -279,8 +279,8 @@ class Settings(BaseSettings):
     #  a key is auto-generated at storage/secrets/youtube.key (mode 0600).
     yt_token_key: SecretStr | None = None
     yt_default_privacy: Literal["public", "unlisted", "private"] = "public"
-    #: YouTube video category id (22 = People & Blogs).
-    yt_default_category_id: str = "22"
+    #: YouTube video category id (24 = Entertainment).
+    yt_default_category_id: str = "24"
     yt_default_language: str = "en"
     #: Resumable-upload chunk size; MUST be a multiple of 256 KiB.
     yt_upload_chunk_bytes: int = Field(default=8 * 1024 * 1024, ge=262_144)

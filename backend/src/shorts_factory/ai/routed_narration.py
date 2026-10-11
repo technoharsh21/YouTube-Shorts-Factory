@@ -24,7 +24,12 @@ from ..narration.generate import (
 )
 from ..narration.model import NarrationScript, NarrationSegment, count_words
 from ..narration.timing import estimate_duration_s
-from .registry import NARRATE_PROMPT_PATH, load_prompt
+from .registry import (
+    ANIME_RECAP_PROMPT_PATH,
+    NARRATE_PROMPT_PATH,
+    VIRAL_HOOK_PROMPT_PATH,
+    load_prompt,
+)
 from .router import (
     AIRouter,
     sanitize_error,
@@ -54,7 +59,22 @@ def generate_narration_routed(
     This is the Phase 13 replacement for narration.generate.generate_narration
     that uses AIRouter. It preserves all validation semantics.
     """
-    prompt = load_prompt(NARRATE_PROMPT_PATH)  # v2 — stronger hooks and story structure
+    tone_lower = (requirements.tone or "").lower()
+    gen_method = getattr(candidate, "generation_method", "")
+    if (gen_method == "viral_hook"
+            or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")):
+        prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 165.0
+            max_words_per_minute = 195.0
+    elif (gen_method == "episode_recap"
+            or tone_lower in ("anime_recap", "anime", "recap", "story_explainer")):
+        prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 240.0
+            max_words_per_minute = 300.0
+    else:
+        prompt = load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
     budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:

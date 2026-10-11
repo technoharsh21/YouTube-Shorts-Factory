@@ -31,6 +31,8 @@ When changing a prompt:
 |---|---|---|---|
 | `moment-selection/evaluate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v1.md` | candidate `evaluate` stage (all providers) |
 | `moment-narration/generate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/generate-v1.md` | short `narrate` stage (all providers) |
+| `moment-narration/anime-recap` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md` | episode recap narration stage |
+| `moment-narration/viral-hook` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md` | algorithm-optimized viral hook narration (VVSA/APV) |
 
 **Layout deviation**: prompts live packaged inside the Python package
 (`backend/src/shorts_factory/ai/prompts/`), not at a top-level `prompts/`
@@ -68,4 +70,11 @@ with role enum `hook | context | commentary | payoff | ending`
 that violates them fails validation). Output is treated as untrusted
 text: pydantic `extra="forbid"`, frozen models. `ai_jobs` rows record
 provider/model/prompt_id/prompt_version/attempts/prompt_chars, so the
-exact prompt version behind any narration is always traceable.
+### moment-narration/viral-hook v1 (2026-10-11)
+
+High-retention, algorithm-optimized narration prompt. Enforces 4 psychological
+hook archetypes on Segment 1 (Curiosity Gap, Contrarian Shock, In Medias Res,
+Direct Challenge) with strict 10–18 word budget for sub-2.5-second delivery.
+Eliminates passive warmup filler, targets relentless pacing, and provides an
+on-screen text hook headline for silent mobile scrollers. Used when tone or
+preset is `viral_hook`.

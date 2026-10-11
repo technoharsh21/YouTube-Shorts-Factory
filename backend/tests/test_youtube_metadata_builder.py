@@ -9,6 +9,7 @@ from shorts_factory.db.repos import ProjectRepository, ShortRepository, SourceVi
 from shorts_factory.youtube.metadata_builder import (
     build_youtube_upload_metadata,
     clean_series_title,
+    generate_pinned_comment,
     generate_youtube_description,
     generate_youtube_tags,
     get_short_category_label,
@@ -158,7 +159,7 @@ def test_build_youtube_upload_metadata_integration(
     assert "Audio / Language: Hindi" in upload_meta.description
     assert "hindi recap" in upload_meta.tags
     assert "avengers assemble" in upload_meta.tags
-    assert upload_meta.category_id == "22"
+    assert upload_meta.category_id == "24"
     assert upload_meta.privacy_status == "public"
 
 
@@ -195,3 +196,36 @@ def test_enforces_english_metadata_when_hindi_input_provided(db: Database) -> No
     for tag in upload_meta.tags:
         assert not any("\u0900" <= c <= "\u097f" for c in tag)
         assert tag.isascii()
+
+
+def test_generate_pinned_comment() -> None:
+    comment = generate_pinned_comment("Avengers Assemble S01E16", hook="Did the Avengers make a mistake?")
+    assert "Did the Avengers make a mistake?" in comment
+    assert "Drop your thoughts below!" in comment
+
+    fallback_comment = generate_pinned_comment("Avengers Assemble S01E16")
+    assert "Avengers Assemble S01E16" in fallback_comment
+    assert "Debate time:" in fallback_comment
+
+
+def test_upload_metadata_includes_pinned_comment_and_related_video(db: Database) -> None:
+    short_payload = {
+        "id": "short_pinned_test",
+        "requirements": {
+            "language": "en",
+            "short_type": "viral_hook",
+            "title": "[Viral Hook] The Truth Revealed",
+            "related_video_id": "dQw4w9WgXcQ",
+        },
+        "meta": {
+            "title": "[Viral Hook] The Truth Revealed",
+            "hook": "You will not believe what happened next!",
+            "related_video_id": "dQw4w9WgXcQ",
+        },
+    }
+
+    upload_meta = build_youtube_upload_metadata(db, short_payload)
+    assert upload_meta.pinned_comment != ""
+    assert "You will not believe what happened next!" in upload_meta.pinned_comment
+    assert upload_meta.related_video_id == "dQw4w9WgXcQ"
+    assert upload_meta.category_id == "24"

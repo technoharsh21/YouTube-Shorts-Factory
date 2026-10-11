@@ -218,14 +218,22 @@ def generate_youtube_description(
             f"🎙️ Audio / Language: {lang_label}",
             f"🎬 Format: {format_label}",
             "",
-            "Enjoy this high-retention vertical breakdown and scene analysis.",
-            "Subscribe for daily anime & animation recaps, story explainers, and epic moments!",
+            "💬 Join the debate: Check our pinned comment below and share your take!",
+            "➡️ Subscribe for daily animation recaps, story explainers, and epic moments!",
             "",
             hashtags,
         ]
     )
 
     return "\n".join(lines).strip()[:5000]
+
+
+def generate_pinned_comment(series_title: str, hook: str = "", payoff: str = "") -> str:
+    """Generate high-engagement discussion starter for the pinned comment on YouTube."""
+    clean_series = series_title.strip() or "this episode"
+    if hook:
+        return f"🔥 {hook}\n\nWhat do you think? Did they make the right call? Drop your thoughts below! 👇"
+    return f"🔥 Debate time: What would YOU have done in this moment from {clean_series}? Drop your take below! 👇"
 
 
 def sanitize_short_title(raw_title: str, series_name: str, badge: str) -> str:
@@ -309,11 +317,11 @@ def build_youtube_upload_metadata(
         if not series_name or series_name == "Episode" or contains_non_latin(series_name):
             series_name = f"Episode {short_id[:6]}"
 
-    # Extract hooks from director plan or narration
+    # Extract hooks from director plan, meta, or narration
     dir_plan = meta.get("director_plan") or {}
-    hook = str(dir_plan.get("hook") or "")
-    story_arc = str(dir_plan.get("story_arc") or "")
-    payoff = str(dir_plan.get("payoff") or "")
+    hook = str(dir_plan.get("hook") or meta.get("hook") or req.get("hook") or "")
+    story_arc = str(dir_plan.get("story_arc") or meta.get("story_arc") or "")
+    payoff = str(dir_plan.get("payoff") or meta.get("payoff") or req.get("payoff") or "")
 
     ai_meta = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
 
@@ -346,6 +354,7 @@ def build_youtube_upload_metadata(
         clean_t = re.sub(r"\s+", " ", cand_t).strip()
         if "#shorts" not in clean_t.lower() and len(clean_t) + len(" #shorts") <= 100:
             clean_t = f"{clean_t} #shorts"
+        final_title = clean_t[:100].strip()
     # Enforce English titles: if candidate title contains non-Latin script, convert to English
     if contains_non_latin(final_title):
         cand_t = f"{badge} {series_name}"
@@ -394,9 +403,9 @@ def build_youtube_upload_metadata(
             raw_t = [str(t).strip() for t in override_tags if str(t).strip()]
         final_tags = tuple(
             [
-                re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip().lower()
+                re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip().lower()
                 for t in raw_t
-                if re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip()
+                if re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip()
             ][:20]
         )
     elif (
@@ -405,9 +414,9 @@ def build_youtube_upload_metadata(
         and len(ai_meta["tags"]) > 0
     ):
         cleaned_ai = [
-            re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip().lower()
+            re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip().lower()
             for t in ai_meta["tags"]
-            if re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip()
+            if re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip()
         ]
         final_tags = (
             tuple(cleaned_ai[:20])
@@ -416,9 +425,9 @@ def build_youtube_upload_metadata(
         )
     elif meta.get("tags") and isinstance(meta["tags"], (list, tuple)) and len(meta["tags"]) > 0:
         cleaned_m = [
-            re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip().lower()
+            re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip().lower()
             for t in meta["tags"]
-            if re.sub(r"[^a-zA-Z0-9\s]", "", str(t)).strip()
+            if re.sub(r"[^a-zA-Z0-9\s\-]", "", str(t)).strip()
         ]
         final_tags = (
             tuple(cleaned_m[:20])
@@ -446,11 +455,17 @@ def build_youtube_upload_metadata(
     if not final_tags:
         final_tags = ("shorts", "viral", "trending", "ytshorts")
 
+    pinned_comment = generate_pinned_comment(series_name, hook=hook, payoff=payoff)
+    related_video = (req.get("related_video_id") or meta.get("related_video_id")
+                     or short.get("related_video_id"))
+
     return UploadMetadata(
         title=final_title,
         description=final_description,
         tags=final_tags,
-        category_id=category_id or "22",
+        category_id=category_id or "24",
         privacy_status=privacy_status or "public",
         self_declared_made_for_kids=self_declared_made_for_kids,
+        pinned_comment=pinned_comment,
+        related_video_id=related_video,
     )

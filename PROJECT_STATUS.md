@@ -1,10 +1,45 @@
 # Project Status
 
 ## Current Phase
-Folder-to-Channel Autopilot & Smart Publishing Engine — COMPLETE (with Embedded Subtitle Fast-Path & Offline Quota Catch-Up)
+Viral Hook Video Type & High-Retention Algorithm Engine — COMPLETE (with Seamless Loops, Pinned Comment Ignition & Entertainment Category 24)
 
 ## Current Task
-Autopilot State Persistence, Render Step Tracking, and Universal English YouTube Metadata Enforcement — COMPLETE:
+Viral Hook Video Type & Viewer Retention Optimization Engine — COMPLETE:
+1. **Dedicated Viral Hook Video Type & Prompt Engine** (`backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md`, `narration/generate.py`, `ai/routed_narration.py`):
+   - Created a standalone `viral_hook` video type and narration prompt without modifying existing `generate-v3.md` prompt, ensuring 100% backward compatibility for all previous workflows.
+   - Built around 4 High-Retention Hook Archetypes (Curiosity Gap, Contrarian Shock, In Medias Res, Direct Challenge) with a strict 10–18 word first-segment budget.
+   - Infinite Seamless Loop connector: final segment ends with a grammatical clause leading directly into the opening hook without pauses or drop-off CTAs.
+2. **Sticky Text-Hook Title Banner & On-Screen Series Badging** (`backend/src/shorts_factory/subtitles/ass.py`, `subtitles/service.py`, `pipeline/shorts.py`):
+   - Bold yellow top text hook (`\an8`, 154px safe margin) rendered for `0.0s – 2.5s` for silent scrollers in the Shorts feed.
+   - Top-left translucent pill series badge (`\an7`, `[EP 16]`, `[PART 1]`) auto-extracted from episode filenames or config for binge-watching retention.
+3. **Multi-Tier Visual Pacing Punch-ins** (`backend/src/shorts_factory/director/semantic_matcher.py`):
+   - Multi-tier dynamic scaling applied to shots: `1.25x` on Hook (0–2.5s), `1.20x` on Payoff/Climax, and `1.10x` on alternating action shots to prevent viewer visual fatigue.
+4. **YouTube Category 24 (Entertainment) Default** (`config.py`, `youtube/model.py`, `youtube/metadata_builder.py`):
+   - Automated and manual publishing category set to `24` (Entertainment) by default across the entire application stack.
+5. **Comment Ignition & Pinned Comment Engine** (`youtube/metadata_builder.py`, `youtube/model.py`):
+   - Generates debate-sparking pinned comment questions and related video links, keeping viewers in the comment drawer to drive loop APV above 100%.
+6. **Background Music (BGM) Mixing with Dynamic Ducking** (`audio/mix.py`, `pipeline/shorts.py`, `render/profile.py`):
+   - 3-input audio composition supporting project BGM tracks with sidechain compressor ducking both background music and source audio during speech.
+7. **Verification & Daemons**:
+   - All 25 dedicated unit tests passing. Full regression suite verified.
+   - Background daemons (`ssf-api` on `:8750`, `ssf-worker`, and Next.js dev server on `:3000`) live and healthy.
+
+## Pending Enhancements & Next Priorities
+1. **Automated YouTube Pinned Comment API Posting (`commentThreads.insert`)**:
+   - Call the YouTube Data API `POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet` upon upload to automatically publish the debate prompt comment under the uploaded Short.
+2. **Autonomous Autopilot Generation of Viral Hook Shorts**:
+   - Add `enable_viral_hooks: bool = True` to `ShortTypeSelection` (`autopilot/model.py`) and wire extraction into `on_episode_analysis_completed` (`autopilot/orchestrator.py`) so every scanned episode automatically receives a scheduled Viral Hook Short.
+3. **Frontend Web UI Controls & Pinned Comment Editor**:
+   - Add `viral_hook` to `PROFILE_LABELS` in `apps/web/src/components/generate-config.tsx`.
+   - Add the `Viral Hook Shorts` checkbox in `apps/web/src/app/autopilot/client.tsx`.
+   - Render the editable `Pinned Comment` field in the YouTube publish/schedule panel in `apps/web/src/app/shorts/[id]/client.tsx`.
+4. **First-Frame / Thumbnail CTR Optimizer**:
+   - Extract the optimal high-contrast frame at ~1.0s (where the 1.25x punch-in zoom and the bold yellow hook banner are clearly visible) and upload as the Short's custom thumbnail via `thumbnails.set`.
+5. **Built-in Royalty-Free BGM Audio Library**:
+   - Provide standard royalty-free background music tracks in `runtime/music/` or project assets for seamless sidechain-ducked composition without requiring manual file path inputs.
+
+## Previous Tasks
+Folder-to-Channel Autopilot & Smart Publishing Engine — COMPLETE:
 1. **Live Step Indicators & Render Progress in UI** (`apps/web/src/app/autopilot/client.tsx`):
    - Added active state metrics: `🎬 Rendering (In Process)`, `⏳ Queued`, `✓ Completed Shorts`, `⚠ Failed`, and `Episodes Analyzed`.
    - Added dynamic `Pipeline Step Progress` indicator showing active stage (`idle` → `scanning` → `analyzing_episodes` → `generating_shorts` → `rendering` → `scheduling` → `active`), overall progress bar, and active rendering count banner.

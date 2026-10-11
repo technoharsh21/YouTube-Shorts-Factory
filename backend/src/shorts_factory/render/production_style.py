@@ -303,3 +303,51 @@ ANIME_RECAP_STYLE_PROFILE = ProductionStyle(
         tone="fast_anime_explainer",
     ),
 )
+
+#: High-retention style profile for algorithm-optimized viral hook Shorts.
+VIRAL_HOOK_STYLE_PROFILE = ProductionStyle(
+    name="viral_hook",
+    framing=FramingMode.CENTERED,
+    pacing=VisualPacingSpec(
+        avg_beat_duration_s=2.0,
+        min_shot_duration_s=1.0,
+        max_shot_duration_s=3.0,
+    ),
+    zoom=ZoomSpec(
+        reaction_punch_scale=1.25,
+        payoff_punch_scale=1.30,
+        max_punch_scale=1.35,
+    ),
+    captions=CaptionStyleSpec(
+        max_words=4,
+        max_chars=24,
+        min_duration_s=0.30,
+        max_duration_s=1.5,
+        font_size=64,
+        bold=True,
+        italic=False,
+        primary_color="#FFFFFF",
+        outline_color="#000000",
+        outline_width=4,
+        highlight_color="#FFE600",
+        margin_bottom=220,
+    ),
+    audio=AudioDuckingSpec(
+        narration_volume=1.0,
+        source_volume=0.10,
+        ducking_enabled=True,
+        ducking_threshold=0.08,
+        ducking_ratio=4.0,
+        ducking_attack_ms=15.0,
+        ducking_release_ms=200.0,
+    ),
+    narrator=NarratorProfileSpec(
+        voice_model="runtime/piper-voices/en_US-ryan-high.onnx",
+        target_wpm=175.0,
+        max_wpm=200.0,
+        piper_length_scale=0.90,
+        sentence_silence_s=0.10,
+        tone="viral_hook",
+    ),
+)
+

@@ -835,10 +835,28 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         if candidate.generation_method == "episode_recap"
         else profile.audio_mix.source_volume
     )
+    paths = deps.storage.project_paths(short["project_id"])
+
+    bgm_wav: Path | None = None
+    bgm_spec = gen_cfg.get("bgm_path") or gen_cfg.get("bgm_file") or short_meta.get("bgm_path")
+    if bgm_spec:
+        candidate_bgm = Path(bgm_spec)
+        if not candidate_bgm.is_absolute():
+            candidate_bgm = paths.root / candidate_bgm
+        if candidate_bgm.is_file():
+            bgm_wav = candidate_bgm
+    elif (paths.root / "bgm.wav").is_file():
+        bgm_wav = paths.root / "bgm.wav"
+    elif (paths.root / "music" / "bgm.wav").is_file():
+        bgm_wav = paths.root / "music" / "bgm.wav"
+
+    bgm_vol = float(gen_cfg.get("bgm_volume", getattr(profile.audio_mix, "bgm_volume", 0.12)))
+
     mix_cfg = MixConfig(
         source_volume=source_vol,
         narration_volume=profile.audio_mix.narration_volume,
-        ducking=profile.audio_mix.ducking if source_vol > 0.0 else False,
+        bgm_volume=bgm_vol,
+        ducking=profile.audio_mix.ducking if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0)) else False,
         loudness_norm=is_recap or profile.audio_mix.ducking,
         target_lufs=-11.0,
         target_lra=1.0,
@@ -847,16 +865,19 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     compose_end_s = candidate.start_s + eff_duration_s
 
-    fp = stable_fingerprint({
+    fp_dict: dict[str, Any] = {
         "source_sha256": source["sha256"],
         "range": [candidate.start_s, compose_end_s],
         "tts_fingerprint": short.get("tts_fingerprint"),
         "mix_cfg": dataclasses.asdict(mix_cfg),
-    })
+    }
+    if bgm_wav is not None:
+        fp_dict["bgm"] = str(bgm_wav.resolve())
+    fp = stable_fingerprint(fp_dict)
 
-    # Silent branch: no source audio AND no narration WAV. audio_fingerprint
+    # Silent branch: no source audio AND no narration WAV AND no BGM. audio_fingerprint
     # stays NULL — render gets no audio input, validate expects no audio.
-    if tts_wav is None and not _has_audio(source):
+    if tts_wav is None and not _has_audio(source) and bgm_wav is None:
         deps.shorts.set_stage_output(
             short["id"],
             meta={"silent": True, "silent_fingerprint": fp})
@@ -880,7 +901,6 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         _chain(queue, short, "compose")
         return
 
-    paths = deps.storage.project_paths(short["project_id"])
     out_path = paths.narration / f"mix_{short['id']}.wav"
     try:
         compose_audio(
@@ -892,6 +912,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             narration_wav=tts_wav,
             out_path=out_path,
             cfg=mix_cfg,
+            bgm_wav=bgm_wav,
         )
     except MixError as exc:
         deps.shorts.set_status(short["id"], "failed", f"compose: {exc}")
@@ -1027,8 +1048,14 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
     )
+    is_viral_hook = (
+        candidate.generation_method == "viral_hook"
+        or gen_cfg.get("preset") in ("viral_hook", "viral")
+        or gen_cfg.get("production_style") in ("viral_hook", "viral")
+        or (short.get("requirements") or {}).get("tone", "").lower() in ("viral_hook", "viral")
+    )
     cap_style = s.caption_style()
-    if is_recap:
+    if is_recap or is_viral_hook:
         cap_style = cap_style.model_copy(update={
             "position": "bottom-bar",
             "karaoke": True,
@@ -1040,6 +1067,29 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         })
     if req_lang.startswith("hi"):
         cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
+
+    text_hook = ""
+    if is_viral_hook and script and script.segments:
+        hook_words = script.segments[0].text.split()
+        text_hook = " ".join(hook_words[:min(6, len(hook_words))])
+
+    series_badge = (
+        (short.get("requirements") or {}).get("series_badge")
+        or gen_cfg.get("series_badge")
+    )
+    if not series_badge:
+        try:
+            source = _source(short["source_id"], deps)
+            fname = source.get("filename", "")
+            ep_match = re.search(r"\b(?:ep(?:isode)?|[eE])\s*(\d{1,3})\b", fname, re.IGNORECASE)
+            part_match = re.search(r"\bpart\s*(\d{1,3})\b", fname, re.IGNORECASE)
+            if ep_match:
+                series_badge = f"EP {int(ep_match.group(1))}"
+            elif part_match:
+                series_badge = f"PART {int(part_match.group(1))}"
+        except Exception:
+            pass
+
     try:
         arts = ensure_captions(
             artifact_repo=deps.artifacts,
@@ -1061,6 +1111,8 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             candidate_start_s=candidate.start_s,
             job_id=job.id,
             tts_audio_path=tts_wav,
+            text_hook=text_hook if text_hook else None,
+            series_badge=series_badge if series_badge else None,
         )
     except CaptionError as exc:
         fail(str(exc))

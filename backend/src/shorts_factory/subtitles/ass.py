@@ -55,21 +55,50 @@ def render_ass(
     *,
     canvas_width: int,
     canvas_height: int,
+    text_hook: str | None = None,
+    hook_duration_s: float = 2.5,
+    series_badge: str | None = None,
 ) -> str:
     boundary = 3 if style.background else 1
     shadow = max(1, style.outline_width // 2) if style.shadow else 0
     mv = margin_v(style, canvas_height)
     bold_val = -1 if getattr(style, "bold", True) else 0
     italic_val = -1 if getattr(style, "italic", False) else 0
-    style_line = (
+    style_lines = [
         f"Style: Default,{style.font},{style.font_size},"
         f"{ass_color(style.primary_color)},{ass_color(style.primary_color)},"
         f"{ass_color(style.outline_color)},{ass_color(style.outline_color)},"
         f"{bold_val},{italic_val},0,0,0,0,"
         f"{boundary},{style.outline_width},{shadow},2,"
         f"{style.margin_left},{style.margin_right},{mv},-1"
-    )
+    ]
+    if text_hook and text_hook.strip():
+        # HookBanner: top-center (Alignment 8), bold yellow text with thick black outline
+        top_mv = max(144, round(canvas_height * 0.08))
+        style_lines.append(
+            f"Style: HookBanner,{style.font},68,"
+            f"&H0000FFFF&,&H0000FFFF&,&H00000000&,&H00000000&,"
+            f"-1,0,0,0,0,0,1,5,2,8,60,60,{top_mv},-1"
+        )
+    if series_badge and series_badge.strip():
+        # SeriesBadge: top-left (Alignment 7), compact white font with shadow/box
+        top_mv = max(144, round(canvas_height * 0.08))
+        style_lines.append(
+            f"Style: SeriesBadge,{style.font},38,"
+            f"&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,"
+            f"-1,0,0,0,0,0,3,3,1,7,48,48,{top_mv},-1"
+        )
     events = []
+    if series_badge and series_badge.strip():
+        clean_badge = _escape(series_badge.strip().upper())
+        events.append(
+            f"Dialogue: 2,0:00:00.00,{ass_timestamp(document.duration_s)},SeriesBadge,,0,0,0,,[{clean_badge}]"
+        )
+    if text_hook and text_hook.strip():
+        clean_hook = _escape(text_hook.strip().upper())
+        events.append(
+            f"Dialogue: 1,0:00:00.00,{ass_timestamp(hook_duration_s)},HookBanner,,0,0,0,,{clean_hook}"
+        )
     hl_c = ass_color(style.highlight_color)
     pri_c = ass_color(style.primary_color)
 
@@ -124,7 +153,7 @@ def render_ass(
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding",
-        style_line,
+        *style_lines,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
@@ -140,8 +169,14 @@ def write_ass(
     *,
     canvas_width: int,
     canvas_height: int,
+    text_hook: str | None = None,
+    hook_duration_s: float = 2.5,
+    series_badge: str | None = None,
 ) -> None:
     with open(path, "w", encoding="utf-8", newline="") as fh:
         fh.write(render_ass(document, style,
                             canvas_width=canvas_width,
-                            canvas_height=canvas_height))
+                            canvas_height=canvas_height,
+                            text_hook=text_hook,
+                            hook_duration_s=hook_duration_s,
+                            series_badge=series_badge))

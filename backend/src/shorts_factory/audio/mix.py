@@ -33,6 +33,7 @@ class MixError(RuntimeError):
 class MixConfig:
     source_volume: float = 0.06
     narration_volume: float = 1.0
+    bgm_volume: float = 0.12
     sample_rate: int = 48000
     channels: int = 2
     timeout_s: float = 600.0
@@ -57,8 +58,9 @@ def compose_audio(
     narration_wav: Path | None,
     out_path: Path,
     cfg: MixConfig | None = None,
+    bgm_wav: Path | None = None,
 ) -> Path:
-    """Mix the candidate's source audio with narration into one WAV.
+    """Mix the candidate's source audio with narration and optional BGM into one WAV.
 
     ``start_s``/``end_s`` are absolute source timestamps (already
     re-validated by the caller against the source duration). Raises
@@ -67,7 +69,7 @@ def compose_audio(
     cfg = cfg or MixConfig()
     if narration_wav is not None and not narration_wav.is_file():
         raise MixError(f"narration WAV missing: {narration_wav.name}")
-    if not source_has_audio and narration_wav is None:
+    if not source_has_audio and narration_wav is None and bgm_wav is None:
         raise MixError(
             "nothing to mix: source has no audio stream and no narration "
             "was provided")
@@ -81,15 +83,48 @@ def compose_audio(
         "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
         "-i", str(source_path),
     ]
-    if narration_wav is not None:
+    has_narration = narration_wav is not None
+    if has_narration:
         args += ["-i", str(narration_wav)]
+
+    has_bgm = bgm_wav is not None and bgm_wav.is_file() and cfg.bgm_volume > 0.0
+    if has_bgm:
+        args += ["-stream_loop", "-1", "-t", f"{duration_s:.3f}", "-i", str(bgm_wav)]
 
     norm_filter = (
         f",loudnorm=I={cfg.target_lufs:.1f}:LRA={cfg.target_lra:.1f}:tp={cfg.target_tp:.1f}"
         if cfg.loudness_norm else ""
     )
 
-    if narration_wav is not None and source_has_audio and cfg.source_volume > 0.0:
+    if has_narration and has_bgm:
+        bgm_idx = 2
+        if cfg.ducking:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[voice]asplit=3[voice_out][voice_side1][voice_side2];"
+                f"[bed][voice_side1]sidechaincompress="
+                f"threshold={cfg.ducking_threshold:.4f}:"
+                f"ratio={cfg.ducking_ratio:.2f}:"
+                f"attack={cfg.ducking_attack_ms:.1f}:"
+                f"release={cfg.ducking_release_ms:.1f}[ducked_bed];"
+                f"[bgm][voice_side2]sidechaincompress="
+                f"threshold={cfg.ducking_threshold:.4f}:"
+                f"ratio={cfg.ducking_ratio:.2f}:"
+                f"attack={cfg.ducking_attack_ms:.1f}:"
+                f"release={cfg.ducking_release_ms:.1f}[ducked_bgm];"
+                f"[ducked_bed][ducked_bgm][voice_out]amix=inputs=3:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        else:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[bed][bgm][voice]amix=inputs=3:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        args += ["-filter_complex", filter_str, "-map", "[mix]"]
+    elif has_narration and source_has_audio and cfg.source_volume > 0.0:
         if cfg.ducking:
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}[bed];"
@@ -109,7 +144,7 @@ def compose_audio(
                 f"[bed][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
         args += ["-filter_complex", filter_str, "-map", "[mix]"]
-    elif narration_wav is not None:
+    elif has_narration:
         args += ["-filter_complex",
                  f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}{norm_filter}[voice]",
                  "-map", "[voice]"]

@@ -126,6 +126,37 @@ No implementation phase has been completed in this specification package.
 - Teaser candidates sort by `(motion_score + visual_interest + final_score)` with fast-paced cliffhanger prompts clamped between 20–30s.
 - Recaps generate comprehensive narrative story arcs across the whole episode timeline at the user's chosen duration (default 75s) with muted source audio (`0.0`).
 - Every Short is linked into a unified `Batch` in status `generating` with `BatchItemSelection` entries, enabling unified tracking in `/batches/[id]` with color-coded format badges and per-item retry controls.
+
+## Viral Hook Video Type & Audience Retention Algorithm Engine (2026-10-11)
+
+### 1. Dedicated Viral Hook Prompt & Archetypes (`ai/prompts/moment-narration/viral-hook-v1.md`, `narration/generate.py`)
+- Independent video type (`viral_hook`) created to avoid mutating existing `generate-v3.md` prompt, ensuring complete backward compatibility.
+- 4 Algorithmic Hook Archetypes (Curiosity Gap, Contrarian Shock, In Medias Res, Direct Challenge) with 10–18 word first-segment budget.
+- Infinite Seamless Loop connector rule: the final segment ends with a grammatical clause leading seamlessly into the opening hook without pauses or "subscribe" drop-off words.
+- Dynamic dispatch in `narration/generate.py` and `ai/routed_narration.py` routes candidate requests with `generation_method="viral_hook"` or `tone="viral_hook"` directly to `viral-hook-v1.md`.
+
+### 2. Multi-Tier Dynamic Punch-In Pacing (`director/semantic_matcher.py`)
+- First 2.5s (Hook) assigned `scale_factor = 1.25x` for instant visual pattern interrupt.
+- Climax/Payoff assigned `scale_factor = 1.20x` to highlight the outcome.
+- Alternating narrative shots assigned subtle `1.10x` punch-ins to maintain dynamic motion and beat viewer visual fatigue.
+
+### 3. Sticky Text-Hook Title Banner & On-Screen Series Badging (`subtitles/ass.py`, `subtitles/service.py`, `pipeline/shorts.py`)
+- `HookBanner` ASS style rendered at alignment `\an8` (Top-Center), 154px safe margin, bold yellow `#FFE600` on black outline, active from `0.0s – 2.5s` for silent mobile scrollers.
+- `SeriesBadge` ASS style rendered at alignment `\an7` (Top-Left) with semi-transparent background pill (`&H80000000&`) displaying `[EP 16]` or `[PART 1]` across the video duration for binge-watching context.
+- Automatic filename parsing in `pipeline/shorts.py` auto-extracts episode numbers (`Ep 01`, `Episode 3`, `Part 2`) into series badges.
+
+### 4. YouTube Entertainment Category (24) Default (`config.py`, `youtube/model.py`, `youtube/metadata_builder.py`)
+- Default category updated from `22` (People & Blogs) to `24` (Entertainment) across backend configuration, `.env.example`, and metadata builder.
+
+### 5. Comment Ignition & Pinned Comment Engine (`youtube/metadata_builder.py`, `youtube/model.py`)
+- `generate_pinned_comment()` generates a polarizing debate prompt for the YouTube pinned comment, extending comment drawer dwell time which loops the Short in the background and boosts APV (Average Percentage Viewed) above 100%.
+- Description builder adds an explicit call to check the pinned comment.
+- `UploadMetadata` supports `pinned_comment` and `related_video_id` deep-linking.
+
+### 6. Background Music (BGM) Mixing with Sidechain Ducking (`audio/mix.py`, `pipeline/shorts.py`)
+- `MixConfig` supports `bgm_volume: float = 0.12`.
+- `compose_audio()` accepts `bgm_wav: Path | None`. When present alongside voiceover narration, FFmpeg builds a 3-input filter complex with `asplit=3` sidechain compressor ducking both the source audio bed and background music during speech, normalized to EBU R128 (`-11 LUFS`).
+
 ## Future implementation requirements
 
 ### Job idempotency

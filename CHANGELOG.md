@@ -1,5 +1,32 @@
 # Changelog
 
+## High-Retention Viral Hook Video Style & Entertainment Publishing Category (2026-10-11)
+
+- **New Dedicated Viral Hook Video Preset & Prompt** (`backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md`, `backend/src/shorts_factory/ai/registry.py`):
+  - Created versioned prompt `moment-narration/viral-hook-v1.md` enforcing the 4 psychological hook archetypes on Segment 1 (Curiosity Gap, Contrarian Shock, In Medias Res, Direct Challenge) with strict 10–18 word sub-2.5-second delivery.
+  - Requires on-screen text hook headlines for mobile viewers watching on mute.
+  - Preserves 100% backward compatibility with existing narration prompts (`generate-v3.md`, `anime-recap-v1.md`).
+- **Dynamic Prompt Selection & Render Profile** (`backend/src/shorts_factory/narration/generate.py`, `backend/src/shorts_factory/ai/routed_narration.py`, `backend/src/shorts_factory/render/profile.py`, `backend/src/shorts_factory/render/production_style.py`):
+  - Updated narration generators to route `viral_hook` tones/methods to `VIRAL_HOOK_PROMPT_PATH` with target 165–175 WPM pacing.
+  - Registered `viral_hook` render profile with 1.25x punch-in zoom, safe-zone captions, and dynamic audio sidechain ducking.
+- **Sticky Top Text-Hook Banner for Silent Viewers** (`backend/src/shorts_factory/subtitles/ass.py`, `backend/src/shorts_factory/subtitles/service.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
+  - Added dedicated `HookBanner` ASS style (bold yellow with thick black outline, top-center Alignment 8, safe-zone MarginV) rendered during 0.0s–2.5s on Layer 1.
+  - Automatically extracts 4–6 word headline from the hook segment, stopping mobile users scrolling with sound muted without colliding with spoken subtitles.
+- **Dynamic Visual Pacing & Multi-Tier Punch-ins** (`backend/src/shorts_factory/director/semantic_matcher.py`):
+  - Implemented dynamic zoom punch-in scaling (`1.25x` on Hook, `1.20x` on Payoff, `1.10x` on alternating action shots) ensuring visual pattern interrupts every 2.0–2.8 seconds to eliminate mid-video retention decay.
+- **Infinite Seamless Loop Engine** (`backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md`):
+  - Added mandatory grammatical loop connector rules to `viral-hook-v1.md` forbidding generic endings and requiring final segment to flow directly back into the opening hook upon video replay, boosting Average Percentage Viewed (APV) above 100%.
+- **YouTube Automatic Publishing Category: Entertainment** (`backend/src/shorts_factory/config.py`, `backend/src/shorts_factory/youtube/model.py`, `backend/src/shorts_factory/youtube/metadata_builder.py`, `.env`, `.env.example`):
+  - Updated default YouTube video category across the entire platform from legacy `22` (People & Blogs) to `24` (Entertainment) for all automatic uploads, schedules, and metadata generation.
+- **On-Screen Episodic Series Badging** (`backend/src/shorts_factory/subtitles/ass.py`, `backend/src/shorts_factory/pipeline/shorts.py`):
+  - Added `SeriesBadge` ASS style (compact translucent pill at top-left `\an7`) showing `[EP 16]` or `[PART 1]` throughout the video to give binge-watching context.
+  - Automatically parses episode numbers from source filenames or short requirements.
+- **Comment Ignition & Pinned Comment Engine** (`backend/src/shorts_factory/youtube/metadata_builder.py`, `backend/src/shorts_factory/youtube/model.py`):
+  - Built `generate_pinned_comment()` creating high-engagement debate prompts in `UploadMetadata.pinned_comment` to boost comment drawer dwell time and loop APV.
+  - Added `related_video_id` support for YouTube Shorts deep-linking.
+- **Background Music (BGM) Mixing with Dynamic Ducking** (`backend/src/shorts_factory/audio/mix.py`, `backend/src/shorts_factory/pipeline/shorts.py`, `backend/src/shorts_factory/render/profile.py`):
+  - Implemented 3-input audio composition in `compose_audio` with `bgm_volume` level controls and dual-channel sidechain compression ducking both source bed audio and background music under voiceover narration.
+
 ## Autonomous Folder-to-Channel Autopilot & Smart Publishing (2026-10-11)
 
 - **Phase 1: Multi-Type Recipe Generator & Autonomous Scanner** (`backend/src/shorts_factory/autopilot/`):

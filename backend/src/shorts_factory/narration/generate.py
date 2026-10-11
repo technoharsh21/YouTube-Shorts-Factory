@@ -18,7 +18,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..ai.providers import LLMProvider, ProviderError
-from ..ai.registry import ANIME_RECAP_PROMPT_PATH, NARRATE_PROMPT_PATH, PromptSpec, load_prompt
+from ..ai.registry import (
+    ANIME_RECAP_PROMPT_PATH,
+    NARRATE_PROMPT_PATH,
+    VIRAL_HOOK_PROMPT_PATH,
+    PromptSpec,
+    load_prompt,
+)
 from ..ai.schemas import NarrationResponse, extract_json_object
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
@@ -151,8 +157,16 @@ def generate_narration(
     word budget; nothing is silently truncated.
     """
     if prompt is None:
-        if (getattr(candidate, "generation_method", "") == "episode_recap"
-                or (requirements.tone or "").lower() in ("anime_recap", "anime", "recap", "story_explainer")):
+        tone_lower = (requirements.tone or "").lower()
+        gen_method = getattr(candidate, "generation_method", "")
+        if (gen_method == "viral_hook"
+                or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")):
+            prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
+            if words_per_minute == 150.0:
+                words_per_minute = 165.0
+                max_words_per_minute = 195.0
+        elif (gen_method == "episode_recap"
+                or tone_lower in ("anime_recap", "anime", "recap", "story_explainer")):
             prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 240.0
