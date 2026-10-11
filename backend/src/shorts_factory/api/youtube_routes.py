@@ -23,6 +23,7 @@ from ..youtube import (
     YouTubeUploadService,
 )
 from ..youtube.keystore import TokenKeyStore
+from ..youtube.metadata_builder import build_youtube_upload_metadata
 from ..youtube.model import PrivacyStatus, UploadMetadata
 from .schemas import (
     YouTubeAddToPlaylistRequest,
@@ -244,38 +245,13 @@ def youtube_upload(
     in_mfk = (body.self_declared_made_for_kids if body and body.self_declared_made_for_kids is not None else self_declared_made_for_kids)
     in_force = (body.force if body and body.force is not None else force)
 
-    # Build robust title
-    final_title = (
-        in_title.strip()
-        if in_title and in_title.strip()
-        else (meta.get("title") or requirements.get("title") or (meta.get("script") or {}).get("hook", "") or "Short").strip()
-    )
-    if not final_title:
-        final_title = "Short"
-
-    # Build robust description
-    final_description = (
-        in_description.strip()
-        if in_description and in_description.strip()
-        else (meta.get("description") or "").strip()
-    )
-
-    # Build tags
-    if in_tags:
-        if isinstance(in_tags, list):
-            final_tags = [t.strip() for t in in_tags if t.strip()]
-        else:
-            final_tags = [t.strip() for t in in_tags.split(",") if t.strip()]
-    elif meta.get("tags"):
-        final_tags = list(meta.get("tags"))
-    else:
-        final_tags = list(requirements.get("tags") or [])
-
     try:
-        metadata = UploadMetadata(
-            title=final_title,
-            description=final_description,
-            tags=tuple(final_tags),
+        metadata = build_youtube_upload_metadata(
+            svc.db,
+            short,
+            override_title=in_title,
+            override_description=in_description,
+            override_tags=in_tags,
             category_id=in_cat or svc.settings.yt_default_category_id,
             privacy_status=in_privacy or svc.settings.yt_default_privacy,
             self_declared_made_for_kids=in_mfk,
@@ -374,26 +350,13 @@ def youtube_schedule(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"short {short_id} not found")
 
-    meta = short.get("meta") or {}
-    final_title = (
-        body.title
-        if body.title
-        else (meta.get("title")
-              or (meta.get("script") or {}).get("hook", "")
-              or "Short").strip())
-    final_description = (
-        body.description
-        if body.description is not None
-        else (meta.get("description") or ""))
-    final_tags = (
-        body.tags if body.tags is not None
-        else list(meta.get("tags") or []))
-
     try:
-        metadata = UploadMetadata(
-            title=final_title,
-            description=final_description,
-            tags=tuple(final_tags),
+        metadata = build_youtube_upload_metadata(
+            svc.db,
+            short,
+            override_title=body.title,
+            override_description=body.description,
+            override_tags=body.tags,
             category_id=body.category_id or svc.settings.yt_default_category_id,
             privacy_status="public",  # enforced by the service too
             self_declared_made_for_kids=body.self_declared_made_for_kids,

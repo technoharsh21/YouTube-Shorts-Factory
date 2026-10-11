@@ -376,3 +376,61 @@ Status: Accepted (2026-10-10)
 2. **High-Speed TTS Pacing & Minimal Pauses (`pipeline/shorts.py`, `narration/generate.py`)**: Episode recaps target 260–300 WPM with `length_scale: 0.80` (~1.25x speed) and `sentence_silence: 0.08s` to match viral cartoon/anime recap benchmark cadence.
 3. **Word-by-Word Yellow Karaoke Subtitles in Bottom Bar Safe-Zone (`subtitles/ass.py`, `subtitles/model.py`, `config.py`)**: ASS subtitle generation emits sub-second active-word highlights in bright yellow (`#FFE600`) over white text (`#FFFFFF`) with a clean dark outline. The subtitles are positioned inside the bottom blurred background bar (`position: "bottom-bar"`, `margin_v ≈ 11.5%` of height), leaving 100% of the centered 16:9 episode footage clear and unobstructed.
 4. **Broadcast Loudness Mastering (`audio/mix.py`)**: Standardizes voiceover audio with EBU R128 / mobile loudness normalization (`-af loudnorm=I=-11:LRA=1:TP=-1.5`) for punchy, distortion-free playback on mobile devices.
+
+## ADR-037 — Autonomous Folder-to-Channel Autopilot & Smart Publishing Engine with Offline Server Resiliency
+Status: Accepted (2026-10-11)
+
+1. **Multi-Type Recipe Generator & Natural Episode Scanner (`autopilot/scanner.py`, `autopilot/recipe.py`, `autopilot/orchestrator.py`)**:
+   - Ingests whole episode directories, automatically discovering supported media formats with natural alphanumeric sorting (`Ep 1`, `Ep 2`, `Ep 10`).
+   - Generates multi-format Short recipes per episode: Hindi story recaps, English story recaps, raw exciting action/comedy scenes with original audio, and punchline clips.
+   - Preserves sequential processing order (Episode $N$ completes end-to-end before Episode $N+1$ begins) to maintain lean CPU and RAM consumption.
+2. **Multi-Bucket Language & Type Interleaving (`youtube/auto_scheduler.py`)**:
+   - Round-robin rotates through Hindi Recaps, Action Moments, English Recaps, and Comedy clips across consecutive publishing slots, ensuring a diverse and engaging channel stream.
+3. **YouTube `status.publishAt` Cloud Scheduling (`youtube/schedule.py`, `youtube/auto_scheduler.py`)**:
+   - Pre-uploads rendered Shorts as private videos with YouTube `publishAt` timestamps mapped to peak hours (09:30 AM, 02:30 PM, 07:30 PM $\pm 15$m jitter). YouTube automatically publishes the videos in the cloud independently of local server uptime.
+4. **Offline Server Catch-Up Recovery Engine (`youtube/auto_scheduler.py`)**:
+   - If the local server was offline during daytime publishing hours and is booted up later (e.g., 11:00 PM), `check_and_execute_daily_catchup` inspects today's completed quota against `daily_target` (default 3 Shorts/day).
+   - Detects the quota deficit and immediately triggers the missing uploads sequentially with safe 2–3 minute pacing.
+
+## ADR-038 — Embedded Subtitle Track Detection & Autopilot Fast-Path Transcript Extraction
+Status: Accepted (2026-10-11)
+
+1. **Embedded & Sidecar Subtitle Track Priority (`subtitles/detect.py`, `autopilot/scanner.py`)**:
+   - During episode folder scanning, `detect_subtitles_for_file` extracts metadata for both embedded media subtitle streams (via `ffprobe`) and adjacent sidecar files (`.eng.srt`, `.hi.vtt`, etc.).
+   - Text-based subtitle codecs (`subrip`, `srt`, `ass`, `ssa`, `mov_text`, `webvtt`) are marked extractable.
+2. **Configurable Subtitle Preferences (`autopilot/model.py`, `api/autopilot_routes.py`)**:
+   - Autopilot configuration supports `subtitle_preference` (`english`, `hindi`, `first_available`, `whisper_asr`, or specific track ID).
+   - `match_subtitle_track` resolves language aliases (`en`/`eng`/`english`, `hi`/`hin`/`hindi`, `ja`/`jpn`/`japanese`) against extractable tracks.
+3. **Automatic Provenance & Instant Transcription (`autopilot/orchestrator.py`, `pipeline/stages.py`)**:
+   - When registering episode video sources, the orchestrator configures `SubtitleSelection(method="subtitle_track", track=matched_track)`.
+   - The downstream analysis pipeline reads timed transcript lines directly from the embedded/sidecar subtitle stream, completely bypassing heavy Whisper ASR computation while preserving 100% transcript accuracy.
+   - When no matching track exists or when `whisper_asr` is specified, the pipeline gracefully falls back to Faster-Whisper audio speech-to-text.
+
+## ADR-039 — Deterministic YouTube SEO Metadata Builder & Rich Title/Description/Tag Generator
+Status: Accepted (2026-10-11)
+
+1. **Robust Filename & Series Title Cleaner (`youtube/metadata_builder.py`)**:
+   - `clean_series_title` sanitizes raw video filenames (e.g. `Avengers Assemble S01E16 [RareToonsIndia].mkv` → `Avengers Assemble S01E16`), stripping release group tags, quality brackets, resolution indicators, and codec artifacts.
+2. **Structured High-Retention Short Descriptions (`youtube/metadata_builder.py`)**:
+   - `generate_youtube_description` composes multi-line, structured descriptions with the video hook, story arc payoff, series name, audio language attribution, format category, and SEO hashtags (`#shorts #anime #recap #viral #trending #{series}`).
+3. **Tailored Video Tag Extraction (`youtube/metadata_builder.py`)**:
+   - `generate_youtube_tags` produces up to 20 clean, lowercase, deduplicated keyword tags based on franchise name, episode number, audio language (Hindi/English), and Short format (recaps, action climaxes, comedy moments).
+4. **Unified Metadata Resolution Hierarchy (`youtube/metadata_builder.py`, `youtube/auto_scheduler.py`, `api/youtube_routes.py`)**:
+   - Single source of truth `build_youtube_upload_metadata` resolves metadata across all upload, scheduling, and catch-up paths with clean priority (explicit overrides → AI generated drafts → short meta → requirements title → deterministic smart generator). Prevents placeholder fallback titles (such as `Short #1234 #shorts` or generic `#shorts #anime #viral`).
+
+## ADR-040 — Autopilot SQLite State Persistence, Multi-Day Deduplication, and Universal English YouTube Metadata Enforcement
+Status: Accepted (2026-10-11)
+
+1. **State Persistence Across Server Restarts (`autopilot/orchestrator.py`, `api/autopilot_routes.py`)**:
+   - `get_autopilot_status` automatically queries SQLite if the in-memory cache is empty (e.g., following an API or worker server restart on "Day 2"), recovering the active autopilot project, episode scan list, rendered shorts, and queue status, marking `is_resumed_from_db: True`.
+   - The web UI displays a `Database History Restored` notification so the operator immediately knows the previous run state was preserved without needing to re-scan.
+2. **Deterministic Deduplication Across Multi-Day Runs (`autopilot/scanner.py`, `autopilot/orchestrator.py`)**:
+   - `scan_episodes_directory` cross-references `source_videos` and `shorts` records in SQLite, tagging already-created files (`already_processed: true`, `existing_shorts_types`, `existing_shorts_count`) and discounting completed shorts from the output estimate.
+   - `orchestrator.py` checks existing short types per source video (`hindi_recap`, `english_recap`, `action_clip`, `comedy_clip`) and skips re-generating duplicates.
+3. **Strict English YouTube Metadata Enforcement (`youtube/metadata_builder.py`, `ai/prompts/youtube-metadata/generate-v1.md`, `pipeline/shorts.py`)**:
+   - Guaranteed English titles, descriptions, and tags upon YouTube publishing, even when video narration and subtitles are in Hindi:
+     - `metadata_builder.py` sanitizes series titles to ASCII Latin characters, converts Devanagari labels `Hindi (हिन्दी)` to English `Hindi`, and detects non-Latin characters in titles/descriptions, automatically rewriting them to clean English format with English hashtags.
+     - `generate-v1.md` AI prompt strictly requires LLM output in English regardless of the video's audio or transcript language.
+     - `pipeline/shorts.py` explicitly passes `language="en"` to `generate_metadata` so manual and automated workflows generate English YouTube metadata.
+
+

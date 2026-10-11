@@ -96,10 +96,14 @@ def _lang_label(language: str | None) -> str | None:
     return _LANG_NAMES.get(language.lower(), language.upper())
 
 
-def detect_subtitle_tracks(source: SourceVideo) -> list[SubtitleTrack]:
-    """Embedded streams (from the stored probe) + external sidecar files."""
+def detect_subtitles_for_file(
+    filepath: Path | str,
+    media_info: dict[str, Any] | None = None,
+) -> list[SubtitleTrack]:
+    """Embedded streams (from probed media_info) + external sidecar files next to filepath."""
     tracks: list[SubtitleTrack] = []
-    subs = (source.media_info or {}).get("subtitles") or []
+    path = Path(filepath)
+    subs = (media_info or {}).get("subtitles") or []
     for s in subs:
         codec = str(s.get("codec") or "unknown").lower()
         lang = s.get("language")
@@ -119,29 +123,97 @@ def detect_subtitle_tracks(source: SourceVideo) -> list[SubtitleTrack]:
         t.label = _label(codec, lang, s.get("title"), "embedded", None)
         tracks.append(t)
 
-    storage = Path(source.storage_path or "")
-    if storage.parent.is_dir():
-        for path in sorted(storage.parent.iterdir()):
-            if path.suffix.lower() not in SIDECAR_SUFFIXES or not path.is_file():
+    if path.parent.is_dir():
+        for sibling in sorted(path.parent.iterdir()):
+            if sibling.suffix.lower() not in SIDECAR_SUFFIXES or not sibling.is_file():
                 continue
-            if not path.name.startswith(storage.stem):
+            if not sibling.name.startswith(path.stem):
                 continue  # sidecars belong to THIS source
-            stem_rest = path.name[len(storage.stem):]
+            stem_rest = sibling.name[len(path.stem):]
             m = _SIDECAR_LANG_RE.search(stem_rest)
             lang = m.group(1).lower() if m else None
-            codec = path.suffix.lower().lstrip(".")
+            codec = sibling.suffix.lower().lstrip(".")
             t = SubtitleTrack(
-                id=f"ext:{path.name}",
+                id=f"ext:{sibling.name}",
                 origin="external",
-                filename=path.name,
+                filename=sibling.name,
                 codec=codec,
                 language=lang,
                 language_label=_lang_label(lang),
                 extractable=True,  # sidecars are text formats by extension
             )
-            t.label = _label(codec, lang, None, "external", path.name)
+            t.label = _label(codec, lang, None, "external", sibling.name)
             tracks.append(t)
     return tracks
+
+
+def detect_subtitle_tracks(source: SourceVideo) -> list[SubtitleTrack]:
+    """Embedded streams (from the stored probe) + external sidecar files."""
+    return detect_subtitles_for_file(
+        source.storage_path or "",
+        media_info=source.media_info,
+    )
+
+
+def match_subtitle_track(
+    tracks: list[SubtitleTrack],
+    preference: str = "english",
+) -> SubtitleTrack | None:
+    """Find the best extractable SubtitleTrack matching user preference.
+
+    Supported preferences:
+    - 'whisper_asr' / 'transcription' / 'none' / 'audio' -> None (forces Whisper ASR)
+    - 'first_available' / 'auto' / 'any' -> returns first extractable track
+    - 'english' / 'en' / 'eng' -> matches English text track
+    - 'hindi' / 'hi' / 'hin' -> matches Hindi text track
+    - Specific track ID (e.g. 'emb:2' or 'ext:ep1.en.srt')
+    - Any language name or ISO code.
+    """
+    pref = (preference or "").strip().lower()
+    if pref in {"whisper_asr", "audio_asr", "transcription", "none", "audio", "whisper"}:
+        return None
+
+    usable = extractable_tracks(tracks)
+    if not usable:
+        return None
+
+    if pref in {"first_available", "auto", "any", "first"}:
+        return usable[0]
+
+    # Specific track ID match
+    for t in usable:
+        if t.id.lower() == pref:
+            return t
+
+    # Language code aliases
+    lang_alias_map: dict[str, set[str]] = {
+        "english": {"en", "eng", "english"},
+        "en": {"en", "eng", "english"},
+        "eng": {"en", "eng", "english"},
+        "hindi": {"hi", "hin", "hindi"},
+        "hi": {"hi", "hin", "hindi"},
+        "hin": {"hi", "hin", "hindi"},
+        "japanese": {"ja", "jpn", "japanese"},
+        "ja": {"ja", "jpn", "japanese"},
+        "jpn": {"ja", "jpn", "japanese"},
+        "spanish": {"es", "spa", "spanish"},
+        "french": {"fr", "fra", "fre", "french"},
+        "german": {"de", "deu", "ger", "german"},
+    }
+
+    target_tokens = lang_alias_map.get(pref, {pref})
+
+    # 1. Exact or alias match on track language code or language_label
+    for t in usable:
+        t_lang = (t.language or "").lower()
+        t_label = (t.language_label or "").lower()
+        t_title = (t.title or "").lower()
+        if t_lang in target_tokens or t_label in target_tokens:
+            return t
+        if any(token in t_title for token in target_tokens if len(token) > 2):
+            return t
+
+    return None
 
 
 def extractable_tracks(tracks: list[SubtitleTrack]) -> list[SubtitleTrack]:

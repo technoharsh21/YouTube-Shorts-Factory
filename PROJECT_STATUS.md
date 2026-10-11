@@ -1,10 +1,36 @@
 # Project Status
 
 ## Current Phase
-Anime Story Explainer & Reference Recap Engine (COMPLETE)
+Folder-to-Channel Autopilot & Smart Publishing Engine — COMPLETE (with Embedded Subtitle Fast-Path & Offline Quota Catch-Up)
 
 ## Current Task
-None. Completed all core capabilities derived from benchmark `1.mp4`: (1) Anime Story Explainer prompt engine (`anime-recap-v1.md`), (2) High-speed voice pacing (`0.80` length scale / ~260-300 WPM, `0.08s` pause), (3) Dedicated bottom-bar subtitle safe zone in blurred stack, (4) Dynamic word-by-word karaoke highlighting (`#FFE600` on white text), (5) Broadcast audio loudness mastering (`-11 LUFS`, `1.0 LRA`), (6) VLM Scene Keyframe Semantic Indexer (`vlm/scene_indexer.py`), and (7) VLM-Enhanced Semantic Scene Matcher (`director/semantic_matcher.py`). Full test suite: 1,187 passed, 0 failed. Next.js build: verified. ssf-api and ssf-worker daemons active.
+Autopilot State Persistence, Render Step Tracking, and Universal English YouTube Metadata Enforcement — COMPLETE:
+1. **Live Step Indicators & Render Progress in UI** (`apps/web/src/app/autopilot/client.tsx`):
+   - Added active state metrics: `🎬 Rendering (In Process)`, `⏳ Queued`, `✓ Completed Shorts`, `⚠ Failed`, and `Episodes Analyzed`.
+   - Added dynamic `Pipeline Step Progress` indicator showing active stage (`idle` → `scanning` → `analyzing_episodes` → `generating_shorts` → `rendering` → `scheduling` → `active`), overall progress bar, and active rendering count banner.
+   - Added `Generated Shorts & Render Queue` live table showing short ID, title, format, language, live render status (`⏳ Rendering (stage)`, `✓ Completed`, `⏳ In Queue`), and links for direct preview and MP4 download.
+   - Added `Episode Processing Breakdown` table detailing scan status, detected resolution, and generated shorts count per episode.
+   - Polling hook automatically speeds up to 3-second intervals whenever rendering or queued jobs exist.
+2. **Server Restart Recovery & History Deduplication Across Days** (`backend/src/shorts_factory/autopilot/`):
+   - State survives server/API restarts: `get_autopilot_status` queries SQLite database if in-memory cache is cold, recovering project ID, episode scan list, rendered shorts, and queue status, setting `is_resumed_from_db: True`.
+   - Frontend displays a `Database History Restored` notice alerting the operator that automation state was seamlessly restored without needing to re-run scans from scratch.
+   - `scanner.py` cross-references `source_videos` and `shorts` tables by file hash/name/path, identifying already-processed episodes and tagging them with `already_processed: true`, `existing_shorts_types`, and `existing_shorts_count`.
+   - `orchestrator.py` and `autopilot_routes.py` guarantee deduplication:
+     - Reuses existing project and source records instead of recreating duplicates.
+     - On analysis completion, checks DB for existing short types (`hindi_recap`, `english_recap`, `action_clip`, `comedy_clip`) for that source. If a short type was already generated on Day 1, it is skipped so identical shorts are never regenerated.
+3. **Strict English YouTube Metadata Enforcement (Manual & Autopilot)** (`backend/src/shorts_factory/youtube/metadata_builder.py`, `ai/prompts/youtube-metadata/generate-v1.md`, `pipeline/shorts.py`):
+   - Guaranteed English titles, descriptions, and tags upon YouTube publishing, even when narration audio and subtitles are in Hindi:
+     - `metadata_builder.py` sanitizes series titles to ASCII Latin characters, converts Devanagari labels `Hindi (हिन्दी)` to English `Hindi`, and detects non-Latin characters in titles/descriptions, automatically rewriting them to clean English format with English hashtags.
+     - `generate-v1.md` AI prompt strictly requires LLM output in English regardless of the video's audio or transcript language.
+     - `pipeline/shorts.py` explicitly passes `language="en"` to `generate_metadata` so manual and automated workflows generate English YouTube metadata.
+4. **Automatic Offline Server Catch-Up Trigger on Boot & Action Moments Extraction Fix**:
+   - `init_autopilot_service` now automatically executes `check_and_execute_daily_catchup` upon API server startup if an active autopilot project exists, fulfilling any missed daily quota sequentially without requiring manual button clicks.
+   - Fixed `Candidate` schema instantiation in `orchestrator.py` (`safe_sha` fallback and `x.final_score` sort key), ensuring multi-clip extraction generates all configured action and comedy moments.
+   - All tests passing (24 autopilot/metadata unit tests + 1,208 regression suite tests, Next.js build clean).
+
+
+
+
 
 ## Phase AI Metadata & Real YouTube Publishing Summary — COMPLETE
 

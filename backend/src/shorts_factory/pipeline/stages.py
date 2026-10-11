@@ -187,6 +187,10 @@ def handle_source_validate(
         queue.fail(job.id,
                   f"checksum mismatch: stored={src.sha256[:12]} current={actual_sha[:12]}")
         return
+    if not src.sha256:
+        deps.sources.finalize_import(
+            sid, sha256=actual_sha, size_bytes=path.stat().st_size, storage_path=str(path)
+        )
     deps.sources.set_status(sid, "validated")
     _report(queue, job.id, "source.validate", 1.0)
     _chain(queue, sid, src.project_id, "source.validate",
@@ -469,9 +473,10 @@ def handle_transcribe(
                     "(POST /sources/{}/subtitle-selection)".format(sid))
                 return
         if raw_sub is not None and srt_data.strip() and raw_sub.segments:
+            source_sha = src.sha256 or sha256_file(src_file)
             doc = build_transcript_document(
                 raw_sub,
-                source_sha256=src.sha256 or "",
+                source_sha256=source_sha,
                 provenance={
                     "model": "subtitle_track",
                     "track_id": track.id,
@@ -537,9 +542,10 @@ def handle_transcribe(
 
     try:
         raw: RawTranscription = transcriber.transcribe(audio_path)
+        source_sha = src.sha256 or sha256_file(src_file)
         doc = build_transcript_document(
             raw,
-            source_sha256=src.sha256 or "",
+            source_sha256=source_sha,
             provenance=transcriber.provenance(),
         )
         tmp_path.write_text(
@@ -602,6 +608,17 @@ def handle_scene_detect(
                job.input.get("pipeline", False))
         queue.complete(job.id, {"source_id": sid,
                                 "scene_count": len(doc.get("scenes", []))})
+        try:
+            from ..autopilot.orchestrator import on_episode_analysis_completed
+            on_episode_analysis_completed(
+                db=deps.sources._db,
+                queue=queue,
+                source_id=sid,
+                project_id=proj_id,
+                settings=deps.settings,
+            )
+        except Exception as exc:
+            log.warning("autopilot post-analysis hook failed", extra={"source_id": sid, "error": str(exc)})
         return
 
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.scenes.json"
@@ -609,9 +626,10 @@ def handle_scene_detect(
     tmp_path = out_path.with_name(f"{sid}.scenes.json.part")
     try:
         raw = detector.detect(path)
+        source_sha = src.sha256 or sha256_file(path)
         doc = build_scenes_document(
             raw,
-            source_sha256=src.sha256 or "",
+            source_sha256=source_sha,
             threshold=deps.settings.scene_threshold,
             min_scene_len=deps.settings.scene_min_scene_len,
             source_duration_s=src.duration_s,
@@ -637,6 +655,17 @@ def handle_scene_detect(
            job.input.get("pipeline", False))
     queue.complete(job.id, {"source_id": sid, "scene_count": len(raw),
                             "size_bytes": size})
+    try:
+        from ..autopilot.orchestrator import on_episode_analysis_completed
+        on_episode_analysis_completed(
+            db=deps.sources._db,
+            queue=queue,
+            source_id=sid,
+            project_id=proj_id,
+            settings=deps.settings,
+        )
+    except Exception as exc:
+        log.warning("autopilot post-analysis hook failed", extra={"source_id": sid, "error": str(exc)})
 
 
 # ---------------------------------------------------------------------------

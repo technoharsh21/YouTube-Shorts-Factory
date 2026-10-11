@@ -11,12 +11,14 @@ const GROUPS: NavGroup[] = [
     title: 'Workspace',
     items: [
       { href: '/', label: 'Dashboard', icon: '◧' },
+      { href: '/autopilot', label: 'Autopilot', icon: '⚡' },
       { href: '/projects', label: 'Projects', icon: '▣' },
       { href: '/batches', label: 'Batches', icon: '≡' },
       { href: '/shorts', label: 'Shorts', icon: '▯' },
       { href: '/jobs', label: 'Jobs', icon: '◷' },
     ],
   },
+
   {
     title: 'Manage',
     items: [

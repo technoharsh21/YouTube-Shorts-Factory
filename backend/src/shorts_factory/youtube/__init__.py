@@ -32,6 +32,25 @@ from .service import (
     YouTubeUploadService,
 )
 
+from .auto_scheduler import (
+    CatchupUploadAction,
+    DailyCatchupReport,
+    PublishingSlotConfig,
+    ScheduledPublishSlot,
+    YouTubeAutoScheduler,
+    allocate_publishing_plan,
+    calculate_slot_times,
+    interleave_shorts_by_type_or_lang,
+)
+
+from .metadata_builder import (
+    build_youtube_upload_metadata,
+    clean_series_title,
+    generate_youtube_description,
+    generate_youtube_tags,
+    get_short_category_label,
+)
+
 #: Job types owned by :class:`UploadRunner` (worker dispatch table).
 #: ``schedule_upload`` runs when a schedule's upload window opens;
 #: ``schedule_verify`` checks YouTube for the publication flip — both are
@@ -44,11 +63,15 @@ YOUTUBE_JOB_TYPES: tuple[str, ...] = (
 )
 
 __all__ = [
+    "CatchupUploadAction",
+    "DailyCatchupReport",
+    "PublishingSlotConfig",
     "RETRYABLE_KINDS",
     "SCHEDULE_TRANSITIONS",
     "ScheduleConflictError",
     "ScheduleRepository",
     "ScheduleState",
+    "ScheduledPublishSlot",
     "UploadDeps",
     "UploadMetadata",
     "UploadNotAllowed",
@@ -56,7 +79,16 @@ __all__ = [
     "UploadRunner",
     "YOUTUBE_JOB_TYPES",
     "YouTubeApiError",
+    "YouTubeAutoScheduler",
     "YouTubeUploadService",
+    "allocate_publishing_plan",
+    "build_youtube_upload_metadata",
+    "calculate_slot_times",
+    "clean_series_title",
+    "generate_youtube_description",
+    "generate_youtube_tags",
+    "get_short_category_label",
+    "interleave_shorts_by_type_or_lang",
     "ErrorKind",
     "OAuthStateRepository",
     "normalize_timezone",
@@ -67,3 +99,4 @@ __all__ = [
     "upload_fingerprint",
     "validate_transition",
 ]
+

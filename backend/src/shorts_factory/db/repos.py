@@ -855,6 +855,15 @@ class ShortRepository:
             ).fetchall()
         return [s for r in rows if (s := self.get(r["id"])) is not None]
 
+    def list_for_source(self, source_id: str) -> list[dict[str, Any]]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM shorts WHERE source_id = ?"
+                " ORDER BY created_at DESC",
+                (source_id,),
+            ).fetchall()
+        return [s for r in rows if (s := self.get(r["id"])) is not None]
+
     def list_for_candidate(self, candidate_id: str) -> list[dict[str, Any]]:
         """Every short built from one candidate, oldest→newest (the version
         history). Versions share a ``candidate_id``; the newest is active."""

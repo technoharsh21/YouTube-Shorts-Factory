@@ -21,8 +21,9 @@ Hard rules:
   points, names, outcomes, or claims that are not in the material.
 - If the material is unclear, stay general rather than guess.
 - No clickbait lies, no misleading caps, no emoji spam.
+- LANGUAGE RULE: Always write the title, description, and tags in English (Latin script). If the video narration or transcript is in Hindi or another language, produce English metadata that accurately explains and hooks the content for a global audience.
 
-Write in <<language>>.
+Write in English.
 
 OUTPUT — reply with exactly one JSON object, nothing else:
 {

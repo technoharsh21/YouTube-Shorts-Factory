@@ -165,3 +165,29 @@ Do not rewrite working code.
 - documentation
 - recovery testing
 - reproducibility testing
+
+## Phase 19 — Autonomous Folder-to-Channel Autopilot Pipeline
+- **Phase 1: Multi-Type Recipe Generator & Autonomous Scanner** ✅ DONE
+  - Numerical natural sorting (`Ep 1`, `Ep 2`, `Ep 10`)
+  - Multi-format short recipe creation (Hindi Recaps, English Recaps, Action Moments, Comedy Clips, Punchlines)
+  - Sequential single-episode batch orchestrator
+- **Phase 2: Daily Target Scheduler & Offline Catch-Up Engine** ✅ DONE
+  - `PublishingSlotConfig` (3 Shorts/day, 09:30, 14:30, 19:30, timezone, organic jitter)
+  - Multi-bucket language and type interleaving
+  - YouTube `status.publishAt` cloud scheduling
+  - Offline server startup catch-up recovery loop
+- **Phase 3: Autopilot API Endpoints & Ingestion Integration** ✅ DONE
+  - `POST /autopilot/scan`
+  - `POST /autopilot/start`
+  - `GET /autopilot/status`
+  - `POST /autopilot/catchup`
+  - `GET /autopilot/calendar`
+- **Phase 4: Autopilot Web UI Dashboard** ✅ DONE
+  - Folder selector and scan summary
+  - Channel recipe customizer (intro/outro skips, multi-type checkboxes with counters)
+  - Smart publishing controls (3 Shorts/day target, peak slots, timezone, playlist)
+  - Real-time pipeline monitor and interactive publishing calendar
+  - Manual daily catch-up check action button
+
+
+

@@ -1635,7 +1635,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         draft = generate_metadata(
             provider,
             provider_model=s.ai_model,
-            language=str(narration.get("language") or "en"),
+            language="en",
             tone=str(narration.get("tone") or ""),
             duration_s=float(candidate.duration_s),
             narration_text=narration_text,

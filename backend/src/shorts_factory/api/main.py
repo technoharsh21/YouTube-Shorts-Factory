@@ -93,11 +93,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_offline_service(db, queue, storage, settings)
         init_batch_service(db, queue, settings)
         from .ai_routes import init_ai_routes
+        from .autopilot_routes import init_autopilot_service
         from .product_routes import init_product_routes
         from .vlm_routes import init_vlm_routes
         init_vlm_routes(db, settings)
         init_ai_routes(settings, db)
         init_product_routes(db, queue, storage, settings)
+        init_autopilot_service(db, queue, settings, storage)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})
@@ -134,10 +136,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(PrivateNetworkAccessMiddleware)
     app.include_router(router)
     from .ai_routes import _ai
+    from .autopilot_routes import _router as autopilot_router
     from .product_routes import router as product_router
     app.include_router(_ai)
     app.include_router(product_router)
+    app.include_router(autopilot_router)
     return app
+
 
 
 def run() -> None:

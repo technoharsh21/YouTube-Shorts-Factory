@@ -1,6 +1,59 @@
 # Changelog
 
-## Anime Story Explainer & Reference Recap Engine (2026-10-10)
+## Autonomous Folder-to-Channel Autopilot & Smart Publishing (2026-10-11)
+
+- **Phase 1: Multi-Type Recipe Generator & Autonomous Scanner** (`backend/src/shorts_factory/autopilot/`):
+  - Created `scan_episodes_directory` discovering `.mp4`, `.mkv`, `.mov`, `.ts`, `.avi`, `.webm` files with natural numerical sorting (e.g. `Ep 1`, `Ep 2`, `Ep 10`), ffprobe duration checks, and total output estimation.
+  - Added embedded & sidecar subtitle track inspection during directory scanning (`detect_subtitles_for_file`, `match_subtitle_track`).
+  - Implemented `build_episode_short_specs` generating tailored Short types:
+    - **Narrated Hindi Story Recap** (75s, Pratham voice, Devanagari subtitles, fast 1.25x pacing, loudness mastering).
+    - **Narrated English Story Recap** (75s, Ryan voice, English yellow karaoke subtitles).
+    - **Real Exciting Episode Clips (Original Audio - No Voiceover)**: 30–60s raw peak-action, hilarious comedy, or dramatic climax scenes with original audio + styled subtitles.
+    - **Dialogue Punchlines**: Short punchy character one-liners.
+  - Implemented `AutopilotOrchestrator` managing sequential state machine, project registration, and automatic subtitle selection configuration (fast-path transcript extraction bypassing Whisper ASR).
+- **Phase 2: Daily Target Scheduler & Offline Catch-Up Engine** (`backend/src/shorts_factory/youtube/auto_scheduler.py`):
+  - Created `PublishingSlotConfig` for daily target configuration (default 3/day), peak slot hours (09:30, 14:30, 19:30), timezone awareness, and deterministic organic jitter (+/- 15 mins).
+  - Implemented `interleave_shorts_by_type_or_lang` for multi-bucket round-robin scheduling alternating Hindi recaps, English recaps, and original action clips.
+  - Built `allocate_publishing_plan` mapping shorts to consecutive calendar slots with canonical UTC ISO timestamps and YouTube `status.publishAt` scheduling.
+  - Built `check_and_execute_daily_catchup` offline server resiliency engine: verifies today's quota against the daily target upon server startup/poll and immediately triggers missing daily uploads sequentially with safe spacing (e.g. if server is turned on at 11:00 PM).
+- **Phase 3: Autopilot API Endpoints & Ingestion Integration** (`backend/src/shorts_factory/api/autopilot_routes.py`, `backend/src/shorts_factory/autopilot/orchestrator.py`, `backend/src/shorts_factory/pipeline/stages.py`):
+  - Created `POST /autopilot/scan` verifying episode folder paths, probing subtitle tracks, and computing total output estimates.
+  - Created `POST /autopilot/start` initializing autopilot project, registering episode sources with resolved subtitle preferences, and immediately enqueuing the 5-stage analysis pipeline (`source.validate` → `source.metadata` → `audio.extract` → `transcribe` → `scene.detect`).
+  - Added `on_episode_analysis_completed` hook in `scene.detect` stage to automatically parse transcripts/scenes and generate/enqueue the chosen Shorts (Hindi/English story recaps, action/comedy clips) for sequential rendering.
+  - Created `GET /autopilot/status` providing real-time pipeline execution status and counts.
+  - Created `POST /autopilot/catchup` triggering daily quota deficit evaluation and sequential catch-up uploads.
+  - Created `GET /autopilot/calendar` generating multi-day publishing schedule view.
+- **Phase 4: Autonomous Folder-to-Channel Dashboard UI** (`apps/web/src/app/autopilot/`):
+  - Built full-featured Autopilot Web UI (`/autopilot`):
+    - Multi-step wizard: directory scanner with instant file discovery, duration summary, output estimation, and **Transcript Source & Subtitle Track Preference** selector (`⭐ English Subtitles`, `Hindi Subtitles`, `First Available Subtitle Track`, `Force Faster-Whisper ASR`).
+    - Episode list table with real-time detected subtitle track badges and active fast-path indicators (`⚡ Fast Subtitle` vs `🎙️ Whisper ASR`).
+    - Channel recipe builder with intro/outro theme trimmers ($90\text{s}$/$30\text{s}$), and multi-type Short checkboxes (Hindi/English story recaps, raw exciting action clips, comedy moments, punchlines).
+    - Smart Publishing Engine controls: daily target selector ($3\text{ Shorts/day}$), peak viewing hour slots ($09:30, 14:30, 19:30 \pm 15\text{m}$ jitter), timezone, playlist ID, and offline cloud scheduling notice.
+    - Live Pipeline Monitor: progress bar, active episode name, generated Shorts count, and scheduled slots.
+    - 14-day publication calendar: visual day cards showing slot times, titles, and publication states.
+    - Added `⚡ Daily Catch-Up Check` action button for on-demand offline quota fulfillment.
+- **Phase 5: Automated YouTube SEO Metadata Builder & Rich Title/Description Generator** (`backend/src/shorts_factory/youtube/metadata_builder.py`, `backend/src/shorts_factory/youtube/auto_scheduler.py`, `backend/src/shorts_factory/autopilot/orchestrator.py`, `backend/src/shorts_factory/api/youtube_routes.py`):
+  - Created `clean_series_title` to clean noisy video filenames (e.g. `Avengers Assemble S01E16 [RareToonsIndia].mkv` → `Avengers Assemble S01E16`, stripping release group tags, quality brackets, and codec noise).
+  - Built `build_youtube_upload_metadata` generating tailored, SEO-optimized YouTube titles (e.g. `[Hindi Recap] Avengers Assemble S01E16 #shorts`, `[Story Explainer] Avengers Assemble S01E16 #shorts`, `[Action Climax #1]...`), structured descriptions with hook, scene breakdown, series attribution, audio language badge, and topic hashtags, plus up to 20 relevant keyword tags.
+  - Resolved metadata priority across all endpoints (`schedule_slots`, `check_and_execute_daily_catchup`, `POST /shorts/{id}/youtube/upload`, `POST /shorts/{id}/youtube/schedule`) eliminating raw placeholder fallback titles (such as `Short #41925d83 #shorts` or generic `#shorts #anime #viral`).
+  - Added unit test suite in `backend/tests/test_youtube_metadata_builder.py`.
+- **Phase 6: Server Restart Persistence, Live Render Step Tracking & English Metadata Enforcement** (`backend/`, `apps/web/`):
+  - **Server Restart Recovery & History Deduplication**:
+    - `get_autopilot_status` automatically queries SQLite if the in-memory cache is empty (e.g., following an API/worker server restart on "Day 2"), recovering the project ID, episode scan list, rendered shorts, and queue status (`is_resumed_from_db: True`).
+    - `scan_episodes_directory` inspects `source_videos` and `shorts` records in SQLite, tagging already-created files (`already_processed: true`, `existing_shorts_types`, `existing_shorts_count`) and discounting completed shorts from the output estimate.
+    - `orchestrator.py` checks existing short types per source video (`hindi_recap`, `english_recap`, `action_clip`, `comedy_clip`) and skips re-generating duplicates.
+  - **Live Step Indicators & Rendering Queue in Web UI**:
+    - Overhauled Autopilot Live Monitor: added 6-stat live metrics with dedicated `🎬 Rendering (In Process)` card, dynamic pipeline step tracker, and active render banner.
+    - Added `Generated Shorts & Render Queue` table with live stage statuses (`⏳ Rendering (stage)`, `✓ Completed`, `⏳ In Queue`), and direct preview/download links.
+    - Polling interval dynamically speeds up to 3s during active rendering or queued work.
+  - **Universal English YouTube Publishing Metadata**:
+    - Guaranteed English title, description, and tags across both Autopilot and manual upload/schedule flows, even when video narration and subtitles are in Hindi.
+    - Added non-Latin script detection and ASCII Latin translation fallbacks in `metadata_builder.py`.
+    - Configured AI prompt `youtube-metadata-generate` v1 and `pipeline/shorts.py` to strictly produce English copy (`language="en"`).
+
+
+
+
 
 - **Anime Story Explainer / Full Episode Recap Prompt Engine** (`backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md`, `backend/src/shorts_factory/ai/registry.py`, `backend/src/shorts_factory/narration/generate.py`):
   - Created `anime-recap-v1.md` prompt specialized for chronological, scene-by-scene cause-and-effect story explainer narrations (350–450 words) matching high-retention cartoon/anime recaps (like benchmark `1.mp4`).
