@@ -266,14 +266,14 @@ def rename_project(project_id: str, body: ProjectRename) -> ProjectResponse:
 
 
 @_projects.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: str) -> None:
+def delete_project(project_id: str, force: bool = False) -> None:
     """Delete a project and all its data (DB + filesystem storage).
 
-    Safety checks (all must pass):
+    Safety checks:
       1. Project exists.
       2. No non-terminal jobs (PENDING/RUNNING/RETRYING) for this project.
       3. No active YouTube schedules (scheduled/processing/retry_wait/awaiting).
-      4. No published YouTube uploads.
+      4. No published YouTube uploads (unless force=true).
       5. Derived storage path stays inside the media root (path confinement).
 
     The frontend never sends a filesystem path — the storage directory is
@@ -302,11 +302,11 @@ def delete_project(project_id: str) -> None:
                    "deleted while publication is pending.")
 
     # Check 4: published YouTube uploads
-    if repo.yt_published_count(project_id) > 0:
+    if not force and repo.yt_published_count(project_id) > 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This project contains published Shorts and cannot be "
-                   "deleted because doing so would destroy publishing history.")
+            detail="This project contains published Shorts. Pass force=true to "
+                   "confirm permanent deletion of publishing history and local files.")
 
     # Check 5: path confinement (validate before deleting anything)
     try:

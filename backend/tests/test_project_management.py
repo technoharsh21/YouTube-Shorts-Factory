@@ -409,6 +409,31 @@ def test_delete_with_published_content_blocked(
     assert "published" in d.json()["detail"].lower()
 
 
+def test_delete_with_published_content_allowed_when_forced(
+    client: TestClient, env_db: Database, small_video: Path
+) -> None:
+    """Explicit force=true deletes projects even with published uploads."""
+    p = _project(client, "Published Project Forced")
+    short_id = _short_in_project(env_db, client, p, small_video)
+    with env_db.connect() as conn:
+        conn.execute(
+            "INSERT INTO youtube_upload (id, short_id, fingerprint, status,"
+            " youtube_video_id, title, description, tags_json, category_id,"
+            " privacy_status, video_checksum_sha256, created_at, updated_at)"
+            " VALUES ('up2', ?, 'fpup2', 'uploaded', 'vid456', 'T', 'D',"
+            " '[]', '22', 'public', 'deadbeef',"
+            " '2025-01-01T00:00:00+00:00', '2025-01-01T00:00:00+00:00')",
+            (short_id,),
+        )
+    # Blocked without force
+    d = client.delete(f"/projects/{p}")
+    assert d.status_code == 409
+    # Succeeds with force=true
+    d_forced = client.delete(f"/projects/{p}?force=true")
+    assert d_forced.status_code == 204
+    assert client.get(f"/projects/{p}").status_code == 404
+
+
 def test_delete_with_failed_shorts_allowed(
     client: TestClient, env_db: Database, small_video: Path
 ) -> None:

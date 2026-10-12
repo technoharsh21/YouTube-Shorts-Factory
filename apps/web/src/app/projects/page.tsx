@@ -12,6 +12,7 @@ import {
   Loading,
   PageHeader,
 } from '@/components/ui';
+import { ConfirmProjectDelete } from '@/components/confirm-delete-modal';
 
 /** Project card data — every count comes from the server (no fabrication). */
 type ProjectSummary = {
@@ -90,12 +91,12 @@ export default function ProjectsPage() {
     }
   }
 
-  async function confirmDelete() {
+  async function confirmDelete(force: boolean = false) {
     if (!deleting) return;
     setDeleteError(null);
     setBusy(true);
     try {
-      await api(`/projects/${deleting.id}`, { method: 'DELETE' });
+      await api(`/projects/${deleting.id}${force ? '?force=true' : ''}`, { method: 'DELETE' });
       setDeleting(null);
       await refresh();
     } catch (e) {
@@ -358,90 +359,5 @@ export default function ProjectsPage() {
         onConfirm={confirmDelete}
       />
     </>
-  );
-}
-
-/** Native <dialog>: focus-trapped, Esc closes, backdrop click closes. */
-function ConfirmProjectDelete({
-  project,
-  error,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  project: ProjectSummary | null;
-  error: string | null;
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement | null>(null);
-
-  useEffect(() => {
-    const dlg = ref.current;
-    if (!dlg) return;
-    if (project && !dlg.open) dlg.showModal();
-    if (!project && dlg.open) dlg.close();
-  }, [project]);
-
-  return (
-    <dialog
-      ref={ref}
-      className="confirm-dialog"
-      onClose={onCancel}
-      onClick={(e) => {
-        // Backdrop click closes (unless a delete is in flight).
-        if (e.target === ref.current && !busy) onCancel();
-      }}
-    >
-      {project ? (
-        <>
-          <h3>Delete project “{project.name}”?</h3>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            This permanently removes:
-          </p>
-          <ul>
-            <li>
-              {project.source_count} source video
-              {project.source_count === 1 ? '' : 's'} and their stored copies
-            </li>
-            <li>
-              {project.short_total} generated short
-              {project.short_total === 1 ? '' : 's'}
-              {project.short_completed > 0
-                ? ` (${project.short_completed} completed)`
-                : ''}
-            </li>
-            {project.yt_scheduled > 0 ? (
-              <li>{project.yt_scheduled} scheduled YouTube publish(es)</li>
-            ) : null}
-            {project.yt_published > 0 ? (
-              <li>
-                the publishing history of {project.yt_published} published
-                upload(s)
-              </li>
-            ) : null}
-            <li>All jobs, reviews and analytics for this project</li>
-          </ul>
-          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
-            This cannot be undone. Other projects are never affected.
-          </p>
-          {error ? <ErrorState error={{ message: error }} /> : null}
-          <div className="btn-row" style={{ marginTop: 16 }}>
-            <button type="button" className="secondary" onClick={onCancel} disabled={busy}>
-              Keep project
-            </button>
-            <button
-              type="button"
-              className="danger"
-              onClick={onConfirm}
-              disabled={busy}
-            >
-              {busy ? 'Deleting…' : 'Delete permanently'}
-            </button>
-          </div>
-        </>
-      ) : null}
-    </dialog>
   );
 }

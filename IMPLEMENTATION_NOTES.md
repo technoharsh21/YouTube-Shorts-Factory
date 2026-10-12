@@ -6,6 +6,25 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
+## Storage Management, Artifact Cleanup Utility & Project Deletion Controls (2026-10-12)
+
+- **Storage Management Architecture (`/storage`)**:
+  - `GET /storage/stats`: Analyzes `shutil.disk_usage` for physical partition metrics, categorizes the media root directory into distinct buckets:
+    - `sources`: raw imported/uploaded video footage (`projects/{id}/source`)
+    - `renders`: final rendered `.mp4` video clips (`projects/{id}/renders`)
+    - `narration`: TTS generated audio tracks (`projects/{id}/narration`)
+    - `analysis`: video frames, transcripts, and audio extracts (`projects/{id}/analysis`)
+    - `temp_and_scratch`: scratch directory items (`storage/tmp` and `projects/{id}/tmp`)
+    - `uploaded_reclaimable_bytes`: rendered `.mp4` video files where `shorts.id` is linked to a `youtube_upload` with `status = 'uploaded'`.
+  - `POST /storage/clean`:
+    - `clean_temp`: unlinks temporary files and rmtree on temporary directories in `temp_dir` and project `tmp` subfolders.
+    - `clean_uploaded_shorts`: unlinks physical `.mp4` video files on disk and executes `UPDATE shorts SET output_path = NULL WHERE id = ?`. Retains full metadata, hook text, transcripts, thumbnail files, and live YouTube URLs in SQLite.
+- **Project Deletion Cascading & Force Option**:
+  - `ProjectRepository.delete(project_id)`: Previously, SQLite foreign key constraints (`youtube_schedule` and `youtube_upload` tables referencing `shorts.id`) caused `IntegrityError: FOREIGN KEY constraint failed` on project deletion because cascade was not defined on these tables in migrations v7/v8. Fixed by explicitly deleting child `youtube_schedule` and `youtube_upload` records for shorts in the project before deleting project rows.
+  - `DELETE /projects/{id}?force=true`: The API checks whether published YouTube uploads exist for the project. If `force` is False and `yt_published_count > 0`, it returns HTTP 409 Conflict. If `force=True`, it deletes the project and clears all associated storage.
+  - Reusable `ConfirmProjectDelete` dialog created in `apps/web/src/components/confirm-delete-modal.tsx` with dedicated confirmation checkbox when published uploads are present.
+  - Project Workspace Header (`apps/web/src/components/wizard.tsx`) now exposes Rename and Delete Project buttons with instant redirect back to `/projects`.
+
 ## Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) (2026-10-12)
 
 - **YouTube API Integration & Endpoint Design**:

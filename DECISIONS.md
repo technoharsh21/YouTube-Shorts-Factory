@@ -458,5 +458,15 @@ Status: Accepted (2026-10-11)
 3. **Infinite Seamless Loop Engine (`viral-hook-v1.md`)**:
    - Mandated grammatical loop bridge in Segment `ending`: the final sentence acts as an unresolved clause that flows grammatically directly back into Segment `hook` when the video auto-replays on YouTube, boosting Average Percentage Viewed (APV) above 100%.
 
+## ADR-043 — Storage Reclamation Strategy and Project Deletion Safeguards
+Status: Accepted (2026-10-12)
 
-
+1. **Storage Reclamation Strategy (`storage_routes.py`, `shorts`)**:
+   - High-throughput Short production accumulates significant disk usage from rendered `.mp4` video files.
+   - Once a Short is safely published to YouTube (`youtube_upload.status = 'uploaded'`), keeping the local multi-megabyte `.mp4` file is optional.
+   - Reclaiming deletes the local physical video file and updates `shorts.output_path = NULL`.
+   - All SQLite records, thumbnail images, transcription timestamps, AI narration scripts, and live YouTube watch URLs (`https://youtube.com/shorts/{id}`) remain permanently intact, enabling continued review and analytics without storage exhaustion.
+2. **Project Deletion Cascading & Force Boundaries (`repos.py`, `routes.py`, `ConfirmProjectDelete`)**:
+   - `PRAGMA foreign_keys = ON` in SQLite requires cascading cleanup before removing project rows.
+   - `ProjectRepository.delete` explicitly removes un-cascaded `youtube_schedule` and `youtube_upload` rows associated with any shorts in the project.
+   - Deletion of projects with live YouTube uploads requires an explicit `force=true` query parameter from the client, backed by a confirmation checkbox in the UI, preventing accidental destruction of upload records and publishing history.

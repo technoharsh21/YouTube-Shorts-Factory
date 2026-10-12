@@ -1,14 +1,16 @@
 'use client';
 
-import type { ReactNode } from 'react';
-import { useApi } from '@/lib/api';
+import { useState, type ReactNode } from 'react';
+import { api, fmtBytes, useApi } from '@/lib/api';
 import {
+  ActionButton,
   Badge,
   Card,
   ErrorState,
   KV,
   Loading,
   PageHeader,
+  ProgressBar,
 } from '@/components/ui';
 
 /* ── live endpoint shapes ───────────────────────────────────────────────── */
@@ -19,6 +21,40 @@ type Health = {
   schema_version: number;
   storage_writable: boolean;
   ffmpeg_available: boolean | null;
+};
+
+type StorageCategoryStats = {
+  bytes: number;
+  human_size: string;
+  file_count: number;
+};
+
+type StorageStats = {
+  media_root: string;
+  temp_dir: string;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  disk_total_human: string;
+  disk_free_human: string;
+  disk_used_pct: number;
+  total_app_bytes: number;
+  total_app_human: string;
+  sources: StorageCategoryStats;
+  renders: StorageCategoryStats;
+  narration: StorageCategoryStats;
+  analysis: StorageCategoryStats;
+  temp_and_scratch: StorageCategoryStats;
+  uploaded_reclaimable_bytes: number;
+  uploaded_reclaimable_human: string;
+  uploaded_shorts_count: number;
+};
+
+type StorageCleanResult = {
+  freed_bytes: number;
+  freed_human: string;
+  files_removed: number;
+  cleaned_temp_files: number;
+  cleaned_uploaded_shorts: number;
 };
 
 type RenderSettings = {
@@ -267,15 +303,215 @@ function StaticConfigCard({
   );
 }
 
+function StorageManagerCard({
+  stats,
+  loading,
+  error,
+  onRefresh,
+}: {
+  stats: StorageStats | null;
+  loading: boolean;
+  error: { message: string } | null;
+  onRefresh: () => void;
+}) {
+  const [cleaningTmp, setCleaningTmp] = useState(false);
+  const [reclaimingUploads, setReclaimingUploads] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function handleClean(cleanTemp: boolean, cleanUploaded: boolean) {
+    setActionMessage(null);
+    setActionError(null);
+    if (cleanTemp) setCleaningTmp(true);
+    if (cleanUploaded) setReclaimingUploads(true);
+    try {
+      const res = await api<StorageCleanResult>('/storage/clean', {
+        method: 'POST',
+        json: { clean_temp: cleanTemp, clean_uploaded_shorts: cleanUploaded },
+      });
+      setActionMessage(
+        `Cleanup completed: ${res.freed_human} reclaimed across ${res.files_removed} file(s)`
+      );
+      onRefresh();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCleaningTmp(false);
+      setReclaimingUploads(false);
+    }
+  }
+
+  if (loading && stats === null) {
+    return (
+      <Card title="Storage management & cleanup">
+        <Loading />
+      </Card>
+    );
+  }
+
+  if (stats === null) {
+    return (
+      <Card title="Storage management & cleanup">
+        <ErrorState error={error ?? { message: 'Could not load storage stats.' }} onRetry={onRefresh} />
+      </Card>
+    );
+  }
+
+  const diskUsedBytes = Math.max(0, stats.disk_total_bytes - stats.disk_free_bytes);
+  const diskFraction = stats.disk_used_pct > 0 ? stats.disk_used_pct / 100 : 0;
+
+  return (
+    <Card title="Storage management & cleanup">
+      <div style={{ marginBottom: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 13,
+            marginBottom: 6,
+          }}
+        >
+          <span>
+            <strong>System disk:</strong> {fmtBytes(diskUsedBytes)} used ({stats.disk_used_pct.toFixed(1)}%) of{' '}
+            {stats.disk_total_human}
+          </span>
+          <span className="muted">{stats.disk_free_human} free</span>
+        </div>
+        <ProgressBar fraction={diskFraction} />
+      </div>
+
+      <div style={{ marginBottom: 16 }}>
+        <h3 style={{ fontSize: 14, margin: '0 0 8px' }}>
+          Application storage ({stats.total_app_human} total)
+        </h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Files</th>
+              <th>Size</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Source videos (uploaded raw footage)</td>
+              <td className="mono">{stats.sources.file_count}</td>
+              <td className="mono">{stats.sources.human_size}</td>
+            </tr>
+            <tr>
+              <td>Rendered shorts (generated .mp4 clips)</td>
+              <td className="mono">{stats.renders.file_count}</td>
+              <td className="mono">{stats.renders.human_size}</td>
+            </tr>
+            <tr>
+              <td>Narration audio (TTS tracks)</td>
+              <td className="mono">{stats.narration.file_count}</td>
+              <td className="mono">{stats.narration.human_size}</td>
+            </tr>
+            <tr>
+              <td>Analysis cache (transcripts, audio, vision)</td>
+              <td className="mono">{stats.analysis.file_count}</td>
+              <td className="mono">{stats.analysis.human_size}</td>
+            </tr>
+            <tr>
+              <td>Temporary & scratch files</td>
+              <td className="mono">{stats.temp_and_scratch.file_count}</td>
+              <td className="mono">{stats.temp_and_scratch.human_size}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div
+        style={{
+          background: 'var(--surface-2, rgba(255,255,255,0.03))',
+          padding: '12px 14px',
+          borderRadius: 6,
+          marginBottom: 16,
+          border: '1px solid var(--border)',
+        }}
+      >
+        <h4 style={{ fontSize: 13, margin: '0 0 6px' }}>Reclaimable disk space</h4>
+        <p className="muted" style={{ fontSize: 12, margin: '0 0 10px' }}>
+          Shorts safely uploaded and published to YouTube no longer require local .mp4 video files.
+          Reclaiming deletes the local video files while keeping YouTube links, thumbnails, and channel metadata safe in your database.
+        </p>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <span style={{ fontSize: 13 }}>
+            <strong>{stats.uploaded_reclaimable_human}</strong> reclaimable across{' '}
+            <strong>{stats.uploaded_shorts_count}</strong> uploaded short(s)
+          </span>
+          <ActionButton
+            onClick={() => void handleClean(false, true)}
+            disabled={reclaimingUploads || stats.uploaded_shorts_count === 0}
+            title={
+              stats.uploaded_shorts_count === 0
+                ? 'No uploaded shorts eligible to reclaim.'
+                : 'Delete local MP4s of published shorts'
+            }
+          >
+            {reclaimingUploads ? 'Reclaiming…' : 'Reclaim uploaded shorts'}
+          </ActionButton>
+        </div>
+      </div>
+
+      <div className="btn-row" style={{ alignItems: 'center' }}>
+        <ActionButton
+          className="secondary"
+          onClick={() => void handleClean(true, false)}
+          disabled={cleaningTmp || stats.temp_and_scratch.file_count === 0}
+          title={
+            stats.temp_and_scratch.file_count === 0
+              ? 'No temporary files to clean.'
+              : 'Clean temporary processing scratch files'
+          }
+        >
+          {cleaningTmp ? 'Cleaning…' : 'Clean temporary scratch files'}
+        </ActionButton>
+      </div>
+
+      {actionMessage ? (
+        <div
+          style={{
+            marginTop: 12,
+            padding: '8px 12px',
+            background: 'rgba(34,197,94,0.1)',
+            color: '#22c55e',
+            borderRadius: 4,
+            fontSize: 12,
+          }}
+        >
+          ✓ {actionMessage}
+        </div>
+      ) : null}
+      {actionError ? (
+        <div style={{ marginTop: 12 }}>
+          <ErrorState error={{ message: actionError }} />
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
 /* ── page ──────────────────────────────────────────────────────────────── */
 
 export default function SettingsPage() {
   const health = useApi<Health>('/health');
+  const storage = useApi<StorageStats>('/storage/stats');
   const render = useApi<RenderSettings>('/settings/render');
   const profiles = useApi<RenderProfile[]>('/render/profiles');
 
   const refreshAll = () => {
     void health.refresh();
+    void storage.refresh();
     void render.refresh();
     void profiles.refresh();
   };
@@ -290,6 +526,13 @@ export default function SettingsPage() {
             Refresh
           </button>
         }
+      />
+
+      <StorageManagerCard
+        stats={storage.data}
+        loading={storage.loading}
+        error={storage.error}
+        onRefresh={() => void storage.refresh()}
       />
 
       <LiveCard

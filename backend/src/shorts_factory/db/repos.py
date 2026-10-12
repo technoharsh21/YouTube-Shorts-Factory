@@ -129,8 +129,18 @@ class ProjectRepository:
         return proj
 
     def delete(self, project_id: str) -> None:
-        """Delete a project row. CASCADE handles all child rows."""
+        """Delete a project row and clean up associated child records."""
         with self._db.connect() as conn:
+            conn.execute(
+                "DELETE FROM youtube_schedule WHERE short_id IN"
+                " (SELECT id FROM shorts WHERE project_id = ?)",
+                (project_id,),
+            )
+            conn.execute(
+                "DELETE FROM youtube_upload WHERE short_id IN"
+                " (SELECT id FROM shorts WHERE project_id = ?)",
+                (project_id,),
+            )
             cur = conn.execute(
                 "DELETE FROM projects WHERE id = ?", (project_id,)
             )

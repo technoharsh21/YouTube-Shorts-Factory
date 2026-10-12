@@ -17,7 +17,9 @@
  */
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { ConfirmProjectDelete, type DeletableProject } from '@/components/confirm-delete-modal';
 
 import {
   ApiError,
@@ -196,6 +198,66 @@ function Stepper({ phase, hasSource, flags, onJump }: {
 /* ── Main component ───────────────────────────────────────────────────────── */
 
 export default function Wizard({ projectId }: { projectId: string }) {
+  const router = useRouter();
+
+  type ProjectDetails = {
+    id: string;
+    name: string;
+    status: string;
+    created_at: string;
+    updated_at: string;
+  };
+
+  const projectData = useApi<ProjectDetails>(`/projects/${projectId}`);
+  const projectSummaries = useApi<{ projects: DeletableProject[] }>('/projects/summary');
+  const activeProjectSummary: DeletableProject | null =
+    projectSummaries.data?.projects?.find((p) => p.id === projectId) ??
+    (projectData.data ? { id: projectData.data.id, name: projectData.data.name } : null);
+
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameBusy, setRenameBusy] = useState(false);
+
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  async function handleRename() {
+    const next = renameValue.trim();
+    if (!next) return;
+    setRenameBusy(true);
+    try {
+      await api(`/projects/${projectId}`, { method: 'PATCH', json: { name: next } });
+      setIsRenaming(false);
+      void projectData.refresh();
+      void projectSummaries.refresh();
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: null,
+      });
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  async function handleDeleteProject(force: boolean = false) {
+    setDeleteError(null);
+    setDeleteBusy(true);
+    try {
+      await api(`/projects/${projectId}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+      router.push('/projects');
+    } catch (e) {
+      setDeleteError(
+        e instanceof ApiError
+          ? e.message
+          : 'Delete failed. The project was left untouched.',
+      );
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
   const [source, setSource] = useState<Source | null>(null);
   const [mode, setMode] = useState<'highlights' | 'recap' | 'pack'>('highlights');
@@ -931,12 +993,63 @@ export default function Wizard({ projectId }: { projectId: string }) {
   return (
     <>
       <PageHeader
-        title="Create a Short"
-        subtitle="Upload → configure once → pick the moments → review. Leave anytime — come back and it reopens right here."
+        title={
+          isRenaming ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, maxWidth: 420 }}>
+              <input
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                autoFocus
+                maxLength={200}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleRename();
+                  if (e.key === 'Escape') setIsRenaming(false);
+                }}
+              />
+              <ActionButton onClick={handleRename} disabled={renameBusy || !renameValue.trim()}>
+                Save
+              </ActionButton>
+              <button type="button" className="ghost" onClick={() => setIsRenaming(false)}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <span>{projectData.data?.name ?? 'Create a Short'}</span>
+          )
+        }
+        subtitle={
+          projectData.data
+            ? `Project · ${projectData.data.name} — upload, configure, pick moments, and review.`
+            : 'Upload → configure once → pick the moments → review. Leave anytime — come back and it reopens right here.'
+        }
         actions={
-          <Link className="secondary" href="/projects">
-            ← All projects
-          </Link>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Link className="secondary" href="/projects">
+              ← All projects
+            </Link>
+            {!isRenaming && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setRenameValue(projectData.data?.name ?? '');
+                  setIsRenaming(true);
+                }}
+              >
+                Rename
+              </button>
+            )}
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                setDeleteError(null);
+                setIsDeleting(true);
+              }}
+            >
+              Delete project
+            </button>
+          </div>
         }
       />
 
@@ -1795,6 +1908,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
           </Card>
         )}
       </div>
+
+      <ConfirmProjectDelete
+        project={isDeleting ? activeProjectSummary : null}
+        error={deleteError}
+        busy={deleteBusy}
+        onCancel={() => {
+          if (!deleteBusy) setIsDeleting(false);
+        }}
+        onConfirm={handleDeleteProject}
+      />
     </>
   );
 }

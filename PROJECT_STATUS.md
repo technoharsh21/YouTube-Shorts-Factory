@@ -1,29 +1,28 @@
 # Project Status
 
 ## Current Phase
-Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) — COMPLETE
+Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE
 
 ## Current Task
-Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) — COMPLETE:
-1. **Automated YouTube API Posting via `commentThreads.insert`**:
-   - `post_comment_thread()` added to `YouTubeClient` protocol, `GoogleYouTubeClient` (`POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet`), and `FakeYouTubeClient`.
-   - `YouTubeUploadService.post_pinned_comment()` automatically triggers comment thread creation after video upload (`handle_upload`) and after scheduled publish (`_do_schedule_upload`).
-   - Isolated in `contextlib.suppress(Exception)` to guarantee video upload records are never compromised if comments fail or channel comments are restricted.
-2. **API & Metadata Support**:
-   - Added `pinned_comment` field to `YouTubeUploadCreate`, `YouTubeScheduleCreate`, `MetadataResponse`, and `MetadataUpdateRequest`.
-   - Added endpoint `POST /shorts/{short_id}/youtube/comment` to manually post or update comment threads under published shorts.
-   - Updated `PUT /shorts/{short_id}/metadata` and `GET /shorts/{short_id}/metadata` to review and persist pinned comments.
-3. **Frontend Creator UI Controls**:
-   - Added "Pinned Comment (Debate Prompt)" textarea in Step 2 of Short workspace (`apps/web/src/app/shorts/[id]/client.tsx`).
-   - Added 1-click "💬 Post Comment to YouTube" button for uploaded Shorts.
-   - Tied `pinned_comment` into `uploadToYouTube` and `submitSchedule`.
+Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE:
+1. **Storage Management & Artifact Cleanup Backend (`/storage`)**:
+   - `GET /storage/stats`: Live disk usage and comprehensive application breakdown into `sources`, `renders`, `narration`, `analysis`, and `temp_and_scratch`, plus reclaimable uploaded shorts count and bytes.
+   - `POST /storage/clean`: 1-click cleanup actions supporting clearing temp scratch directories and reclaiming local `.mp4` video files for shorts safely published to YouTube, resetting `shorts.output_path = NULL` while preserving channel links and thumbnails.
+   - Mounted `storage_router` in `backend/src/shorts_factory/api/main.py`.
+2. **Project Deletion Safety & Force Controls**:
+   - Cascaded un-cascaded `youtube_schedule` and `youtube_upload` records in `ProjectRepository.delete()`, eliminating foreign key constraint failures.
+   - Added `force: bool = False` query parameter on `DELETE /projects/{id}` to require explicit confirmation before deleting projects with published YouTube history.
+   - Created reusable `ConfirmProjectDelete` dialog in `apps/web/src/components/confirm-delete-modal.tsx` with dedicated warning callout and confirmation checkbox for force deletion of projects with published uploads.
+   - Added Project Header action controls (Rename and Delete Project with redirect) directly to `apps/web/src/components/wizard.tsx`.
+3. **Frontend Settings Storage Management Panel**:
+   - Implemented `StorageManagerCard` in `apps/web/src/app/settings/page.tsx` displaying system disk gauge, category table, 1-click "Clean temporary scratch files", and 1-click "Reclaim uploaded shorts".
 4. **Verification**:
-   - 8 unit and integration tests passing in `backend/tests/test_youtube_pinned_comment.py`.
-   - 93 existing YouTube tests passing with 0 regressions.
-   - Frontend type-check passing with 0 errors (`pnpm web:typecheck`).
+   - 3 new tests in `backend/tests/test_storage_routes.py` passing with 100% success.
+   - 27 project management tests in `backend/tests/test_project_management.py` passing.
+   - Frontend TypeScript typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
 
 ## Previous Phase
-Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE
+Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) — COMPLETE
 1. **Guided "Create a Short" Flow Now Opens by Default**:
    - `/projects/[id]` now directly renders the guided `Wizard` component with smart overview of existing videos and shorts.
    - `/projects/[id]/create` redirects directly to `/projects/[id]`.

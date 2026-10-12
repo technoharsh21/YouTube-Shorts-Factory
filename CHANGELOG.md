@@ -1,6 +1,22 @@
 # Changelog
 
-## Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) (2026-10-12)
+## Storage Management, Artifact Cleanup Utility & Project Deletion Controls (2026-10-12)
+
+- **Storage Management & Artifact Cleanup Backend**:
+  - Implemented `GET /storage/stats` in `shorts_factory.api.storage_routes` reporting disk usage, per-category breakdown (`sources`, `renders`, `narration`, `analysis`, `temp_and_scratch`), and reclaimable uploaded shorts.
+  - Implemented `POST /storage/clean` supporting clearing temporary processing scratch files and reclaiming local `.mp4` video files for shorts safely published to YouTube. Sets `shorts.output_path = NULL` while preserving all database records, thumbnail assets, and YouTube links.
+  - Added Pydantic schemas in `shorts_factory.api.schemas`: `StorageCategoryStats`, `StorageStatsResponse`, `StorageCleanRequest`, and `StorageCleanResponse`.
+- **Project Deletion Safety & Force Controls**:
+  - Resolved SQLite foreign key constraint integrity crashes by cascading un-cascaded `youtube_schedule` and `youtube_upload` rows in `ProjectRepository.delete()`.
+  - Added `force: bool = False` query parameter to `DELETE /projects/{id}`. Blocks deletion if published YouTube uploads exist unless `force=true` is explicitly passed.
+  - Extracted reusable `ConfirmProjectDelete` modal in `apps/web/src/components/confirm-delete-modal.tsx` with dedicated safety callout and confirmation checkbox for force deletion of projects with published uploads.
+  - Integrated Project Workspace Header controls (Rename and Delete Project with redirect) directly into `apps/web/src/components/wizard.tsx`.
+- **Storage Management Frontend UI**:
+  - Added interactive `StorageManagerCard` in `apps/web/src/app/settings/page.tsx` displaying system disk gauge, category table, 1-click "Clean temporary scratch files", and 1-click "Reclaim uploaded shorts".
+- **Verification**:
+  - 3 unit/integration tests in `backend/tests/test_storage_routes.py` passing with 100% success.
+  - 27 project management tests in `backend/tests/test_project_management.py` passing (including `test_delete_with_published_content_allowed_when_forced`).
+  - Next.js typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
 
 - **Automated YouTube Discussion Thread Insertion**:
   - Implemented `post_comment_thread(access_token, video_id, text)` on `YouTubeClient` protocol, `GoogleYouTubeClient` (`POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet`), and `FakeYouTubeClient`.

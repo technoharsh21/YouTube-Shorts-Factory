@@ -821,3 +821,45 @@ class ProductionPackResponse(BaseModel):
     total_shorts_queued: int
     items: list[PackShortItem]
     created_at: str
+
+
+# ── Storage Management & Cleanup ──────────────────────────────────────
+
+
+class StorageCategoryStats(BaseModel):
+    bytes: int
+    human_size: str
+    file_count: int
+
+
+class StorageStatsResponse(BaseModel):
+    media_root: str
+    temp_dir: str
+    disk_total_bytes: int
+    disk_free_bytes: int
+    disk_total_human: str
+    disk_free_human: str
+    disk_used_pct: float
+    total_app_bytes: int
+    total_app_human: str
+    sources: StorageCategoryStats
+    renders: StorageCategoryStats
+    narration: StorageCategoryStats
+    analysis: StorageCategoryStats
+    temp_and_scratch: StorageCategoryStats
+    uploaded_reclaimable_bytes: int
+    uploaded_reclaimable_human: str
+    uploaded_shorts_count: int
+
+
+class StorageCleanRequest(BaseModel):
+    clean_temp: bool = True
+    clean_uploaded_shorts: bool = False
+
+
+class StorageCleanResponse(BaseModel):
+    freed_bytes: int
+    freed_human: str
+    files_removed: int
+    cleaned_temp_files: int
+    cleaned_uploaded_shorts: int
