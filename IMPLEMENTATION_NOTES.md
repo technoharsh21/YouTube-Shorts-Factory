@@ -6,6 +6,21 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
+## Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) (2026-10-12)
+
+- **Guided Flow (`Wizard`) as Direct Default Route**:
+  - `apps/web/src/app/projects/[id]/page.tsx` directly renders `<Wizard projectId={id} />`.
+  - When opened, the wizard displays the project's smart overview (existing videos and shorts) with a prominent "New Short — upload a video" button. If the project has no videos, it seamlessly transitions into the video upload step.
+  - `/projects/[id]/create` redirects with Next.js `redirect()` to `/projects/[id]`.
+  - Removed self-referential "Advanced workspace" link in `wizard.tsx`, replacing it with `← All projects` pointing back to `/projects`.
+  - Renamed "Open workspace" on the project summary cards (`projects/page.tsx`) to "Open project".
+- **Dead Code and Modal Removal**:
+  - Deleted legacy `ProjectDetailClient` (`apps/web/src/app/projects/[id]/client.tsx`).
+  - Deleted `ProductionPackModal` (`apps/web/src/components/production-pack-modal.tsx`).
+  - Removed `GenerateShortModal`, `ModalProps`, and `RecapSettings` from `apps/web/src/components/generate-config.tsx`.
+  - Removed `SubtitlePickerModal` from `apps/web/src/components/subtitle-picker.tsx`.
+  - Zero TypeScript compile errors (`pnpm web:typecheck`) and clean production build (`pnpm web:build`).
+
 ## Autopilot Review Queue & Entertainment Metadata Auto-Enrichment (2026-10-12)
 
 - **Elimination of Fallback/Placeholder Names (`metadata_builder.py`)**:

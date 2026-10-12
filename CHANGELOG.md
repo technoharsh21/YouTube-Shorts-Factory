@@ -1,6 +1,23 @@
 # Changelog
 
-## Autopilot Global Review Hub & Auto-Publisher Release Pipeline (2026-10-11)
+## Project Workspace Refactor: Guided Flow as Default & Legacy Screen Removal (2026-10-12)
+
+- **Guided "Create a Short" Flow Now Opens by Default on `/projects/[id]`**:
+  - Updated [`apps/web/src/app/projects/[id]/page.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/app/projects/[id]/page.tsx) to directly render the [`Wizard`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/wizard.tsx) component with smart project overview (existing videos and shorts list, plus a 1-click "New Short — Upload Video" action).
+  - Configured [`apps/web/src/app/projects/[id]/create/page.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/app/projects/[id]/create/page.tsx) to redirect cleanly to `/projects/[id]` to consolidate navigation into a single unified route.
+  - Replaced the "Advanced workspace" self-referential header link in [`apps/web/src/components/wizard.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/wizard.tsx) with a clean "← All projects" navigation button linking back to `/projects`.
+  - Updated project card actions in [`apps/web/src/app/projects/page.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/app/projects/page.tsx) from "Open workspace" to "Open project".
+- **Cleaned Up Obsolete Screens and Modals**:
+  - Deleted legacy `ProjectDetailClient` (`apps/web/src/app/projects/[id]/client.tsx`, 1,293 lines).
+  - Deleted unused `ProductionPackModal` (`apps/web/src/components/production-pack-modal.tsx`, 361 lines).
+  - Removed obsolete `GenerateShortModal`, `ModalProps`, and `RecapSettings` from [`apps/web/src/components/generate-config.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/generate-config.tsx).
+  - Removed unused `SubtitlePickerModal` from [`apps/web/src/components/subtitle-picker.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/subtitle-picker.tsx).
+- **Verification**:
+  - Next.js type-check (`pnpm web:typecheck`) and production build (`pnpm web:build`) passing with 0 errors.
+  - All 4 backend unit tests passing.
+  - Development servers (`ssf-api` on `:8750`, `ssf-worker`, and Next.js dev server on `:3000`) live and healthy.
+
+
 
 - **Replaced Autonomous Folder-Scanning with Creator-Controlled Review Flow**:
   - Deprecated autonomous unreviewed video creation on episode analysis hooks in `pipeline/stages.py`, ensuring only intentional creator-initiated renders occur.

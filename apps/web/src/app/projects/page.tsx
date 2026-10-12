@@ -319,7 +319,7 @@ export default function ProjectsPage() {
 
                     <div className="btn-row">
                       <Link className="btn" href={`/projects/${p.id}`}>
-                        Open workspace
+                        Open project
                       </Link>
                       <button
                         type="button"

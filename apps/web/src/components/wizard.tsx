@@ -934,8 +934,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
         title="Create a Short"
         subtitle="Upload → configure once → pick the moments → review. Leave anytime — come back and it reopens right here."
         actions={
-          <Link className="secondary" href={`/projects/${projectId}`}>
-            Advanced workspace
+          <Link className="secondary" href="/projects">
+            ← All projects
           </Link>
         }
       />

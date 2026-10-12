@@ -1,4 +1,4 @@
-import ProjectDetailClient from './client';
+import Wizard from '@/components/wizard';
 
 export default async function ProjectDetailPage({
   params,
@@ -6,5 +6,6 @@ export default async function ProjectDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  return <ProjectDetailClient projectId={id} />;
+  return <Wizard projectId={id} />;
 }
+

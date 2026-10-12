@@ -1,10 +1,28 @@
 # Project Status
 
 ## Current Phase
-Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`Autopilot`) — COMPLETE
+Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE
 
 ## Current Task
-Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`Autopilot`) — COMPLETE:
+Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE:
+1. **Guided "Create a Short" Flow Now Opens by Default**:
+   - `/projects/[id]` now directly renders the guided `Wizard` component with smart overview of existing videos and shorts.
+   - `/projects/[id]/create` redirects directly to `/projects/[id]`.
+   - Updated wizard header action from "Advanced workspace" to "← All projects".
+   - Updated project list action button from "Open workspace" to "Open project".
+2. **Removed Obsolete Screens and Modals**:
+   - Removed `apps/web/src/app/projects/[id]/client.tsx` (1,293 lines).
+   - Removed `apps/web/src/components/production-pack-modal.tsx` (361 lines).
+   - Removed `GenerateShortModal`, `ModalProps`, and `RecapSettings` from `apps/web/src/components/generate-config.tsx`.
+   - Removed `SubtitlePickerModal` from `apps/web/src/components/subtitle-picker.tsx`.
+3. **Verification**:
+   - Next.js type-check and production build passing with 0 errors.
+   - All backend tests passing.
+   - Dev servers running and live.
+
+## Previous Phase
+Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`Autopilot`) — COMPLETE
+
 1. **Creator-Controlled Review Flow Replaces Autonomous Folder-Scanning**:
    - Removed unreviewed autonomous auto-spawning triggers from scene analysis hooks (`pipeline/stages.py`), ensuring videos are rendered intentionally by the creator within projects and batches.
    - Replaced folder-scanning wizard in `apps/web/src/app/autopilot/client.tsx` with a unified 3-tab cross-project release pipeline:
