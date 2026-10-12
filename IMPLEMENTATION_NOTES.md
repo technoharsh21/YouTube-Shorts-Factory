@@ -6,6 +6,22 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
+## Autopilot Review Queue & Entertainment Metadata Auto-Enrichment (2026-10-12)
+
+- **Elimination of Fallback/Placeholder Names (`metadata_builder.py`)**:
+  - `is_placeholder_title()` strictly flags empty strings, `"Short"`, `"short 123"`, `"Short #..."`, `"Episode [hash]"`, and raw trailing hex IDs (`... #[a-f0-9]{6,8}`).
+  - `generate_clean_entertainment_title()` extracts clean headline snippets from hook, payoff, or story arc, pairing them with format badges (e.g. `[Story Explainer]`, `[Action Climax]`), series attribution, and `#shorts` tag within the 100-character YouTube limit.
+- **Enrichment Lifecycle (`enrich_short_metadata`)**:
+  - Automatically enriches any rendered short entering the review queue if metadata is missing or placeholder.
+  - Combines narration text, director plan (hook, arc, payoff), series name, and audio preferences into a rich narrative context for LLM metadata generation (`ai/metadata.py` via Gemini/OpenAI).
+  - Falls back gracefully to deterministic multi-line YouTube descriptions and 15–20 targeted tags if the LLM provider is offline.
+  - Category is strictly enforced as **YouTube Category 24 (`Entertainment`)**.
+  - Generated metadata is saved to `shorts.meta_json` via `ShortRepository.set_stage_output()`, ensuring subsequent loads are instant (cache hits without API re-generation).
+- **Creator Review Hub & UI Pre-fill (`apps/web/src/app/autopilot/client.tsx`)**:
+  - "Needs Review" card displays the auto-filled title, hook, description snippet, tag chips, pinned comment, and `🎭 Entertainment (24)` badge.
+  - "Edit Metadata" dialog pre-fills all fields with the enriched values, with YouTube Category explicitly displayed as `Entertainment (24)`.
+  - Approving or publishing directly respects these values, guaranteeing no video uploads to YouTube with random placeholder titles.
+
 ## Subtitle Grouping & Acoustic Boundary Normalization (2026-10-10)
 
 - **Monotonic Boundary Constraints (`subtitles/grouping.py`)**: Whisper word timestamps derived from continuous multilingual audio (e.g., Hindi Piper TTS) can report minor acoustic overlaps across segment boundaries. `group_timed_words()` sanitizes and clamps consecutive caption groups so `group[i].end_s <= group[i+1].start_s` and `group[i].end_s - group[i].start_s <= max_duration_s`, guaranteeing that Pydantic `CaptionDocument` validation and downstream ASS burning succeed deterministically without timeline collisions.
@@ -156,6 +172,19 @@ No implementation phase has been completed in this specification package.
 ### 6. Background Music (BGM) Mixing with Sidechain Ducking (`audio/mix.py`, `pipeline/shorts.py`)
 - `MixConfig` supports `bgm_volume: float = 0.12`.
 - `compose_audio()` accepts `bgm_wav: Path | None`. When present alongside voiceover narration, FFmpeg builds a 3-input filter complex with `asplit=3` sidechain compressor ducking both the source audio bed and background music during speech, normalized to EBU R128 (`-11 LUFS`).
+
+### 7. Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`autopilot_routes.py`, `client.tsx`)
+- **Creator Review Hub replaces Autonomous Scanning**: Creators render Shorts within projects or batch generator. Completed videos (`status == 'completed'`) automatically enter the cross-project review queue.
+- **1-Click Review & Auto-Schedule (Daily 3)**:
+  - `find_next_available_publishing_slot()` inspects existing rows in `youtube_schedule`, scanning forward from current wall-clock time in the configured timezone (`Asia/Kolkata`) across configured cadence slots (`09:30`, `14:30`, `19:30`).
+  - `approve_and_schedule_short()` transitions `review.status` to `approved` and registers a scheduled publishing slot in `youtube_schedule`.
+  - Creator can customize titles, descriptions, tags, pinned comments, and privacy status before or during approval.
+- **Schedule Queue & Immediate Dispatch**:
+  - `GET /autopilot/schedule-queue` displays queued videos in chronological order.
+  - `POST /autopilot/schedule-queue/{short_id}/publish-now` allows immediate upload without waiting for the scheduled slot.
+- **Uploaded to YouTube & Disk Storage Reclamation**:
+  - `GET /autopilot/uploaded` lists published shorts with direct links to YouTube Shorts (`https://youtube.com/shorts/{id}`).
+  - `DELETE /autopilot/shorts/{short_id}` and `DELETE /shorts/{short_id}` safely unlinks the rendered MP4 file from disk and deletes the database record, with cascading FK cleanup on `youtube_schedule` and `youtube_upload` rows.
 
 ## Future implementation requirements
 

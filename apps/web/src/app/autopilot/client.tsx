@@ -1,1191 +1,1328 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Badge, Card, EmptyState, PageHeader, ProgressBar, Stat } from '@/components/ui';
-import { api, useApi } from '@/lib/api';
+import { Badge, Card, EmptyState, PageHeader, Stat } from '@/components/ui';
+import { API_URL, api } from '@/lib/api';
 
 /* ── Shapes ─────────────────────────────────────────────────────────────── */
 
-type EpisodeScanItem = {
-  filename: string;
-  filepath: string;
-  file_size_bytes: number;
-  duration_s?: number | null;
-  status: string;
-  shorts_count?: number;
-  already_processed?: boolean;
-  existing_shorts_types?: string[];
-  existing_shorts_count?: number;
-  error?: string | null;
-  detected_subtitles?: Array<{
-    id: string;
-    codec: string;
-    language?: string | null;
-    language_label?: string | null;
-    title?: string | null;
-    extractable?: boolean;
-  }>;
-  selected_subtitle?: string | null;
-  has_subtitles?: boolean;
+type OverviewData = {
+  pending_review_count: number;
+  scheduled_count: number;
+  uploaded_count: number;
+  daily_target: number;
+  time_slots: string[];
+  timezone: string;
+  youtube_connected: boolean;
+  channel_title?: string | null;
 };
 
-type ScanResponse = {
-  folder_path: string;
-  is_valid_dir: boolean;
-  total_episodes_found: number;
-  episodes: EpisodeScanItem[];
-  estimated_shorts_total: number;
-  estimated_publishing_days: number;
-};
-
-type GeneratedShortItem = {
+type ReviewItem = {
   id: string;
+  project_id: string;
+  project_name: string;
+  source_id: string;
+  source_filename: string;
+  title: string;
+  description: string;
+  tags: string[];
+  pinned_comment: string;
+  category_id?: string;
+  category_name?: string;
+  hook?: string;
+  payoff?: string;
+  short_type: string;
+  language: string;
+  output_path: string;
+  video_url: string;
+  thumbnail_url: string;
+  review_status: string;
+  created_at: string;
+};
+
+type ScheduledItem = {
+  schedule_id: string;
+  short_id: string;
+  project_id: string;
+  project_name: string;
+  source_filename: string;
   title: string;
   short_type: string;
   language: string;
-  status: string;
-  stage?: string;
-  error?: string | null;
-  source_id?: string;
-  source_filename?: string;
-  output_path?: string | null;
-  has_video?: boolean;
-  created_at?: string;
-};
-
-type EpisodeStatusItem = {
-  source_id?: string;
-  filename: string;
-  status: string;
-  duration_s?: number | null;
-  shorts_count?: number;
-  completed_count?: number;
-};
-
-type AutopilotStatusResponse = {
-  run_id?: string;
-  project_id?: string;
-  folder_path?: string;
-  status: string;
-  current_step?: string;
-  total_episodes?: number;
-  episodes_analyzed_count?: number;
-  current_episode_index?: number;
-  current_episode_name?: string;
-  shorts_generated_count?: number;
-  shorts_rendering_count?: number;
-  shorts_queued_count?: number;
-  shorts_completed_count?: number;
-  shorts_failed_count?: number;
-  shorts_scheduled_count?: number;
-  shorts_published_count?: number;
-  message?: string;
-  counts?: Record<string, number>;
-  episodes?: EpisodeStatusItem[];
-  shorts?: GeneratedShortItem[];
-  is_resumed_from_db?: boolean;
-};
-
-type CatchupAction = {
-  short_id: string;
-  title: string;
-  action_type: string;
-  upload_id?: string | null;
-  message?: string;
-};
-
-type DailyCatchupReport = {
-  current_local_date: string;
-  current_local_time: string;
-  timezone: string;
-  daily_target: number;
-  published_today_count: number;
-  awaiting_today_count: number;
-  deficit: number;
-  remaining_deficit: number;
-  actions: CatchupAction[];
-};
-
-type CalendarSlot = {
-  schedule_id?: string;
-  short_id?: string;
-  title?: string;
-  state?: string;
-  time_str: string;
   scheduled_at_utc: string;
-  privacy_status?: string;
+  upload_status: string;
+  video_url: string;
+  thumbnail_url: string;
+  created_at: string;
 };
 
-type CalendarDay = {
-  date: string;
-  day_name: string;
-  published_count: number;
-  awaiting_count: number;
-  slots: CalendarSlot[];
+type UploadedItem = {
+  upload_id: string;
+  short_id: string;
+  youtube_video_id: string;
+  youtube_url: string;
+  title: string;
+  project_id: string;
+  project_name: string;
+  source_filename: string;
+  short_type: string;
+  language: string;
+  uploaded_at: string;
+  video_url: string;
+  thumbnail_url: string;
+  can_delete: boolean;
+};
+
+type PublishingConfig = {
+  daily_target: number;
+  time_slots: string[];
+  timezone: string;
+};
+
+type EditMetadataForm = {
+  shortId: string;
+  title: string;
+  description: string;
+  tags: string;
+  pinnedComment: string;
+  privacyStatus: string;
 };
 
 export default function AutopilotClient() {
-  const [activeTab, setActiveTab] = useState<'setup' | 'monitor' | 'calendar'>('setup');
+  const [activeTab, setActiveTab] = useState<'review' | 'schedule' | 'uploaded'>('review');
 
-  // Setup form states
-  const [folderPath, setFolderPath] = useState('/home/web-lp-044/Videos');
-  const [projectName, setProjectName] = useState('My Anime Series Autopilot');
-  const [introSkipS, setIntroSkipS] = useState(90);
-  const [outroSkipS, setOutroSkipS] = useState(30);
-  const [subtitlePreference, setSubtitlePreference] = useState('english');
+  // Main datasets
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  const [scheduledItems, setScheduledItems] = useState<ScheduledItem[]>([]);
+  const [uploadedItems, setUploadedItems] = useState<UploadedItem[]>([]);
 
-  // Short types
-  const [enableHindiRecap, setEnableHindiRecap] = useState(true);
-  const [enableEnglishRecap, setEnableEnglishRecap] = useState(true);
-  const [enableActionClips, setEnableActionClips] = useState(true);
-  const [actionClipsCount, setActionClipsCount] = useState(1);
-  const [enableComedyClips, setEnableComedyClips] = useState(true);
-  const [comedyClipsCount, setComedyClipsCount] = useState(1);
-  const [enableDialoguePunchlines, setEnableDialoguePunchlines] = useState(false);
-  const [dialoguePunchlinesCount, setDialoguePunchlinesCount] = useState(1);
+  // Loading states
+  const [loading, setLoading] = useState<boolean>(true);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{ type: 'ok' | 'err'; message: string } | null>(null);
 
-  // Publishing config
-  const [dailyTarget, setDailyTarget] = useState(3);
-  const [timezone, setTimezone] = useState('Asia/Kolkata');
-  const [playlistId, setPlaylistId] = useState('');
-  const [autoPublish, setAutoPublish] = useState(true);
+  // Modals
+  const [editingItem, setEditingItem] = useState<EditMetadataForm | null>(null);
+  const [rejectingItem, setRejectingItem] = useState<{ shortId: string; title: string; reason: string } | null>(null);
+  const [deletingItem, setDeletingItem] = useState<UploadedItem | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [configForm, setConfigForm] = useState<PublishingConfig>({
+    daily_target: 3,
+    time_slots: ['09:30', '14:30', '19:30'],
+    timezone: 'Asia/Kolkata',
+  });
 
-  // Scan state
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanResult, setScanResult] = useState<ScanResponse | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
+  /* ── Data Fetching ──────────────────────────────────────────────────────── */
 
-  // Launch state
-  const [isLaunching, setIsLaunching] = useState(false);
-  const [launchMessage, setLaunchMessage] = useState<string | null>(null);
-
-  // Catchup state
-  const [isCatchingUp, setIsCatchingUp] = useState(false);
-  const [catchupReport, setCatchupReport] = useState<DailyCatchupReport | null>(null);
-
-  // Live status query
-  const { data: statusData, refresh: refreshStatus } = useApi<AutopilotStatusResponse>('/autopilot/status');
-
-  // Calendar query
-  const { data: calendarData, refresh: refreshCalendar } = useApi<CalendarDay[]>('/autopilot/calendar?days=14');
-
-  // Auto-refresh status periodically if running or on monitor tab
-  useEffect(() => {
-    const isRunning =
-      statusData?.status === 'running' ||
-      (statusData?.shorts_rendering_count || 0) > 0 ||
-      (statusData?.shorts_queued_count || 0) > 0;
-    const pollInterval = isRunning ? 3000 : activeTab === 'monitor' ? 6000 : 15000;
-
-    const interval = setInterval(() => {
-      refreshStatus();
-      if (isRunning) refreshCalendar();
-    }, pollInterval);
-    return () => clearInterval(interval);
-  }, [statusData?.status, statusData?.shorts_rendering_count, statusData?.shorts_queued_count, activeTab, refreshStatus, refreshCalendar]);
-
-  const handleScan = async () => {
-    if (!folderPath.trim()) return;
-    setIsScanning(true);
-    setScanError(null);
+  const loadData = useCallback(async () => {
     try {
-      const res = await api<ScanResponse>('/autopilot/scan', {
-        method: 'POST',
-        json: {
-          folder_path: folderPath.trim(),
-          intro_skip_s: introSkipS,
-          outro_skip_s: outroSkipS,
-          short_types: {
-            enable_hindi_recap: enableHindiRecap,
-            enable_english_recap: enableEnglishRecap,
-            enable_action_clips: enableActionClips,
-            action_clips_count: actionClipsCount,
-            enable_comedy_clips: enableComedyClips,
-            comedy_clips_count: comedyClipsCount,
-            enable_dialogue_punchlines: enableDialoguePunchlines,
-            dialogue_punchlines_count: dialoguePunchlinesCount,
-          },
-          subtitle_preference: subtitlePreference,
-          daily_target: dailyTarget,
-          timezone,
-        },
-      });
-      setScanResult(res);
-      if (!res.is_valid_dir || res.total_episodes_found === 0) {
-        setScanError(`No video files (.mp4, .mkv, .mov, etc.) discovered in ${folderPath}`);
+      const [ov, rev, sch, upl] = await Promise.all([
+        api<OverviewData>('/autopilot/overview'),
+        api<ReviewItem[]>('/autopilot/review-queue'),
+        api<ScheduledItem[]>('/autopilot/schedule-queue'),
+        api<UploadedItem[]>('/autopilot/uploaded'),
+      ]);
+      setOverview(ov);
+      setReviewItems(rev);
+      setScheduledItems(sch);
+      setUploadedItems(upl);
+      if (ov) {
+        setConfigForm({
+          daily_target: ov.daily_target || 3,
+          time_slots: ov.time_slots || ['09:30', '14:30', '19:30'],
+          timezone: ov.timezone || 'Asia/Kolkata',
+        });
       }
-    } catch (err: any) {
-      setScanError(err.message || 'Failed to scan folder');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to load autopilot data';
+      setBannerNotice({ type: 'err', message });
     } finally {
-      setIsScanning(false);
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  // Automatically clear banner after 7 seconds
+  useEffect(() => {
+    if (bannerNotice) {
+      const timer = setTimeout(() => setBannerNotice(null), 7000);
+      return () => clearTimeout(timer);
+    }
+  }, [bannerNotice]);
+
+  /* ── Actions ────────────────────────────────────────────────────────────── */
+
+  // 1-Click Approve and Queue into Daily Schedule
+  const handleApprove = async (item: ReviewItem, customMeta?: EditMetadataForm) => {
+    setActionLoadingId(item.id);
+    try {
+      const payload: {
+        title?: string;
+        description?: string;
+        tags?: string[];
+        pinned_comment?: string;
+        privacy_status?: string;
+      } = {};
+
+      if (customMeta) {
+        payload.title = customMeta.title;
+        payload.description = customMeta.description;
+        payload.tags = customMeta.tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        payload.pinned_comment = customMeta.pinnedComment;
+        payload.privacy_status = customMeta.privacyStatus;
+      }
+
+      const res = await api<{
+        ok: boolean;
+        scheduled_slot?: { date_str: string; time_str: string; timezone: string };
+      }>(`/autopilot/review-queue/${item.id}/approve`, {
+        method: 'POST',
+        json: payload,
+      });
+
+      const slotMsg = res.scheduled_slot
+        ? ` (Scheduled for ${res.scheduled_slot.date_str} at ${res.scheduled_slot.time_str} ${res.scheduled_slot.timezone})`
+        : '';
+      setBannerNotice({
+        type: 'ok',
+        message: `✓ Approved "${customMeta?.title || item.title}"! Added to daily release queue${slotMsg}.`,
+      });
+
+      setEditingItem(null);
+      await loadData();
+      setActiveTab('schedule');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Approval failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
     }
   };
 
-  const handleStartAutopilot = async () => {
-    if (!folderPath.trim()) return;
-    setIsLaunching(true);
-    setLaunchMessage(null);
+  // Reject Short
+  const handleReject = async () => {
+    if (!rejectingItem) return;
+    setActionLoadingId(rejectingItem.shortId);
     try {
-      const res = await api<any>('/autopilot/start', {
+      await api(`/autopilot/review-queue/${rejectingItem.shortId}/reject`, {
         method: 'POST',
+        json: { reason: rejectingItem.reason || 'Rejected by creator' },
+      });
+      setBannerNotice({
+        type: 'ok',
+        message: `Rejected short "${rejectingItem.title}".`,
+      });
+      setRejectingItem(null);
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Rejection failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Immediate YouTube Upload for Scheduled Short
+  const handlePublishNow = async (item: ScheduledItem) => {
+    setActionLoadingId(item.short_id);
+    try {
+      await api(`/autopilot/schedule-queue/${item.short_id}/publish-now`, {
+        method: 'POST',
+      });
+      setBannerNotice({
+        type: 'ok',
+        message: `⚡ Upload initiated for "${item.title}"! Publishing to YouTube channel…`,
+      });
+      await loadData();
+      setActiveTab('uploaded');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Immediate publish failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Delete Short from Disk & Database
+  const handleDeleteShort = async () => {
+    if (!deletingItem) return;
+    setActionLoadingId(deletingItem.short_id);
+    try {
+      await api(`/autopilot/shorts/${deletingItem.short_id}`, {
+        method: 'DELETE',
+      });
+      setBannerNotice({
+        type: 'ok',
+        message: `🗑️ Deleted local short "${deletingItem.title}". Disk space reclaimed.`,
+      });
+      setDeletingItem(null);
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Deletion failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Update Cadence Configuration
+  const handleSaveConfig = async () => {
+    try {
+      await api('/autopilot/config', {
+        method: 'PUT',
         json: {
-          folder_path: folderPath.trim(),
-          project_name: projectName.trim() || 'Autopilot Series',
-          intro_skip_s: introSkipS,
-          outro_skip_s: outroSkipS,
-          short_types: {
-            enable_hindi_recap: enableHindiRecap,
-            enable_english_recap: enableEnglishRecap,
-            enable_action_clips: enableActionClips,
-            action_clips_count: actionClipsCount,
-            enable_comedy_clips: enableComedyClips,
-            comedy_clips_count: comedyClipsCount,
-            enable_dialogue_punchlines: enableDialoguePunchlines,
-            dialogue_punchlines_count: dialoguePunchlinesCount,
-          },
-          subtitle_preference: subtitlePreference,
-          daily_target: dailyTarget,
-          publish_time_slots: ['09:30', '14:30', '19:30'],
-          timezone,
-          playlist_id: playlistId.trim() || null,
-          auto_publish: autoPublish,
+          daily_target: Number(configForm.daily_target) || 3,
+          time_slots: configForm.time_slots,
+          timezone: configForm.timezone.trim() || 'Asia/Kolkata',
         },
       });
-      setLaunchMessage(res.message || 'Autopilot pipeline launched successfully!');
-      setActiveTab('monitor');
-      refreshStatus();
-      refreshCalendar();
-    } catch (err: any) {
-      setScanError(err.message || 'Failed to start autopilot');
-    } finally {
-      setIsLaunching(false);
-    }
-  };
-
-  // Reset state
-  const [isResetting, setIsResetting] = useState(false);
-
-  const handleResetAll = async () => {
-    if (!confirm('Are you sure you want to reset all Autopilot progress, project data, and start completely fresh?')) {
-      return;
-    }
-    setIsResetting(true);
-    try {
-      await api<any>('/autopilot/reset?clear_db=true', { method: 'POST' });
-      setScanResult(null);
-      setScanError(null);
-      setLaunchMessage(null);
-      setCatchupReport(null);
-      setActiveTab('setup');
-      refreshStatus();
-      refreshCalendar();
-      alert('Autopilot progress and data reset successfully. Ready for a new run!');
-    } catch (err: any) {
-      alert(`Reset failed: ${err.message}`);
-    } finally {
-      setIsResetting(false);
-    }
-  };
-
-  const handleRunCatchup = async () => {
-    setIsCatchingUp(true);
-    try {
-      const res = await api<DailyCatchupReport>('/autopilot/catchup', {
-        method: 'POST',
-        json: {
-          daily_target: dailyTarget,
-          timezone,
-          playlist_id: playlistId.trim() || null,
-        },
+      setBannerNotice({
+        type: 'ok',
+        message: '✓ Publishing cadence settings saved successfully!',
       });
-      setCatchupReport(res);
-      refreshStatus();
-      refreshCalendar();
-    } catch (err: any) {
-      alert(`Catch-up check failed: ${err.message}`);
-    } finally {
-      setIsCatchingUp(false);
+      setSettingsOpen(false);
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to update settings';
+      setBannerNotice({ type: 'err', message });
     }
   };
 
-  const totalTypesPerEpisode =
-    (enableHindiRecap ? 1 : 0) +
-    (enableEnglishRecap ? 1 : 0) +
-    (enableActionClips ? actionClipsCount : 0) +
-    (enableComedyClips ? comedyClipsCount : 0) +
-    (enableDialoguePunchlines ? dialoguePunchlinesCount : 0);
+  /* ── Format Helpers ─────────────────────────────────────────────────────── */
 
-  const estimatedTotalShorts = (scanResult?.total_episodes_found || 0) * totalTypesPerEpisode;
-  const estimatedDays = estimatedTotalShorts > 0 ? (estimatedTotalShorts / dailyTarget).toFixed(1) : '0';
+  const formatScheduleDate = (utcIso: string) => {
+    try {
+      const d = new Date(utcIso);
+      return d.toLocaleString(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return utcIso;
+    }
+  };
+
+  /* ── Render ─────────────────────────────────────────────────────────────── */
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto', paddingBottom: 64 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-6)' }}>
+      {/* Page Header */}
       <PageHeader
-        title="⚡ Folder-to-Channel Autopilot"
-        subtitle="100% automated episode processing: scan folders, generate multi-format Hindi/English recaps and action clips, and publish 3 Shorts/day on schedule with offline server catch-up."
+        title="⚡ Autopilot Release Hub"
+        subtitle="Cross-project review pipeline: Review all rendered videos, approve into the daily 3-per-day YouTube publishing schedule, and clean up uploaded media."
         actions={
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          <div className="btn-row">
             <button
-              onClick={handleResetAll}
-              disabled={isResetting}
-              className="btn"
-              style={{
-                background: 'var(--surface-sunken)',
-                border: '1px solid var(--border)',
-                color: 'var(--fg-muted)',
-                fontWeight: 600,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
+              type="button"
+              className="secondary"
+              onClick={() => setSettingsOpen(true)}
+              title="Configure daily upload cadence & slots"
             >
-              {isResetting ? '⏳ Resetting...' : '🗑️ Reset All Progress'}
+              ⚙ Publishing Cadence (3/day)
             </button>
             <button
-              onClick={handleRunCatchup}
-              disabled={isCatchingUp}
-              className="btn"
-              style={{
-                background: 'linear-gradient(135deg, #10b981, #059669)',
-                color: '#fff',
-                border: 'none',
-                fontWeight: 600,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setLoading(true);
+                loadData();
               }}
+              disabled={loading}
             >
-              {isCatchingUp ? '⏳ Evaluating Quota...' : '⚡ Daily Catch-Up Check'}
+              ↻ Refresh
             </button>
           </div>
         }
       />
 
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20, borderBottom: '1px solid var(--border)', paddingBottom: 8 }}>
-        <button
-          onClick={() => setActiveTab('setup')}
-          className={`btn ${activeTab === 'setup' ? 'primary' : ''}`}
-          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+      {/* Global Alert / Notice */}
+      {bannerNotice && (
+        <div
+          style={{
+            padding: '12px 18px',
+            borderRadius: 'var(--radius-sm)',
+            background: bannerNotice.type === 'ok' ? 'var(--ok-dim)' : 'var(--err-dim)',
+            border: `1px solid ${bannerNotice.type === 'ok' ? 'var(--ok-border)' : 'var(--err-border)'}`,
+            color: bannerNotice.type === 'ok' ? 'var(--ok)' : 'var(--err)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 14,
+            fontWeight: 500,
+          }}
         >
-          ⚙️ 1. Setup & Channel Recipe
-        </button>
-        <button
-          onClick={() => setActiveTab('monitor')}
-          className={`btn ${activeTab === 'monitor' ? 'primary' : ''}`}
-          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-        >
-          📊 2. Live Execution Monitor
-          {statusData?.status === 'running' && (
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-          )}
-        </button>
-        <button
-          onClick={() => setActiveTab('calendar')}
-          className={`btn ${activeTab === 'calendar' ? 'primary' : ''}`}
-          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-        >
-          📅 3. Publishing Calendar (3/Day)
-        </button>
-      </div>
-
-      {/* Daily Catch-Up Result Alert */}
-      {catchupReport && (
-        <Card>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <h3
-              style={{
-                margin: 0,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                color: catchupReport.deficit > 0 ? '#d97706' : '#10b981',
-              }}
-            >
-              {catchupReport.deficit > 0 ? '⚡ Daily Target Evaluation Report (Deficit Detected)' : '✓ Daily Target Evaluation Report (Fulfilled)'}
-            </h3>
-            <button className="btn" style={{ fontSize: 12, padding: '4px 8px' }} onClick={() => setCatchupReport(null)}>
-              ✕ Dismiss
-            </button>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 12 }}>
-            <Stat label="Daily Target" value={`${catchupReport.daily_target} / day`} />
-            <Stat label="Published Today" value={catchupReport.published_today_count} tone="ok" />
-            <Stat label="Awaiting / Scheduled" value={catchupReport.awaiting_today_count} tone="warn" />
-            <Stat
-              label="Quota Deficit"
-              value={catchupReport.deficit > 0 ? `${catchupReport.deficit} Missing` : 'Fulfilled (0)'}
-              tone={catchupReport.deficit > 0 ? 'warn' : 'ok'}
-            />
-          </div>
-          {catchupReport.actions.length > 0 ? (
-            <div style={{ background: 'var(--surface-sunken)', padding: 12, borderRadius: 6, fontSize: 13 }}>
-              <strong>Catch-up Actions Triggered:</strong>
-              <ul style={{ margin: '6px 0 0 16px', padding: 0 }}>
-                {catchupReport.actions.map((act, i) => (
-                  <li key={i} style={{ marginBottom: 4 }}>
-                    <Badge status={act.action_type === 'upload_enqueued' ? 'ok' : 'warn'} label={act.action_type} />{' '}
-                    <strong>{act.title}</strong> — {act.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : catchupReport.deficit > 0 ? (
-            <div style={{ padding: 12, background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, fontSize: 13, color: '#92400e' }}>
-              <strong>⚠️ Today&apos;s quota deficit is {catchupReport.deficit} Shorts</strong>, but no rendered Shorts are ready in the library yet.
-              <div style={{ marginTop: 4 }}>
-                👉 Enter your episodes folder below in <strong>Step 1</strong> and click <strong>&quot;🚀 Launch Autopilot&quot;</strong> to start generating and uploading Shorts automatically!
-              </div>
-            </div>
-          ) : (
-            <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
-              ✓ Today&apos;s daily upload quota is already satisfied or scheduled in YouTube&apos;s cloud. No immediate offline catch-up uploads needed.
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* TAB 1: SETUP & CHANNEL RECIPE */}
-      {activeTab === 'setup' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          {/* Step 1: Folder Selection */}
-          <Card title="📁 Step 1: Select Episodes Directory">
-            <p style={{ color: 'var(--fg-muted)', fontSize: 14, marginTop: 0 }}>
-              Point to any folder containing full episode video files (e.g. anime, cartoon seasons, long videos). Files will be discovered and sorted naturally (Ep 1, Ep 2, Ep 10).
-            </p>
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 12 }}>
-              <input
-                type="text"
-                value={folderPath}
-                onChange={(e) => setFolderPath(e.target.value)}
-                placeholder="/path/to/episodes/folder"
-                className="input"
-                style={{ flex: 1, fontFamily: 'monospace' }}
-              />
-              <button
-                onClick={handleScan}
-                disabled={isScanning || !folderPath.trim()}
-                className="btn primary"
-                style={{ whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}
-              >
-                {isScanning ? '🔍 Scanning Folder...' : '🔍 Scan Folder'}
-              </button>
-            </div>
-
-            {scanError && (
-              <div style={{ marginTop: 12, padding: 10, background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: 6, fontSize: 13 }}>
-                ⚠️ {scanError}
-              </div>
-            )}
-
-            {/* Subtitle / Transcript Configuration */}
-            <div style={{ marginTop: 16, padding: 14, background: 'var(--surface-sunken)', borderRadius: 8, border: '1px solid var(--border)' }}>
-              <div style={{ marginBottom: 8 }}>
-                <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  💬 Transcript Source & Subtitle Preference (Use Subtitles Instead of Whisper Voice ASR)
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--fg-muted)', marginTop: 2 }}>
-                  When video files contain embedded or sidecar subtitle tracks, using them provides instant timed text, 100% accurate transcripts, and avoids slow Whisper audio processing.
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 10 }}>
-                <select
-                  value={subtitlePreference}
-                  onChange={(e) => {
-                    setSubtitlePreference(e.target.value);
-                  }}
-                  className="input"
-                  style={{ flex: 1, fontWeight: 500 }}
-                >
-                  <option value="english">⭐ Prefer English Subtitles (Embedded / Sidecar - Instant & Fast)</option>
-                  <option value="hindi">Prefer Hindi Subtitles (Embedded / Sidecar - Instant & Fast)</option>
-                  <option value="first_available">Use First Available Subtitle Track (Instant & Fast)</option>
-                  <option value="whisper_asr">Always Run Faster-Whisper ASR (Audio Speech-to-Text)</option>
-                </select>
-                <button
-                  onClick={handleScan}
-                  disabled={isScanning || !folderPath.trim()}
-                  className="btn"
-                  style={{ fontSize: 12, whiteSpace: 'nowrap' }}
-                >
-                  🔄 Re-probe Subtitles
-                </button>
-              </div>
-            </div>
-
-            {scanResult && scanResult.is_valid_dir && (
-              <div style={{ marginTop: 16 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 16 }}>
-                  <Stat label="Episodes Discovered" value={`${scanResult.total_episodes_found} Files`} tone="ok" />
-                  <Stat label="Estimated Total Shorts" value={`${estimatedTotalShorts} Shorts`} tone="warn" />
-                  <Stat label="Content Duration" value={`${estimatedDays} Days of Content`} />
-                </div>
-
-                <div style={{ maxHeight: 260, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6 }}>
-                  <table className="table" style={{ width: '100%', fontSize: 13 }}>
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Episode Filename</th>
-                        <th>File Size</th>
-                        <th>Duration</th>
-                        <th>Detected Subtitles</th>
-                        <th>Transcript Path</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {scanResult.episodes.map((ep, i) => (
-                        <tr key={i}>
-                          <td>{i + 1}</td>
-                          <td style={{ fontWeight: 600 }}>{ep.filename}</td>
-                          <td>{(ep.file_size_bytes / (1024 * 1024)).toFixed(1)} MB</td>
-                          <td>{ep.duration_s ? `${(ep.duration_s / 60).toFixed(1)} mins` : 'Pending probe'}</td>
-                          <td>
-                            {ep.detected_subtitles && ep.detected_subtitles.length > 0 ? (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                {ep.detected_subtitles.map((sub, sIdx) => (
-                                  <span
-                                    key={sIdx}
-                                    style={{
-                                      fontSize: 11,
-                                      padding: '2px 6px',
-                                      borderRadius: 4,
-                                      background: '#dbeafe',
-                                      color: '#1e40af',
-                                      border: '1px solid #bfdbfe',
-                                    }}
-                                  >
-                                    {sub.language_label || sub.language || 'Sub'} ({sub.codec})
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span style={{ fontSize: 11, color: 'var(--fg-muted)' }}>None embedded</span>
-                            )}
-                          </td>
-                          <td>
-                            {ep.selected_subtitle && ep.selected_subtitle.includes('Whisper') ? (
-                              <span style={{ fontSize: 11, padding: '2px 6px', background: '#fef3c7', color: '#92400e', borderRadius: 4 }}>
-                                🎙️ Whisper ASR
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: 11, padding: '2px 6px', background: '#ecfdf5', color: '#065f46', borderRadius: 4, fontWeight: 600 }}>
-                                ⚡ {ep.selected_subtitle || 'Fast Subtitle'}
-                              </span>
-                            )}
-                          </td>
-                          <td>
-                            {ep.already_processed ? (
-                              <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 4, background: '#ecfdf5', color: '#065f46', fontWeight: 600, border: '1px solid #a7f3d0' }}>
-                                ✓ {ep.existing_shorts_count} Shorts in DB
-                              </span>
-                            ) : ep.status === 'validated' || ep.status === 'completed' ? (
-                              <Badge status="ok" label={ep.status} />
-                            ) : (
-                              <Badge status="ok" label="New Episode" />
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </Card>
-
-          {/* Step 2: Recipe Selection */}
-          <Card title="🎬 Step 2: Choose Channel Shorts Recipe">
-            <p style={{ color: 'var(--fg-muted)', fontSize: 14, marginTop: 0 }}>
-              Select which multi-format Short types to generate automatically from every episode.
-            </p>
-
-            {/* Intro/Outro Skip */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20, background: 'var(--surface-sunken)', padding: 14, borderRadius: 8 }}>
-              <div>
-                <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  ✂️ Skip Intro Theme Song (seconds)
-                </label>
-                <input
-                  type="number"
-                  value={introSkipS}
-                  onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                  className="input"
-                  min={0}
-                  max={300}
-                />
-                <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Default 90s skips typical anime/cartoon opening themes.</span>
-              </div>
-              <div>
-                <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  ✂️ Skip Outro / Ending Credits (seconds)
-                </label>
-                <input
-                  type="number"
-                  value={outroSkipS}
-                  onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                  className="input"
-                  min={0}
-                  max={300}
-                />
-                <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Default 30s skips ending song and rolling credits.</span>
-              </div>
-            </div>
-
-            {/* Short Type Checkboxes */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {/* Hindi Story Recap */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={enableHindiRecap}
-                    onChange={(e) => setEnableHindiRecap(e.target.checked)}
-                    id="hi_recap"
-                    style={{ width: 18, height: 18 }}
-                  />
-                  <label htmlFor="hi_recap" style={{ cursor: 'pointer' }}>
-                    <div style={{ fontWeight: 600 }}>🇮🇳 Narrated Hindi Story Recap (75s)</div>
-                    <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                      High-retention story explanation in Hindi using Pratham voice, Devanagari bottom karaoke captions, 1.25x pacing, and broadcast loudness mastering.
-                    </div>
-                  </label>
-                </div>
-                <Badge status="ok" label="1 per ep" />
-              </div>
-
-              {/* English Story Recap */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={enableEnglishRecap}
-                    onChange={(e) => setEnableEnglishRecap(e.target.checked)}
-                    id="en_recap"
-                    style={{ width: 18, height: 18 }}
-                  />
-                  <label htmlFor="en_recap" style={{ cursor: 'pointer' }}>
-                    <div style={{ fontWeight: 600 }}>🇬🇧 Narrated English Story Recap (75s)</div>
-                    <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                      Chronological story explainer in English using Ryan voice, yellow bottom-bar karaoke captions, and centered anime framing.
-                    </div>
-                  </label>
-                </div>
-                <Badge status="ok" label="1 per ep" />
-              </div>
-
-              {/* Peak Action Clips */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={enableActionClips}
-                    onChange={(e) => setEnableActionClips(e.target.checked)}
-                    id="act_clips"
-                    style={{ width: 18, height: 18 }}
-                  />
-                  <label htmlFor="act_clips" style={{ cursor: 'pointer' }}>
-                    <div style={{ fontWeight: 600 }}>🔥 Real Exciting Action / Climax Clips (Original Audio)</div>
-                    <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                      Raw 30–45s peak-action fight, chase, or gadget reveal moments with preserved original Japanese/English/Hindi audio and styled subtitles.
-                    </div>
-                  </label>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12 }}>Count:</span>
-                  <select
-                    value={actionClipsCount}
-                    onChange={(e) => setActionClipsCount(Number(e.target.value))}
-                    className="input"
-                    style={{ width: 70 }}
-                    disabled={!enableActionClips}
-                  >
-                    <option value={1}>1</option>
-                    <option value={2}>2</option>
-                    <option value={3}>3</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Comedy Clips */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 12, border: '1px solid var(--border)', borderRadius: 8 }}>
-                <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={enableComedyClips}
-                    onChange={(e) => setEnableComedyClips(e.target.checked)}
-                    id="com_clips"
-                    style={{ width: 18, height: 18 }}
-                  />
-                  <label htmlFor="com_clips" style={{ cursor: 'pointer' }}>
-                    <div style={{ fontWeight: 600 }}>😂 Hilarious Comedy & Gag Moments (Original Audio)</div>
-                    <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                      Funniest comedic reactions and slapstick scenes with original character dialogue.
-                    </div>
-                  </label>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12 }}>Count:</span>
-                  <select
-                    value={comedyClipsCount}
-                    onChange={(e) => setComedyClipsCount(Number(e.target.value))}
-                    className="input"
-                    style={{ width: 70 }}
-                    disabled={!enableComedyClips}
-                  >
-                    <option value={1}>1</option>
-                    <option value={2}>2</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          </Card>
-
-          {/* Step 3: Smart Publishing & Quota Engine */}
-          <Card title="🚀 Step 3: Smart Publishing & Offline Recovery (3 Shorts/Day)">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 16, marginBottom: 16 }}>
-              <div>
-                <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  Daily Publishing Target
-                </label>
-                <select
-                  value={dailyTarget}
-                  onChange={(e) => setDailyTarget(Number(e.target.value))}
-                  className="input"
-                >
-                  <option value={1}>1 Short / Day</option>
-                  <option value={2}>2 Shorts / Day</option>
-                  <option value={3}>3 Shorts / Day (Recommended)</option>
-                  <option value={4}>4 Shorts / Day</option>
-                  <option value={5}>5 Shorts / Day</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  Channel Timezone
-                </label>
-                <select
-                  value={timezone}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  className="input"
-                >
-                  <option value="Asia/Kolkata">Asia/Kolkata (IST - UTC+5:30)</option>
-                  <option value="UTC">UTC (Coordinated Universal Time)</option>
-                  <option value="America/New_York">America/New_York (EST/EDT)</option>
-                  <option value="America/Los_Angeles">America/Los_Angeles (PST/PDT)</option>
-                  <option value="Europe/London">Europe/London (GMT/BST)</option>
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                  YouTube Target Playlist ID (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={playlistId}
-                  onChange={(e) => setPlaylistId(e.target.value)}
-                  placeholder="e.g. PLxyz..."
-                  className="input"
-                />
-              </div>
-            </div>
-
-            {/* Offline resiliency notice */}
-            <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', padding: 14, borderRadius: 8, fontSize: 13, color: '#065f46', marginBottom: 20 }}>
-              <div style={{ fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                💡 Cloud Scheduling & Offline Server Resiliency Active
-              </div>
-              <div>
-                Uploads are scheduled directly into YouTube's cloud using <code>status.publishAt</code> (09:30 AM, 02:30 PM, 07:30 PM $\pm 15$m jitter). YouTube flips the video public even if your local computer is turned off. If your server is offline all day and turned on at night (e.g. 11:00 PM), the catch-up engine automatically fulfills today's missed quota sequentially!
-              </div>
-            </div>
-
-            {/* Launch Action */}
-            <button
-              onClick={handleStartAutopilot}
-              disabled={isLaunching || !scanResult?.is_valid_dir || scanResult.total_episodes_found === 0}
-              className="btn primary"
-              style={{
-                width: '100%',
-                padding: '14px 20px',
-                fontSize: 16,
-                fontWeight: 700,
-                background: 'linear-gradient(135deg, #6366f1, #4f46e5)',
-                boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)',
-              }}
-            >
-              {isLaunching
-                ? '⏳ Initializing Pipeline...'
-                : `🚀 Launch Autopilot (${estimatedTotalShorts} Shorts across ${scanResult?.total_episodes_found || 0} Episodes)`}
-            </button>
-          </Card>
+          <span>{bannerNotice.message}</span>
+          <button
+            type="button"
+            className="ghost sm"
+            onClick={() => setBannerNotice(null)}
+            style={{ color: 'inherit' }}
+          >
+            ✕
+          </button>
         </div>
       )}
 
-      {/* TAB 2: LIVE MONITOR */}
-      {activeTab === 'monitor' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <Card title="📊 Live Autopilot Pipeline Status">
-            {launchMessage && (
-              <div style={{ marginBottom: 16, padding: 12, background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: 6, color: '#065f46', fontSize: 14 }}>
-                ✓ {launchMessage}
-              </div>
-            )}
+      {/* Stat Bar */}
+      <div className="grid-stats">
+        <Stat
+          value={overview?.pending_review_count ?? 0}
+          label="Needs Review"
+          tone={(overview?.pending_review_count ?? 0) > 0 ? 'warn' : 'ok'}
+        />
+        <Stat
+          value={overview?.scheduled_count ?? 0}
+          label="Publishing Schedule"
+        />
+        <Stat
+          value={overview?.uploaded_count ?? 0}
+          label="Uploaded to YouTube"
+          tone="ok"
+        />
+        <Stat
+          value={`${overview?.daily_target ?? 3} / day`}
+          label={`Cadence (${overview?.timezone?.split('/')[1] || overview?.timezone || 'IST'})`}
+        />
+        <Stat
+          value={
+            overview?.youtube_connected ? (
+              <span style={{ color: 'var(--ok)', fontSize: 13, fontWeight: 600 }}>
+                ● {overview.channel_title || 'Connected'}
+              </span>
+            ) : (
+              <span style={{ color: 'var(--warn)', fontSize: 13, fontWeight: 600 }}>
+                ⚠ Not Connected
+              </span>
+            )
+          }
+          label="YouTube Channel"
+        />
+      </div>
 
-            {/* Resume from DB alert */}
-            {statusData?.is_resumed_from_db && (
+      {/* Navigation Tabs */}
+      <div className="tabs" style={{ borderBottom: '1px solid var(--border)' }}>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'review' ? 'active' : ''}`}
+          onClick={() => setActiveTab('review')}
+        >
+          📋 Needs Review
+          <span
+            className={`chip ${
+              (overview?.pending_review_count ?? 0) > 0 ? 'score-mid' : ''
+            }`}
+            style={{ marginLeft: 6 }}
+          >
+            {overview?.pending_review_count ?? reviewItems.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'schedule' ? 'active' : ''}`}
+          onClick={() => setActiveTab('schedule')}
+        >
+          📅 Publishing Schedule (3/day)
+          <span className="chip" style={{ marginLeft: 6 }}>
+            {overview?.scheduled_count ?? scheduledItems.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'uploaded' ? 'active' : ''}`}
+          onClick={() => setActiveTab('uploaded')}
+        >
+          ✅ Uploaded to YouTube
+          <span className="chip score-good" style={{ marginLeft: 6 }}>
+            {overview?.uploaded_count ?? uploadedItems.length}
+          </span>
+        </button>
+      </div>
+
+      {/* ─────────────────────────────────────────────────────────────────────
+          TAB 1: NEEDS REVIEW
+         ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'review' && (
+        <div>
+          {reviewItems.length === 0 ? (
+            <EmptyState
+              title="All rendered shorts have been reviewed!"
+              hint="Render new shorts inside any project or batch. Completed videos will show up here automatically for approval and 3-per-day release scheduling."
+              action={
+                <Link href="/projects" className="btn secondary">
+                  Go to Projects
+                </Link>
+              }
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
               <div
                 style={{
-                  marginBottom: 16,
-                  padding: 12,
-                  background: '#f0fdf4',
-                  border: '1px solid #bbf7d0',
-                  borderRadius: 6,
-                  color: '#166534',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '10px 16px',
+                  background: 'var(--panel-2)',
+                  borderRadius: 'var(--radius-sm)',
                   fontSize: 13,
+                  color: 'var(--text-2)',
+                }}
+              >
+                <span>
+                  Showing <strong>{reviewItems.length}</strong> rendered shorts across all projects pending review. Approving will automatically assign them to the daily 3-per-day YouTube queue.
+                </span>
+                <span className="chip">Target: 3 Uploads / Day</span>
+              </div>
+
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(420px, 1fr))',
+                  gap: 'var(--sp-4)',
+                }}
+              >
+                {reviewItems.map((item) => (
+                  <Card key={item.id}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                      {/* Video Preview */}
+                      <div
+                        style={{
+                          position: 'relative',
+                          width: '100%',
+                          backgroundColor: '#0a0a0c',
+                          borderRadius: 'var(--radius-sm)',
+                          overflow: 'hidden',
+                          display: 'flex',
+                          justifyContent: 'center',
+                          alignItems: 'center',
+                          maxHeight: '380px',
+                        }}
+                      >
+                        <video
+                          key={item.id}
+                          controls
+                          preload="metadata"
+                          poster={`${API_URL}${item.thumbnail_url}`}
+                          src={`${API_URL}${item.video_url}`}
+                          style={{
+                            maxHeight: '380px',
+                            maxWidth: '100%',
+                            objectFit: 'contain',
+                          }}
+                        />
+                      </div>
+
+                      {/* Title & Metadata Badges */}
+                      <div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            gap: 6,
+                            flexWrap: 'wrap',
+                            marginBottom: 8,
+                          }}
+                        >
+                          <span className="chip" title="Project">
+                            📁 {item.project_name}
+                          </span>
+                          <span className="chip" title="Source episode">
+                            🎬 {item.source_filename}
+                          </span>
+                          <Badge status={item.short_type} label={item.short_type} />
+                          <span className="chip" style={{ textTransform: 'uppercase' }}>
+                            {item.language === 'hi' ? '🇮🇳 HI' : '🇬🇧 EN'}
+                          </span>
+                          <span
+                            className="chip"
+                            style={{
+                              background: '#f59e0b18',
+                              color: '#d97706',
+                              borderColor: '#f59e0b40',
+                              fontWeight: 600,
+                            }}
+                            title="YouTube Category: Entertainment (ID 24)"
+                          >
+                            🎭 Entertainment (24)
+                          </span>
+                          <Badge status="NEEDS_REVIEW" label="Needs Review" />
+                        </div>
+
+                        <h3
+                          style={{
+                            margin: '0 0 6px',
+                            fontSize: 16,
+                            fontWeight: 700,
+                            lineHeight: 1.3,
+                            color: 'var(--text)',
+                          }}
+                        >
+                          {item.title}
+                        </h3>
+
+                        {item.hook && (
+                          <p
+                            style={{
+                              margin: '0 0 6px',
+                              fontSize: 13,
+                              color: 'var(--text-2)',
+                              fontStyle: 'italic',
+                              background: 'var(--panel-2)',
+                              padding: '6px 10px',
+                              borderRadius: 6,
+                            }}
+                          >
+                            <strong>Hook:</strong> &ldquo;{item.hook}&rdquo;
+                          </p>
+                        )}
+
+                        {item.description && (
+                          <p
+                            style={{
+                              margin: '0 0 6px',
+                              fontSize: 12,
+                              color: 'var(--text-2)',
+                              lineHeight: 1.4,
+                              maxHeight: 48,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                            }}
+                          >
+                            <strong>Desc:</strong> {item.description}
+                          </p>
+                        )}
+
+                        {item.tags && item.tags.length > 0 && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              gap: 4,
+                              flexWrap: 'wrap',
+                              margin: '4px 0 6px',
+                            }}
+                          >
+                            {item.tags.slice(0, 5).map((t) => (
+                              <span
+                                key={t}
+                                style={{
+                                  fontSize: 11,
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  background: 'var(--panel-2)',
+                                  color: 'var(--text-3)',
+                                }}
+                              >
+                                #{t}
+                              </span>
+                            ))}
+                            {item.tags.length > 5 && (
+                              <span style={{ fontSize: 11, color: 'var(--text-3)', alignSelf: 'center' }}>
+                                +{item.tags.length - 5} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {item.pinned_comment && (
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: 'var(--text-3)',
+                              whiteSpace: 'pre-line',
+                              lineHeight: 1.4,
+                              maxHeight: 60,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              marginTop: 6,
+                            }}
+                          >
+                            <strong>Pinned Comment:</strong> {item.pinned_comment}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Action Bar */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          paddingTop: 10,
+                          borderTop: '1px solid var(--border-2)',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
+                        <div className="btn-row">
+                          <button
+                            type="button"
+                            className="secondary sm"
+                            onClick={() =>
+                              setEditingItem({
+                                shortId: item.id,
+                                title: item.title,
+                                description: item.description || '',
+                                tags: (item.tags || []).join(', '),
+                                pinnedComment: item.pinned_comment || '',
+                                privacyStatus: 'public',
+                              })
+                            }
+                          >
+                            ✎ Edit Metadata
+                          </button>
+                          <Link
+                            href={`/shorts/${item.id}`}
+                            className="btn secondary sm"
+                            title="Inspect complete short details"
+                          >
+                            Details ↗
+                          </Link>
+                        </div>
+
+                        <div className="btn-row">
+                          <button
+                            type="button"
+                            className="danger sm"
+                            onClick={() =>
+                              setRejectingItem({
+                                shortId: item.id,
+                                title: item.title,
+                                reason: 'Rejected by creator',
+                              })
+                            }
+                            disabled={actionLoadingId === item.id}
+                          >
+                            ✕ Reject
+                          </button>
+                          <button
+                            type="button"
+                            className="sm"
+                            style={{
+                              background: 'linear-gradient(135deg, var(--ok) 0%, #15803d 100%)',
+                              color: '#fff',
+                              fontWeight: 700,
+                            }}
+                            onClick={() => handleApprove(item)}
+                            disabled={actionLoadingId === item.id}
+                          >
+                            {actionLoadingId === item.id
+                              ? 'Queueing…'
+                              : '✓ Approve & Queue (Daily 3)'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────────────
+          TAB 2: PUBLISHING SCHEDULE (3/DAY)
+         ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'schedule' && (
+        <div>
+          <div
+            style={{
+              padding: '12px 18px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--panel-2)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 'var(--sp-4)',
+              flexWrap: 'wrap',
+              gap: 8,
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>
+                Daily Cadence: 3 Shorts Per Day ({overview?.time_slots?.join(', ') || '09:30, 14:30, 19:30'})
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 2 }}>
+                Timezone: {overview?.timezone || 'Asia/Kolkata'}. Approved shorts are automatically dispatched to YouTube when their slot arrives.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="secondary sm"
+              onClick={() => setSettingsOpen(true)}
+            >
+              ⚙ Edit Cadence Slots
+            </button>
+          </div>
+
+          {scheduledItems.length === 0 ? (
+            <EmptyState
+              title="No shorts in publishing schedule."
+              hint="Go to the 'Needs Review' tab to approve completed shorts. Approved shorts will be assigned to upcoming 3-per-day release slots automatically."
+              action={
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setActiveTab('review')}
+                >
+                  Review Pending Shorts ({reviewItems.length})
+                </button>
+              }
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }}>
+              {scheduledItems.map((item, index) => (
+                <Card key={item.schedule_id || item.short_id}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 16,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    {/* Left: Video & Details */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 16, flex: 1, minWidth: 280 }}>
+                      <div
+                        style={{
+                          width: 80,
+                          height: 110,
+                          backgroundColor: '#0a0a0c',
+                          borderRadius: 'var(--radius-xs)',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                          position: 'relative',
+                        }}
+                      >
+                        <video
+                          key={item.short_id}
+                          preload="metadata"
+                          poster={`${API_URL}${item.thumbnail_url}`}
+                          src={`${API_URL}${item.video_url}`}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 4,
+                            left: 4,
+                            background: 'rgba(0,0,0,0.7)',
+                            color: '#fff',
+                            fontSize: 10,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            fontWeight: 700,
+                          }}
+                        >
+                          #{index + 1}
+                        </div>
+                      </div>
+
+                      <div style={{ flex: 1 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                          <span
+                            className="chip"
+                            style={{
+                              background: 'var(--info-dim)',
+                              color: 'var(--info)',
+                              borderColor: 'var(--info-border)',
+                              fontWeight: 700,
+                            }}
+                          >
+                            🕒 {formatScheduleDate(item.scheduled_at_utc)}
+                          </span>
+                          <span className="chip">{item.project_name}</span>
+                          <Badge status={item.short_type} label={item.short_type} />
+                          <span className="chip" style={{ textTransform: 'uppercase' }}>
+                            {item.language === 'hi' ? '🇮🇳 HI' : '🇬🇧 EN'}
+                          </span>
+                        </div>
+
+                        <h4 style={{ margin: '0 0 4px', fontSize: 15, fontWeight: 700 }}>
+                          {item.title}
+                        </h4>
+                        <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                          Source: {item.source_filename}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Actions */}
+                    <div className="btn-row" style={{ flexShrink: 0 }}>
+                      <Link
+                        href={`/shorts/${item.short_id}`}
+                        className="btn secondary sm"
+                      >
+                        View Short ↗
+                      </Link>
+                      <button
+                        type="button"
+                        className="sm"
+                        style={{
+                          background: 'linear-gradient(135deg, #e11d48 0%, #be123c 100%)',
+                          color: '#fff',
+                          fontWeight: 700,
+                        }}
+                        onClick={() => handlePublishNow(item)}
+                        disabled={actionLoadingId === item.short_id}
+                        title="Upload immediately to YouTube without waiting for schedule slot"
+                      >
+                        {actionLoadingId === item.short_id ? 'Publishing…' : '⚡ Publish Now'}
+                      </button>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────────────
+          TAB 3: UPLOADED TO YOUTUBE
+         ───────────────────────────────────────────────────────────────────── */}
+      {activeTab === 'uploaded' && (
+        <div>
+          <div
+            style={{
+              padding: '10px 16px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--panel-2)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 'var(--sp-4)',
+              fontSize: 13,
+              color: 'var(--text-2)',
+            }}
+          >
+            <span>
+              All published shorts across projects. After uploading to YouTube, you can safely <strong>Delete</strong> the local video files to free up disk storage.
+            </span>
+            <span className="chip score-good">Live on Channel</span>
+          </div>
+
+          {uploadedItems.length === 0 ? (
+            <EmptyState
+              title="No shorts published to YouTube yet."
+              hint="When scheduled shorts reach their release time (or when you click Publish Now), they will appear here with live YouTube Shorts links and disk cleanup options."
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }}>
+              {uploadedItems.map((item) => (
+                <Card key={item.upload_id || item.short_id}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 16,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    {/* Left: Video & Details */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 16, flex: 1, minWidth: 280 }}>
+                      <div
+                        style={{
+                          width: 80,
+                          height: 110,
+                          backgroundColor: '#0a0a0c',
+                          borderRadius: 'var(--radius-xs)',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <video
+                          key={item.short_id}
+                          preload="metadata"
+                          poster={`${API_URL}${item.thumbnail_url}`}
+                          src={`${API_URL}${item.video_url}`}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      </div>
+
+                      <div style={{ flex: 1 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                          <span className="badge ok">✓ Uploaded</span>
+                          <span className="chip">{item.project_name}</span>
+                          <Badge status={item.short_type} label={item.short_type} />
+                          <span className="chip" style={{ textTransform: 'uppercase' }}>
+                            {item.language === 'hi' ? '🇮🇳 HI' : '🇬🇧 EN'}
+                          </span>
+                        </div>
+
+                        <h4 style={{ margin: '0 0 4px', fontSize: 15, fontWeight: 700 }}>
+                          {item.title}
+                        </h4>
+
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', fontSize: 12, color: 'var(--text-3)' }}>
+                          <span>Published: {formatScheduleDate(item.uploaded_at)}</span>
+                          <span>•</span>
+                          <a
+                            href={item.youtube_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              color: '#ff0000',
+                              fontWeight: 600,
+                              textDecoration: 'none',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            ▶ Watch on YouTube Shorts ↗
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Actions */}
+                    <div className="btn-row" style={{ flexShrink: 0 }}>
+                      <a
+                        href={item.youtube_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn sm"
+                        style={{
+                          backgroundColor: '#ff0000',
+                          color: '#fff',
+                          fontWeight: 700,
+                        }}
+                      >
+                        Open on YouTube ↗
+                      </a>
+                      <button
+                        type="button"
+                        className="danger sm"
+                        onClick={() => setDeletingItem(item)}
+                        disabled={actionLoadingId === item.short_id}
+                        title="Delete rendered video from disk and database to reclaim storage"
+                      >
+                        🗑️ Delete Local File
+                      </button>
+                    </div>
+                  </div>
+                </Card>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────────────
+          MODAL: EDIT METADATA BEFORE APPROVAL
+         ───────────────────────────────────────────────────────────────────── */}
+      {editingItem && (
+        <dialog
+          className="confirm-dialog gen-config-dialog"
+          open
+          onClose={() => setEditingItem(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingItem(null);
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>✎ Edit Metadata & Schedule</h3>
+            <button
+              type="button"
+              className="ghost sm"
+              onClick={() => setEditingItem(null)}
+            >
+              ✕
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="field">
+              <label htmlFor="meta-title">Short Title</label>
+              <input
+                id="meta-title"
+                type="text"
+                value={editingItem.title}
+                onChange={(e) => setEditingItem({ ...editingItem, title: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meta-desc">Description</label>
+              <textarea
+                id="meta-desc"
+                rows={3}
+                value={editingItem.description}
+                onChange={(e) => setEditingItem({ ...editingItem, description: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meta-tags">Tags (comma-separated)</label>
+              <input
+                id="meta-tags"
+                type="text"
+                value={editingItem.tags}
+                onChange={(e) => setEditingItem({ ...editingItem, tags: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meta-pinned">Pinned Comment</label>
+              <textarea
+                id="meta-pinned"
+                rows={3}
+                value={editingItem.pinnedComment}
+                onChange={(e) => setEditingItem({ ...editingItem, pinnedComment: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meta-privacy">YouTube Privacy</label>
+              <select
+                id="meta-privacy"
+                value={editingItem.privacyStatus}
+                onChange={(e) => setEditingItem({ ...editingItem, privacyStatus: e.target.value })}
+              >
+                <option value="public">Public</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="private">Private</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label>YouTube Category</label>
+              <div
+                style={{
+                  padding: '8px 12px',
+                  background: 'var(--panel-2)',
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: 13,
+                  color: 'var(--text)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
                 }}
               >
-                <span style={{ fontSize: 18 }}>💾</span>
-                <div>
-                  <strong>Database History Restored:</strong> Active autopilot pipeline recovered from SQLite.
-                  All generated videos and scheduling history are preserved across server restarts — no need to re-launch!
-                </div>
-              </div>
-            )}
-
-            {/* Comprehensive Pipeline Statistics */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 12, marginBottom: 20 }}>
-              <Stat label="Pipeline State" value={<Badge status={statusData?.status === 'running' ? 'ok' : statusData?.status === 'completed' ? 'ok' : 'idle'} label={(statusData?.status || 'idle').toUpperCase()} />} />
-              <Stat
-                label="Episodes"
-                value={`${statusData?.episodes_analyzed_count || 0} / ${statusData?.total_episodes || 0}`}
-              />
-              <Stat
-                label="🎬 Rendering"
-                value={`${statusData?.shorts_rendering_count || 0} In Process`}
-                tone={(statusData?.shorts_rendering_count || 0) > 0 ? 'warn' : undefined}
-              />
-              <Stat
-                label="⏳ Queued"
-                value={`${statusData?.shorts_queued_count || 0} Pending`}
-              />
-              <Stat
-                label="✓ Completed"
-                value={`${statusData?.shorts_completed_count || 0} Ready`}
-                tone="ok"
-              />
-              <Stat
-                label="📅 Scheduled"
-                value={`${statusData?.shorts_scheduled_count || 0} on YouTube`}
-                tone="warn"
-              />
-            </div>
-
-            {/* Current Step Live Banner */}
-            <div style={{ background: 'var(--surface-sunken)', padding: 16, borderRadius: 8, border: '1px solid var(--border)', marginBottom: 20 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 16 }}>⚡ Current Pipeline Step:</span>
-                  <span style={{ color: 'var(--primary)', fontFamily: 'monospace', fontWeight: 600 }}>
-                    {statusData?.current_step || 'Autopilot idle'}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                  {statusData?.folder_path && <span>Folder: <code>{statusData.folder_path}</code></span>}
-                </div>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--fg-muted)', marginBottom: 6 }}>
-                <span>
-                  Episode Analysis: {statusData?.episodes_analyzed_count || 0} of {statusData?.total_episodes || 0} finished
-                </span>
-                <span>
-                  Shorts Produced: {statusData?.shorts_completed_count || 0} of {statusData?.shorts_generated_count || 0} ready
+                <span>🎭</span>
+                <strong>Entertainment</strong>
+                <span style={{ fontSize: 11, color: 'var(--text-3)' }}>
+                  (YouTube Category ID: 24 &bull; Auto-assigned)
                 </span>
               </div>
-              <ProgressBar
-                fraction={
-                  statusData?.shorts_generated_count && statusData.shorts_generated_count > 0
-                    ? (statusData.shorts_completed_count || 0) / statusData.shorts_generated_count
-                    : statusData?.total_episodes && statusData.total_episodes > 0
-                    ? (statusData.episodes_analyzed_count || 0) / statusData.total_episodes
-                    : 0
-                }
-              />
             </div>
+          </div>
 
-            {/* Generated Shorts & Live Render Queue Table */}
-            {statusData?.shorts && statusData.shorts.length > 0 && (
-              <div style={{ marginTop: 20 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <h4 style={{ margin: 0, fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    🎬 Generated Shorts & Render Queue ({statusData.shorts.length} Shorts in Pipeline)
-                  </h4>
-                  <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-                    Auto-refreshing every 3s
-                  </div>
-                </div>
-                <div style={{ maxHeight: 380, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
-                  <table className="table" style={{ width: '100%', fontSize: 13 }}>
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Short Title</th>
-                        <th>Source Episode</th>
-                        <th>Format / Type</th>
-                        <th>Language</th>
-                        <th>Render Status / Stage</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {statusData.shorts.map((sh, idx) => {
-                        const isRendering = ['narrating', 'timing', 'tts', 'composing', 'rendering', 'validating'].includes(sh.status);
-                        const isCompleted = sh.status === 'completed';
-                        const isPending = sh.status === 'pending';
-
-                        return (
-                          <tr key={sh.id} style={{ background: isRendering ? 'rgba(59, 130, 246, 0.05)' : undefined }}>
-                            <td>{idx + 1}</td>
-                            <td style={{ fontWeight: 600 }}>{sh.title}</td>
-                            <td style={{ color: 'var(--fg-muted)', fontSize: 12 }}>{sh.source_filename || 'Episode'}</td>
-                            <td>
-                              {sh.short_type === 'hindi_recap' ? (
-                                <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 4, background: '#fef3c7', color: '#92400e', fontWeight: 600 }}>
-                                  🇮🇳 Hindi Recap (75s)
-                                </span>
-                              ) : sh.short_type === 'english_recap' ? (
-                                <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 4, background: '#eff6ff', color: '#1e40af', fontWeight: 600 }}>
-                                  🇬🇧 Story Explainer (75s)
-                                </span>
-                              ) : sh.short_type === 'action_clip' ? (
-                                <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 4, background: '#fee2e2', color: '#991b1b', fontWeight: 600 }}>
-                                  🔥 Action Climax
-                                </span>
-                              ) : sh.short_type === 'comedy_clip' ? (
-                                <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 4, background: '#f3e8ff', color: '#6b21a8', fontWeight: 600 }}>
-                                  😂 Comedy Highlight
-                                </span>
-                              ) : (
-                                <Badge status="ok" label={sh.short_type} />
-                              )}
-                            </td>
-                            <td>
-                              <span style={{ fontSize: 12, textTransform: 'capitalize' }}>
-                                {sh.language === 'hi' ? 'Hindi (Audio)' : sh.language === 'en' ? 'English (Audio)' : 'Original'}
-                              </span>
-                            </td>
-                            <td>
-                              {isRendering ? (
-                                <span
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 6,
-                                    fontSize: 11,
-                                    padding: '3px 8px',
-                                    borderRadius: 4,
-                                    background: '#dbeafe',
-                                    color: '#1e40af',
-                                    fontWeight: 700,
-                                    border: '1px solid #bfdbfe',
-                                  }}
-                                >
-                                  ⏳ Rendering ({sh.status})
-                                </span>
-                              ) : isCompleted ? (
-                                <span
-                                  style={{
-                                    fontSize: 11,
-                                    padding: '3px 8px',
-                                    borderRadius: 4,
-                                    background: '#ecfdf5',
-                                    color: '#065f46',
-                                    fontWeight: 700,
-                                    border: '1px solid #a7f3d0',
-                                  }}
-                                >
-                                  ✓ Completed (Ready)
-                                </span>
-                              ) : isPending ? (
-                                <span
-                                  style={{
-                                    fontSize: 11,
-                                    padding: '3px 8px',
-                                    borderRadius: 4,
-                                    background: 'var(--surface-sunken)',
-                                    color: 'var(--fg-muted)',
-                                  }}
-                                >
-                                  ⏳ In Queue
-                                </span>
-                              ) : (
-                                <Badge status="error" label={sh.status} />
-                              )}
-                            </td>
-                            <td>
-                              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                                <a
-                                  href={`/shorts/${sh.id}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="btn"
-                                  style={{ fontSize: 11, padding: '3px 8px' }}
-                                >
-                                  Open Short ↗
-                                </a>
-                                {sh.has_video && (
-                                  <a
-                                    href={`http://127.0.0.1:8750/shorts/${sh.id}/media/video?download=1`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="btn"
-                                    style={{
-                                      fontSize: 11,
-                                      padding: '3px 8px',
-                                      background: '#ecfdf5',
-                                      color: '#065f46',
-                                      border: '1px solid #a7f3d0',
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    ⬇ MP4
-                                  </a>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {/* Episode Processing Breakdown Table */}
-            {statusData?.episodes && statusData.episodes.length > 0 && (
-              <div style={{ marginTop: 24 }}>
-                <h4 style={{ margin: '0 0 10px 0', fontSize: 15, fontWeight: 700 }}>
-                  📁 Source Episodes Analysis Breakdown ({statusData.episodes.length} Episodes)
-                </h4>
-                <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
-                  <table className="table" style={{ width: '100%', fontSize: 13 }}>
-                    <thead>
-                      <tr>
-                        <th>#</th>
-                        <th>Episode Filename</th>
-                        <th>Duration</th>
-                        <th>Analysis Status</th>
-                        <th>Shorts Generated</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {statusData.episodes.map((ep, i) => (
-                        <tr key={ep.source_id || i}>
-                          <td>{i + 1}</td>
-                          <td style={{ fontWeight: 600 }}>{ep.filename}</td>
-                          <td>{ep.duration_s ? `${(ep.duration_s / 60).toFixed(1)} mins` : 'Probed'}</td>
-                          <td>
-                            {ep.status === 'validated' || ep.status === 'completed' || ep.status === 'analyzed' ? (
-                              <Badge status="ok" label="✓ Analyzed" />
-                            ) : ep.status === 'analyzing' || ep.status === 'registered' ? (
-                              <Badge status="warn" label="🔄 In Analysis" />
-                            ) : (
-                              <Badge status="idle" label={ep.status} />
-                            )}
-                          </td>
-                          <td>
-                            <span style={{ fontWeight: 600, color: ep.shorts_count ? '#065f46' : 'var(--fg-muted)' }}>
-                              {ep.shorts_count || 0} Shorts ({ep.completed_count || 0} ready)
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </Card>
-        </div>
+          <div className="btn-row" style={{ marginTop: 20, justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="ghost" onClick={() => setEditingItem(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              style={{
+                background: 'linear-gradient(135deg, var(--ok) 0%, #15803d 100%)',
+                color: '#fff',
+                fontWeight: 700,
+              }}
+              onClick={() => {
+                const item = reviewItems.find((r) => r.id === editingItem.shortId);
+                if (item) handleApprove(item, editingItem);
+              }}
+              disabled={actionLoadingId === editingItem.shortId}
+            >
+              ✓ Save & Queue for Daily 3
+            </button>
+          </div>
+        </dialog>
       )}
 
-      {/* TAB 3: PUBLISHING CALENDAR */}
-      {activeTab === 'calendar' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <Card title="📅 14-Day YouTube Publishing Calendar (3 Shorts / Day)">
-            <p style={{ color: 'var(--fg-muted)', fontSize: 14, marginTop: 0 }}>
-              View upcoming scheduled publication slots across peak viewing hours with organic jitter and language interleaving.
-            </p>
+      {/* ─────────────────────────────────────────────────────────────────────
+          MODAL: REJECT SHORT
+         ───────────────────────────────────────────────────────────────────── */}
+      {rejectingItem && (
+        <dialog
+          className="confirm-dialog"
+          open
+          onClose={() => setRejectingItem(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setRejectingItem(null);
+          }}
+        >
+          <h3 style={{ margin: '0 0 10px', fontSize: 17, fontWeight: 700 }}>✕ Reject Short</h3>
+          <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-2)' }}>
+            Are you sure you want to reject &ldquo;<strong>{rejectingItem.title}</strong>&rdquo;? It will be removed from the review queue and won&apos;t be scheduled.
+          </p>
 
-            {calendarData && calendarData.length > 0 ? (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 14 }}>
-                {calendarData.map((day, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      padding: 12,
-                      background: day.published_count > 0 ? 'var(--surface)' : 'var(--surface-sunken)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border)', paddingBottom: 6, marginBottom: 8 }}>
-                      <span style={{ fontWeight: 700, fontSize: 14 }}>{day.day_name}</span>
-                      <span style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{day.date}</span>
-                    </div>
+          <div className="field">
+            <label htmlFor="reject-reason">Reason (optional)</label>
+            <input
+              id="reject-reason"
+              type="text"
+              value={rejectingItem.reason}
+              onChange={(e) => setRejectingItem({ ...rejectingItem, reason: e.target.value })}
+              placeholder="e.g. Inappropriate audio cut, blur framing issue"
+            />
+          </div>
 
-                    <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-                      <span style={{ fontSize: 11, padding: '2px 6px', background: '#ecfdf5', color: '#065f46', borderRadius: 4 }}>
-                        ✓ {day.published_count} Published
-                      </span>
-                      <span style={{ fontSize: 11, padding: '2px 6px', background: '#eff6ff', color: '#1e40af', borderRadius: 4 }}>
-                        ⏳ {day.awaiting_count} Scheduled
-                      </span>
-                    </div>
+          <div className="btn-row" style={{ marginTop: 18, justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="ghost" onClick={() => setRejectingItem(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="danger"
+              onClick={handleReject}
+              disabled={actionLoadingId === rejectingItem.shortId}
+            >
+              Confirm Rejection
+            </button>
+          </div>
+        </dialog>
+      )}
 
-                    {day.slots && day.slots.length > 0 ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {day.slots.map((slot, sIdx) => (
-                          <div
-                            key={sIdx}
-                            style={{
-                              padding: '6px 8px',
-                              background: 'var(--surface)',
-                              border: '1px solid var(--border)',
-                              borderRadius: 4,
-                              fontSize: 12,
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
-                              <span>🕒 {slot.time_str}</span>
-                              <Badge status={slot.state || 'scheduled'} />
-                            </div>
-                            <div style={{ color: 'var(--fg-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: 2 }}>
-                              {slot.title || 'Autopilot Short'}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: 12, color: 'var(--fg-muted)', padding: '12px 0', textAlign: 'center' }}>
-                        Open publishing slots (09:30, 14:30, 19:30)
-                      </div>
-                    )}
-                  </div>
-                ))}
+      {/* ─────────────────────────────────────────────────────────────────────
+          MODAL: DELETE SHORT (CLEANUP STORAGE)
+         ───────────────────────────────────────────────────────────────────── */}
+      {deletingItem && (
+        <dialog
+          className="confirm-dialog"
+          open
+          onClose={() => setDeletingItem(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setDeletingItem(null);
+          }}
+        >
+          <h3 style={{ margin: '0 0 10px', fontSize: 17, fontWeight: 700, color: 'var(--err)' }}>
+            🗑️ Delete Local Video File?
+          </h3>
+          <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-2)', lineHeight: 1.5 }}>
+            This will permanently delete the local MP4 render of &ldquo;<strong>{deletingItem.title}</strong>&rdquo; from disk to free up storage space.
+          </p>
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: 6,
+              background: 'var(--panel-2)',
+              fontSize: 12,
+              color: 'var(--text-2)',
+              marginBottom: 16,
+            }}
+          >
+            ✓ <strong>Your YouTube upload is safe:</strong> The live video at{' '}
+            <span style={{ color: 'var(--accent)' }}>youtube.com/shorts/{deletingItem.youtube_video_id}</span> will remain published and unaffected.
+          </div>
+
+          <div className="btn-row" style={{ justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="ghost" onClick={() => setDeletingItem(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="danger"
+              onClick={handleDeleteShort}
+              disabled={actionLoadingId === deletingItem.short_id}
+            >
+              {actionLoadingId === deletingItem.short_id ? 'Deleting…' : 'Delete Local File'}
+            </button>
+          </div>
+        </dialog>
+      )}
+
+      {/* ─────────────────────────────────────────────────────────────────────
+          MODAL: CADENCE SETTINGS
+         ───────────────────────────────────────────────────────────────────── */}
+      {settingsOpen && (
+        <dialog
+          className="confirm-dialog"
+          open
+          onClose={() => setSettingsOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setSettingsOpen(false);
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+            <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>⚙ Publishing Cadence Settings</h3>
+            <button type="button" className="ghost sm" onClick={() => setSettingsOpen(false)}>
+              ✕
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="field">
+              <label htmlFor="cadence-target">Daily Target Uploads</label>
+              <input
+                id="cadence-target"
+                type="number"
+                min={1}
+                max={10}
+                value={configForm.daily_target}
+                onChange={(e) =>
+                  setConfigForm({ ...configForm, daily_target: Math.max(1, Number(e.target.value) || 3) })
+                }
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>
+                Recommended: 3 shorts per day for optimal YouTube algorithm reach
               </div>
-            ) : (
-              <EmptyState title="No Calendar Data" hint="Publishing calendar slots will populate as Shorts are rendered." />
-            )}
-          </Card>
-        </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cadence-slots">Publishing Time Slots (24h, comma-separated)</label>
+              <input
+                id="cadence-slots"
+                type="text"
+                value={configForm.time_slots.join(', ')}
+                onChange={(e) =>
+                  setConfigForm({
+                    ...configForm,
+                    time_slots: e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  })
+                }
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>
+                Default: 09:30, 14:30, 19:30 (Morning, Afternoon, Evening prime slots)
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cadence-tz">Timezone</label>
+              <input
+                id="cadence-tz"
+                type="text"
+                value={configForm.timezone}
+                onChange={(e) => setConfigForm({ ...configForm, timezone: e.target.value })}
+              />
+              <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>
+                e.g. Asia/Kolkata, UTC, America/New_York
+              </div>
+            </div>
+          </div>
+
+          <div className="btn-row" style={{ marginTop: 20, justifyContent: 'flex-end', gap: 10 }}>
+            <button type="button" className="ghost" onClick={() => setSettingsOpen(false)}>
+              Cancel
+            </button>
+            <button type="button" onClick={handleSaveConfig}>
+              Save Cadence
+            </button>
+          </div>
+        </dialog>
       )}
     </div>
   );

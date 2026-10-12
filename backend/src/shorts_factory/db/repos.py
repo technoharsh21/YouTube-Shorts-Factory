@@ -994,6 +994,14 @@ class ShortRepository:
             conn.execute(
                 f"UPDATE shorts SET {', '.join(sets)} WHERE id = ?", args)
 
+    def delete(self, short_id: str) -> bool:
+        """Delete a short row and clean up associated foreign key references."""
+        with self._db.connect() as conn:
+            conn.execute("DELETE FROM youtube_schedule WHERE short_id = ?", (short_id,))
+            conn.execute("DELETE FROM youtube_upload WHERE short_id = ?", (short_id,))
+            cursor = conn.execute("DELETE FROM shorts WHERE id = ?", (short_id,))
+            return cursor.rowcount > 0
+
 
 #: Upload lifecycle (Phase 8, ADR-020). ``uploaded`` is terminal; retry of a
 #: ``failed`` upload goes back through ``pending`` (never straight to

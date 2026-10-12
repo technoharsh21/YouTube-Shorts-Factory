@@ -46,7 +46,10 @@ def get_review(short: dict[str, Any]) -> ShortReview | None:
     review_data = meta.get("review")
     if not review_data:
         return None
-    return ShortReview.from_mapping(dict(review_data))
+    try:
+        return ShortReview.from_mapping(dict(review_data))
+    except Exception:
+        return None
 
 
 def require_review(short: dict[str, Any]) -> ShortReview:

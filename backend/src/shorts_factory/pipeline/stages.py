@@ -608,17 +608,6 @@ def handle_scene_detect(
                job.input.get("pipeline", False))
         queue.complete(job.id, {"source_id": sid,
                                 "scene_count": len(doc.get("scenes", []))})
-        try:
-            from ..autopilot.orchestrator import on_episode_analysis_completed
-            on_episode_analysis_completed(
-                db=deps.sources._db,
-                queue=queue,
-                source_id=sid,
-                project_id=proj_id,
-                settings=deps.settings,
-            )
-        except Exception as exc:
-            log.warning("autopilot post-analysis hook failed", extra={"source_id": sid, "error": str(exc)})
         return
 
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.scenes.json"
@@ -655,17 +644,6 @@ def handle_scene_detect(
            job.input.get("pipeline", False))
     queue.complete(job.id, {"source_id": sid, "scene_count": len(raw),
                             "size_bytes": size})
-    try:
-        from ..autopilot.orchestrator import on_episode_analysis_completed
-        on_episode_analysis_completed(
-            db=deps.sources._db,
-            queue=queue,
-            source_id=sid,
-            project_id=proj_id,
-            settings=deps.settings,
-        )
-    except Exception as exc:
-        log.warning("autopilot post-analysis hook failed", extra={"source_id": sid, "error": str(exc)})
 
 
 # ---------------------------------------------------------------------------

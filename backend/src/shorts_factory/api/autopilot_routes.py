@@ -1,18 +1,26 @@
-"""Autopilot API routes for folder-to-channel automation (Phase 3).
+"""Autopilot API routes: Global Review & Publishing Release Pipeline (Phase 3 & Refactor).
 
-Endpoints:
-- POST /autopilot/scan: Scans an episode folder and returns detected episodes & estimated output.
-- POST /autopilot/start: Initializes autopilot project, registers sources, and begins sequential processing.
-- GET /autopilot/status: Returns live progress of current or requested autopilot run.
-- POST /autopilot/catchup: Triggers offline daily target recovery check and missing uploads.
-- GET /autopilot/calendar: Returns multi-day scheduled publication calendar.
+Provides:
+- GET /autopilot/overview: Aggregated metrics across review, schedule, and uploaded queues.
+- GET /autopilot/review-queue: Unreviewed completed shorts across all projects.
+- POST /autopilot/review-queue/{short_id}/approve: 1-click approve & auto-schedule into daily 3-per-day slots.
+- POST /autopilot/review-queue/{short_id}/reject: Reject a short.
+- GET /autopilot/schedule-queue: Upcoming scheduled release queue (3/day).
+- POST /autopilot/schedule-queue/{short_id}/publish-now: Immediately upload a scheduled short.
+- GET /autopilot/uploaded: Shorts successfully uploaded to YouTube across all projects.
+- DELETE /autopilot/shorts/{short_id}: Delete local short file and database record.
+- GET /autopilot/config & PUT /autopilot/config: Configure publishing cadence (daily target, slots, timezone).
+- Legacy compatibility: /calendar, /status, /reset, /catchup, /scan, /start.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import shutil
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,15 +35,26 @@ from ..autopilot.orchestrator import AutopilotOrchestrator
 from ..autopilot.scanner import scan_episodes_directory
 from ..config import Settings
 from ..db.database import Database
-from ..db.repos import ProjectRepository, ShortRepository, SourceVideoRepository
+from ..db.repos import ProjectRepository, ShortRepository, SourceVideoRepository, YouTubeConnectionRepository
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
 from ..storage.layout import StorageLayout
 from ..youtube.auto_scheduler import (
     DailyCatchupReport,
     PublishingSlotConfig,
+    ScheduledPublishSlot,
     YouTubeAutoScheduler,
+    auto_approve_short_if_needed,
 )
+from ..youtube.metadata_builder import (
+    build_youtube_upload_metadata,
+    clean_series_title,
+    enrich_short_metadata,
+    generate_clean_entertainment_title,
+    generate_pinned_comment,
+    is_placeholder_title,
+)
+from ..youtube.schedule import normalize_timezone, parse_utc, to_utc_iso
 
 log = get_logger("api.autopilot_routes")
 
@@ -65,30 +84,6 @@ def init_autopilot_service(
     _orchestrator = AutopilotOrchestrator(db=db, queue=queue, settings=settings)
     _scheduler = YouTubeAutoScheduler(db=db, settings=settings)
 
-    # Automatic offline server catchup check upon API startup
-    try:
-        with db.connect() as conn:
-            row = conn.execute(
-                "SELECT id, settings_json FROM projects WHERE settings_json LIKE '%folder_path%' ORDER BY updated_at DESC LIMIT 1"
-            ).fetchone()
-            if row:
-                target_pid = row["id"]
-                p_settings = json.loads(row["settings_json"]) if row["settings_json"] else {}
-                if p_settings.get("auto_publish", True):
-                    cfg = PublishingSlotConfig(
-                        daily_target=int(p_settings.get("daily_target", 3)),
-                        time_slots=p_settings.get("publish_time_slots", ["09:30", "14:30", "19:30"]),
-                        timezone=p_settings.get("timezone", "Asia/Kolkata"),
-                    )
-                    log.info("triggering automatic server startup catchup check", extra={"project_id": target_pid})
-                    _scheduler.check_and_execute_daily_catchup(
-                        project_id=target_pid,
-                        config=cfg,
-                        playlist_id=p_settings.get("playlist_id"),
-                    )
-    except Exception as exc:
-        log.warning("startup daily catchup check skipped: %s", exc)
-
 
 def _get_db() -> Database:
     if _db is None:
@@ -117,38 +112,152 @@ def _get_scheduler() -> YouTubeAutoScheduler:
     return _scheduler
 
 
+def _load_publishing_config() -> PublishingSlotConfig:
+    if _storage is not None:
+        cfg_path = _storage.media_root / "autopilot_publishing_config.json"
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                return PublishingSlotConfig.model_validate(data)
+            except Exception:
+                pass
+    return PublishingSlotConfig(
+        daily_target=3,
+        time_slots=["09:30", "14:30", "19:30"],
+        timezone="Asia/Kolkata",
+    )
+
+
+def _save_publishing_config(cfg: PublishingSlotConfig) -> None:
+    if _storage is not None:
+        cfg_path = _storage.media_root / "autopilot_publishing_config.json"
+        cfg_path.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
+
+
+def find_next_available_publishing_slot(
+    db: Database,
+    config: PublishingSlotConfig,
+    short_id: str,
+    title: str,
+    short_type: str = "highlight",
+    language: str = "en",
+) -> ScheduledPublishSlot:
+    """Find the earliest future publishing slot in the daily target cadence."""
+    tz_name = normalize_timezone(config.timezone)
+    tz = ZoneInfo(tz_name)
+    now_utc_dt = datetime.datetime.now(datetime.UTC)
+    now_local = now_utc_dt.astimezone(tz)
+
+    with db.connect() as conn:
+        active_rows = conn.execute(
+            "SELECT scheduled_at_utc FROM youtube_schedule WHERE state IN ('scheduled', 'awaiting_publish') AND scheduled_at_utc >= ?",
+            (now_utc_dt.isoformat(),),
+        ).fetchall()
+
+    occupied_instants: set[str] = set()
+    for row in active_rows:
+        try:
+            dt = parse_utc(row["scheduled_at_utc"]).astimezone(tz)
+            occupied_instants.add(dt.strftime("%Y-%m-%d %H:%M"))
+        except Exception:
+            pass
+
+    time_slots = config.time_slots or ["09:30", "14:30", "19:30"]
+    base_date = now_local.date()
+
+    for day_offset in range(45):
+        target_date = base_date + datetime.timedelta(days=day_offset)
+        date_str = target_date.strftime("%Y-%m-%d")
+
+        for time_str in time_slots:
+            slot_utc_str = to_utc_iso(date_str=date_str, time_str=time_str, timezone=tz_name)
+            slot_utc_dt = parse_utc(slot_utc_str)
+
+            if slot_utc_dt <= now_utc_dt + datetime.timedelta(minutes=5):
+                continue
+
+            slot_local = slot_utc_dt.astimezone(tz)
+            is_occupied = False
+            for occ in occupied_instants:
+                try:
+                    occ_dt = datetime.datetime.strptime(occ, "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+                    if abs((slot_local - occ_dt).total_seconds()) < 1800:
+                        is_occupied = True
+                        break
+                except Exception:
+                    pass
+
+            if not is_occupied:
+                return ScheduledPublishSlot(
+                    slot_index=day_offset * len(time_slots),
+                    day_offset=day_offset,
+                    date_str=date_str,
+                    time_str=time_str,
+                    timezone=tz_name,
+                    scheduled_at_utc=slot_utc_str,
+                    short_id=short_id,
+                    short_type=short_type,
+                    language=language,
+                    title=title,
+                    status="assigned",
+                )
+
+    fallback_date = (base_date + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    fallback_utc = to_utc_iso(date_str=fallback_date, time_str=time_slots[0], timezone=tz_name)
+    return ScheduledPublishSlot(
+        slot_index=0,
+        day_offset=1,
+        date_str=fallback_date,
+        time_str=time_slots[0],
+        timezone=tz_name,
+        scheduled_at_utc=fallback_utc,
+        short_id=short_id,
+        short_type=short_type,
+        language=language,
+        title=title,
+        status="assigned",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
 
-class AutopilotScanRequest(BaseModel):
-    """Request to scan an episode folder path."""
-
+class ReviewApprovePayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    pinned_comment: str | None = None
+    privacy_status: str = "public"
 
-    folder_path: str = Field(min_length=1, description="Absolute local directory path")
-    intro_skip_s: float = Field(default=90.0, ge=0.0, description="Intro theme to skip (seconds)")
-    outro_skip_s: float = Field(default=30.0, ge=0.0, description="Credits to skip (seconds)")
-    short_types: ShortTypeSelection = Field(
-        default_factory=ShortTypeSelection,
-        description="Selection of Short types to generate per episode",
-    )
-    subtitle_preference: str = Field(
-        default="english",
-        description="Preferred subtitle source: 'english', 'hindi', 'first_available', 'whisper_asr', or track ID",
-    )
-    daily_target: int = Field(
-        default=3, ge=1, le=10, description="Target Shorts to publish per day"
-    )
-    timezone: str = Field(default="Asia/Kolkata", description="Target channel timezone")
+
+class ReviewRejectPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    reason: str = "Rejected by creator"
+
+
+class AutopilotConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    daily_target: int = Field(default=3, ge=1, le=10)
+    time_slots: list[str] = Field(default_factory=lambda: ["09:30", "14:30", "19:30"])
+    timezone: str = Field(default="Asia/Kolkata")
+
+
+class AutopilotScanRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    folder_path: str = Field(min_length=1)
+    intro_skip_s: float = Field(default=90.0, ge=0.0)
+    outro_skip_s: float = Field(default=30.0, ge=0.0)
+    short_types: ShortTypeSelection = Field(default_factory=ShortTypeSelection)
+    subtitle_preference: str = Field(default="english")
+    daily_target: int = Field(default=3, ge=1, le=10)
+    timezone: str = Field(default="Asia/Kolkata")
 
 
 class AutopilotStartRequest(BaseModel):
-    """Request to initialize and launch autonomous folder processing."""
-
     model_config = ConfigDict(extra="ignore")
-
     folder_path: str = Field(min_length=1)
     project_name: str = Field(default="Autopilot Channel")
     intro_skip_s: float = Field(default=90.0, ge=0.0)
@@ -158,16 +267,12 @@ class AutopilotStartRequest(BaseModel):
     daily_target: int = Field(default=3, ge=1, le=10)
     publish_time_slots: list[str] = Field(default_factory=lambda: ["09:30", "14:30", "19:30"])
     timezone: str = Field(default="Asia/Kolkata")
-    playlist_id: str | None = None
     auto_publish: bool = Field(default=True)
-    privacy: str = Field(default="public")
+    playlist_id: str | None = None
 
 
 class AutopilotStartResponse(BaseModel):
-    """Response returned upon starting an autopilot pipeline."""
-
     model_config = ConfigDict(extra="ignore")
-
     run_id: str
     project_id: str
     status: str
@@ -177,11 +282,8 @@ class AutopilotStartResponse(BaseModel):
     message: str
 
 
-class AutopilotCatchupRequest(BaseModel):
-    """Request to check today's daily quota and trigger catch-up uploads."""
-
+class CatchupRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
-
     project_id: str | None = None
     daily_target: int = Field(default=3, ge=1, le=10)
     time_slots: list[str] = Field(default_factory=lambda: ["09:30", "14:30", "19:30"])
@@ -190,15 +292,396 @@ class AutopilotCatchupRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Endpoints
+# Global Review & Autopilot Routes
+# ---------------------------------------------------------------------------
+
+
+@_router.get("/overview")
+def get_autopilot_overview() -> dict[str, Any]:
+    """Retrieve aggregate counts across review queue, scheduled queue, and uploaded shorts."""
+    db = _get_db()
+    cfg = _load_publishing_config()
+    review_queue = get_review_queue()
+    schedule_queue = get_schedule_queue()
+    uploaded_queue = get_uploaded_shorts()
+
+    conn_repo = YouTubeConnectionRepository(db)
+    conn = conn_repo.get()
+    yt_connected = bool(conn and conn.get("status") == "connected")
+    channel_title = conn.get("channel_title") if conn else None
+
+    return {
+        "pending_review_count": len(review_queue),
+        "scheduled_count": len(schedule_queue),
+        "uploaded_count": len(uploaded_queue),
+        "daily_target": cfg.daily_target,
+        "time_slots": cfg.time_slots,
+        "timezone": cfg.timezone,
+        "youtube_connected": yt_connected,
+        "channel_title": channel_title,
+    }
+
+
+@_router.get("/review-queue")
+def get_review_queue() -> list[dict[str, Any]]:
+    """Retrieve all rendered shorts across all projects pending creator review."""
+    db = _get_db()
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.project_id, s.source_id, s.candidate_id, s.status,
+                   s.requirements_json, s.meta_json, s.output_path, s.created_at, s.updated_at,
+                   p.name AS project_name,
+                   sv.filename AS source_filename
+            FROM shorts s
+            LEFT JOIN projects p ON p.id = s.project_id
+            LEFT JOIN source_videos sv ON sv.id = s.source_id
+            WHERE s.status = 'completed' AND s.output_path IS NOT NULL
+            ORDER BY s.created_at DESC
+            """
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        meta = json.loads(r["meta_json"] or "{}")
+        review = meta.get("review") or {}
+        rev_status = review.get("status")
+
+        # Exclude already approved or rejected shorts
+        if rev_status in ("approved", "rejected"):
+            continue
+
+        # Exclude if already uploaded or active in schedule
+        with db.connect() as conn:
+            up_row = conn.execute(
+                "SELECT id FROM youtube_upload WHERE short_id = ? AND status = 'uploaded'",
+                (r["id"],),
+            ).fetchone()
+            if up_row:
+                continue
+
+            sched_row = conn.execute(
+                "SELECT id FROM youtube_schedule WHERE short_id = ? AND state IN ('scheduled', 'awaiting_publish')",
+                (r["id"],),
+            ).fetchone()
+            if sched_row:
+                continue
+
+        req = json.loads(r["requirements_json"] or "{}")
+        series_title = clean_series_title(r["source_filename"] or "")
+        stype = req.get("short_type") or "highlight"
+        lang = req.get("language") or "en"
+        hook = str((meta.get("director_plan") or {}).get("hook") or meta.get("hook") or "")
+        payoff = str((meta.get("director_plan") or {}).get("payoff") or meta.get("payoff") or "")
+
+        short_dict = {
+            "id": r["id"],
+            "source_id": r["source_id"],
+            "source_filename": r["source_filename"],
+            "meta": meta,
+            "requirements": req,
+        }
+        meta = enrich_short_metadata(db, short_dict, settings=_settings)
+
+        title = meta.get("title") or generate_clean_entertainment_title(
+            series_title=series_title,
+            short_type=stype,
+            language=lang,
+            hook=hook,
+            payoff=payoff,
+        )
+        desc = meta.get("description") or ""
+        tags = meta.get("tags") or []
+        pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(series_title, hook=hook, payoff=payoff)
+
+        items.append({
+            "id": r["id"],
+            "project_id": r["project_id"],
+            "project_name": r["project_name"] or "Untitled Project",
+            "source_id": r["source_id"],
+            "source_filename": r["source_filename"] or "",
+            "title": title,
+            "description": desc,
+            "tags": tags,
+            "pinned_comment": pinned_comment,
+            "category_id": meta.get("category_id", "24"),
+            "category_name": meta.get("category", "Entertainment"),
+            "hook": hook,
+            "payoff": payoff,
+            "short_type": stype,
+            "language": lang,
+            "output_path": r["output_path"],
+            "video_url": f"/shorts/{r['id']}/media/video",
+            "thumbnail_url": f"/shorts/{r['id']}/media/thumbnail",
+            "review_status": rev_status or "ready_for_review",
+            "created_at": r["created_at"],
+        })
+    return items
+
+
+@_router.post("/review-queue/{short_id}/approve")
+def approve_and_schedule_short(
+    short_id: str,
+    payload: ReviewApprovePayload | None = None,
+) -> dict[str, Any]:
+    """Approve a short and automatically allocate it into the daily 3-per-day publishing schedule."""
+    db = _get_db()
+    short_repo = ShortRepository(db)
+    short = short_repo.get(short_id)
+    if not short:
+        raise HTTPException(status_code=404, detail="Short not found")
+    if short["status"] != "completed":
+        raise HTTPException(status_code=400, detail="Short is not completed/rendered")
+
+    # Ensure rich entertainment metadata exists
+    meta = enrich_short_metadata(db, short, settings=_settings)
+    if payload:
+        if payload.title and not is_placeholder_title(payload.title):
+            meta["title"] = payload.title.strip()
+        if payload.description is not None and payload.description.strip():
+            meta["description"] = payload.description.strip()
+        if payload.tags is not None and len(payload.tags) > 0:
+            meta["tags"] = payload.tags
+        if payload.pinned_comment is not None and payload.pinned_comment.strip():
+            meta["pinned_comment"] = payload.pinned_comment.strip()
+        meta["privacy_status"] = payload.privacy_status
+
+    meta["category_id"] = "24"
+    meta["category"] = "Entertainment"
+
+    short_repo.set_stage_output(short_id, meta=meta)
+    short = short_repo.get(short_id) or short
+
+    short = auto_approve_short_if_needed(db, short)
+
+    cfg = _load_publishing_config()
+    scheduler = _get_scheduler()
+
+    req = short.get("requirements") or {}
+    series_title = clean_series_title(short.get("source_filename") or "")
+    stype = req.get("short_type") or "highlight"
+    lang = req.get("language") or "en"
+    title = meta.get("title")
+    if not title or is_placeholder_title(title):
+        title = generate_clean_entertainment_title(
+            series_title=series_title,
+            short_type=stype,
+            language=lang,
+        )
+
+    slot = find_next_available_publishing_slot(
+        db=db,
+        config=cfg,
+        short_id=short_id,
+        title=title,
+        short_type=stype,
+        language=lang,
+    )
+
+    slot_info: dict[str, Any] = slot.model_dump(mode="json")
+    try:
+        updated_slots = scheduler.schedule_slots([slot])
+        if updated_slots:
+            slot_info = updated_slots[0].model_dump(mode="json")
+    except Exception as exc:
+        log.warning("failed to register youtube schedule slot", extra={"short_id": short_id, "error": str(exc)})
+        slot_info["scheduled_error"] = str(exc)
+
+    return {
+        "ok": True,
+        "short_id": short_id,
+        "review_status": "approved",
+        "scheduled_slot": slot_info,
+    }
+
+
+@_router.post("/review-queue/{short_id}/reject")
+def reject_short(
+    short_id: str,
+    payload: ReviewRejectPayload | None = None,
+) -> dict[str, Any]:
+    """Reject a short."""
+    db = _get_db()
+    short_repo = ShortRepository(db)
+    short = short_repo.get(short_id)
+    if not short:
+        raise HTTPException(status_code=404, detail="Short not found")
+
+    reason = payload.reason if payload and payload.reason else "Rejected by creator"
+    meta = dict(short.get("meta") or {})
+    review = dict(meta.get("review") or {})
+    review["status"] = "rejected"
+    review["reason"] = reason
+    review["updated_at"] = datetime.datetime.now(datetime.UTC).isoformat()
+    meta["review"] = review
+
+    short_repo.set_stage_output(short_id, meta=meta)
+    return {"ok": True, "short_id": short_id, "review_status": "rejected"}
+
+
+@_router.get("/schedule-queue")
+def get_schedule_queue() -> list[dict[str, Any]]:
+    """Retrieve all approved shorts scheduled for upcoming channel publishing."""
+    db = _get_db()
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT ys.id AS schedule_id, ys.short_id, ys.scheduled_at_utc, ys.fingerprint,
+                   ys.upload_id, ys.youtube_video_id,
+                   s.project_id, s.requirements_json, s.meta_json, s.output_path, s.created_at,
+                   p.name AS project_name,
+                   sv.filename AS source_filename,
+                   yu.status AS upload_status
+            FROM youtube_schedule ys
+            JOIN shorts s ON s.id = ys.short_id
+            LEFT JOIN projects p ON p.id = s.project_id
+            LEFT JOIN source_videos sv ON sv.id = s.source_id
+            LEFT JOIN youtube_upload yu ON yu.id = ys.upload_id
+            WHERE ys.state IN ('scheduled', 'awaiting_publish')
+               OR (ys.youtube_video_id IS NULL AND (yu.status IS NULL OR yu.status != 'uploaded'))
+            ORDER BY ys.scheduled_at_utc ASC
+            """
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        meta = json.loads(r["meta_json"] or "{}")
+        req = json.loads(r["requirements_json"] or "{}")
+        title = meta.get("title")
+        if not title or is_placeholder_title(title):
+            title = generate_clean_entertainment_title(
+                series_title=clean_series_title(r["source_filename"] or ""),
+                short_type=req.get("short_type") or "highlight",
+                language=req.get("language") or "en",
+            )
+        items.append({
+            "schedule_id": r["schedule_id"],
+            "short_id": r["short_id"],
+            "project_id": r["project_id"],
+            "project_name": r["project_name"] or "Untitled Project",
+            "source_filename": r["source_filename"] or "",
+            "title": title,
+            "short_type": req.get("short_type") or "highlight",
+            "language": req.get("language") or "en",
+            "scheduled_at_utc": r["scheduled_at_utc"],
+            "upload_status": r["upload_status"] or "scheduled",
+            "video_url": f"/shorts/{r['short_id']}/media/video",
+            "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
+            "created_at": r["created_at"],
+        })
+    return items
+
+
+@_router.post("/schedule-queue/{short_id}/publish-now")
+def publish_now(short_id: str) -> dict[str, Any]:
+    """Publish a scheduled short to YouTube immediately."""
+    db = _get_db()
+    short_repo = ShortRepository(db)
+    short = short_repo.get(short_id)
+    if not short:
+        raise HTTPException(status_code=404, detail="Short not found")
+
+    short = auto_approve_short_if_needed(db, short)
+    meta = build_youtube_upload_metadata(db, short, category_id="24", privacy_status="public")
+    scheduler = _get_scheduler()
+    res = scheduler.upload_service.request_upload(short_id=short_id, metadata=meta)
+    return {"ok": True, "short_id": short_id, "upload": res}
+
+
+@_router.get("/uploaded")
+def get_uploaded_shorts() -> list[dict[str, Any]]:
+    """Retrieve all shorts uploaded to YouTube across all projects."""
+    db = _get_db()
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT yu.id AS upload_id, yu.short_id, yu.youtube_video_id, yu.title,
+                   yu.category_id, yu.privacy_status, yu.status, yu.created_at, yu.updated_at,
+                   s.project_id, s.output_path, s.requirements_json, s.meta_json,
+                   p.name AS project_name,
+                   sv.filename AS source_filename
+            FROM youtube_upload yu
+            JOIN shorts s ON s.id = yu.short_id
+            LEFT JOIN projects p ON p.id = s.project_id
+            LEFT JOIN source_videos sv ON sv.id = s.source_id
+            WHERE yu.status = 'uploaded' AND yu.youtube_video_id IS NOT NULL AND yu.youtube_video_id != ''
+            ORDER BY yu.updated_at DESC
+            """
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        meta = json.loads(r["meta_json"] or "{}")
+        req = json.loads(r["requirements_json"] or "{}")
+        yid = r["youtube_video_id"]
+        items.append({
+            "upload_id": r["upload_id"],
+            "short_id": r["short_id"],
+            "youtube_video_id": yid,
+            "youtube_url": f"https://youtube.com/shorts/{yid}",
+            "title": r["title"],
+            "project_id": r["project_id"],
+            "project_name": r["project_name"] or "Untitled Project",
+            "source_filename": r["source_filename"] or "",
+            "short_type": req.get("short_type") or "highlight",
+            "language": req.get("language") or "en",
+            "uploaded_at": r["updated_at"] or r["created_at"],
+            "video_url": f"/shorts/{r['short_id']}/media/video",
+            "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
+            "can_delete": True,
+        })
+    return items
+
+
+@_router.delete("/shorts/{short_id}")
+def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
+    """Delete a short from disk and database."""
+    db = _get_db()
+    short_repo = ShortRepository(db)
+    short = short_repo.get(short_id)
+    if not short:
+        raise HTTPException(status_code=404, detail="Short not found")
+
+    out_path = short.get("output_path")
+    if out_path:
+        p = Path(out_path)
+        if p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+    short_repo.delete(short_id)
+    return {"ok": True, "deleted_short_id": short_id}
+
+
+@_router.get("/config")
+def get_autopilot_config() -> dict[str, Any]:
+    """Get global autonomous publishing configuration."""
+    cfg = _load_publishing_config()
+    return cfg.model_dump(mode="json")
+
+
+@_router.put("/config")
+def update_autopilot_config(update: AutopilotConfigUpdate) -> dict[str, Any]:
+    """Update global autonomous publishing cadence."""
+    cfg = PublishingSlotConfig(
+        daily_target=update.daily_target,
+        time_slots=update.time_slots,
+        timezone=update.timezone,
+    )
+    _save_publishing_config(cfg)
+    return cfg.model_dump(mode="json")
+
+
+# ---------------------------------------------------------------------------
+# Legacy Compatibility Routes
 # ---------------------------------------------------------------------------
 
 
 @_router.post("/scan", response_model=AutopilotScanResponse)
 def scan_directory(req: AutopilotScanRequest) -> AutopilotScanResponse:
-    """Scan a local directory for video episodes and compute total output estimates."""
-    orchestrator = _get_orchestrator()
-
+    """Legacy directory scan endpoint."""
     config = AutopilotConfig(
         folder_path=req.folder_path,
         intro_skip_s=req.intro_skip_s,
@@ -208,28 +691,17 @@ def scan_directory(req: AutopilotScanRequest) -> AutopilotScanResponse:
         daily_target=req.daily_target,
         timezone=req.timezone,
     )
-
-    try:
-        scan_res = scan_episodes_directory(
-            folder_path=req.folder_path,
-            config=config,
-            ffmpeg=orchestrator.ffmpeg,
-            db=_get_db(),
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to scan directory: {exc}",
-        )
-
-    return scan_res
+    db = _get_db()
+    return scan_episodes_directory(
+        directory_path=req.folder_path,
+        config=config,
+        db=db,
+    )
 
 
 @_router.post("/start", response_model=AutopilotStartResponse)
 def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
-    """Initialize autopilot project, register episode sources, and begin pipeline."""
-    orchestrator = _get_orchestrator()
-
+    """Legacy start endpoint."""
     config = AutopilotConfig(
         folder_path=req.folder_path,
         project_name=req.project_name,
@@ -240,57 +712,42 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
         daily_target=req.daily_target,
         publish_time_slots=req.publish_time_slots,
         timezone=req.timezone,
-        playlist_id=req.playlist_id,
         auto_publish=req.auto_publish,
+        playlist_id=req.playlist_id,
     )
+    orch = _get_orchestrator()
+    state = orch.initialize_run(config)
 
-    try:
-        state = orchestrator.initialize_run(config)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to start autopilot run: {exc}",
-        )
-
-    # Register each discovered episode as a source in the project and enqueue analysis pipeline
     queue = _queue
     for ep in state.episodes:
         try:
-            src_id = orchestrator.register_episode_source(
-                state.project_id,
+            src_id = orch.register_episode_source(
+                state.project_id or "",
                 ep,
                 subtitle_preference=config.subtitle_preference,
             )
             ep.source_id = src_id
             if ep.already_processed and ep.status == "completed":
-                log.info(
-                    "episode already analyzed and shorts created in DB history, skipping re-analysis",
-                    extra={"file": ep.filename},
-                )
                 continue
-
             ep.status = "registered"
             if queue is not None:
                 from ..pipeline import enqueue_analysis
-
-                enqueue_analysis(queue, src_id, state.project_id)
+                enqueue_analysis(queue, src_id, state.project_id or "")
                 ep.status = "analyzing"
         except Exception as exc:
-            log.warning(
-                "failed to register episode", extra={"file": ep.filename, "error": str(exc)}
-            )
+            log.warning("failed to register episode", extra={"file": ep.filename, "error": str(exc)})
 
-    # Calculate overall output estimations
     types_per_ep = config.short_types.total_shorts_per_episode()
     total_shorts = len(state.episodes) * types_per_ep
     days_est = round(total_shorts / max(1, config.daily_target), 1)
 
     _active_states[state.run_id] = state
-    _active_states[state.project_id] = state
+    if state.project_id:
+        _active_states[state.project_id] = state
 
     return AutopilotStartResponse(
         run_id=state.run_id,
-        project_id=state.project_id,
+        project_id=state.project_id or "",
         status="running",
         total_episodes=len(state.episodes),
         estimated_shorts_total=total_shorts,
@@ -307,7 +764,6 @@ def get_autopilot_status(
     """Get real-time execution status of an active autopilot run with persistent DB recovery."""
     db = _get_db()
 
-    # 1. Resolve project_id (from query, memory, or latest DB autopilot project)
     target_project_id = project_id
     state = _active_states.get(run_id or "") or _active_states.get(project_id or "")
     if state and state.project_id:
@@ -324,12 +780,13 @@ def get_autopilot_status(
                 target_project_id = str(row["id"])
 
     if not target_project_id and not state:
+        overview = get_autopilot_overview()
         return {
             "status": "idle",
             "message": "No active autopilot run. Select a folder to start.",
+            "overview": overview,
         }
 
-    # 2. Gather live data from DB for target_project_id
     proj_repo = ProjectRepository(db)
     proj = proj_repo.get(target_project_id) if target_project_id else None
     src_repo = SourceVideoRepository(db)
@@ -361,7 +818,6 @@ def get_autopilot_status(
             ).fetchone()
             active_jobs_count = int(j_row["c"]) if j_row else 0
 
-    # Determine live pipeline step
     if shorts_rendering > 0:
         active_s = next((s for s in shorts_list if str(s.get("status")) in rendering_stages), None)
         active_title = (
@@ -372,7 +828,7 @@ def get_autopilot_status(
         active_stage = active_s.get("status") if active_s else "rendering"
         current_step = f"🔄 Rendering: {active_title} (Stage: {active_stage})"
     elif episodes_in_progress > 0:
-        active_ep = next((s for s in sources if s.status in ("registered", "analyzing")), None)
+        active_ep = next((s for s in sources if src.status in ("registered", "analyzing")), None)
         ep_name = active_ep.filename if active_ep else "Episode"
         current_step = f"🔄 Analyzing: {ep_name} (faster-whisper transcript & scenes)"
     elif active_jobs_count > 0:
@@ -384,7 +840,6 @@ def get_autopilot_status(
     else:
         current_step = "Autopilot idle"
 
-    # Overall pipeline execution state
     has_active_work = (
         active_jobs_count > 0
         or shorts_rendering > 0
@@ -398,13 +853,18 @@ def get_autopilot_status(
         "running" if has_active_work else ("completed" if shorts_completed > 0 else "idle")
     )
 
-    # Format list of shorts for monitor table
     formatted_shorts: list[dict[str, Any]] = []
     src_map = {src.id: src.filename for src in sources}
     for s in reversed(shorts_list[-50:]):
-        req = s.get("requirements") or {}
-        meta = s.get("meta") or {}
-        title = str(req.get("title") or meta.get("title") or f"Short #{s['id'][:8]}")
+        raw_t = meta.get("title") or req.get("title")
+        if not raw_t or is_placeholder_title(str(raw_t)):
+            title = generate_clean_entertainment_title(
+                series_title=clean_series_title(src_map.get(str(s.get("source_id")), "")),
+                short_type=req.get("short_type") or "highlight",
+                language=req.get("language") or "en",
+            )
+        else:
+            title = str(raw_t)
         formatted_shorts.append(
             {
                 "id": s["id"],
@@ -421,7 +881,6 @@ def get_autopilot_status(
             }
         )
 
-    # Format episodes breakdown
     formatted_episodes: list[dict[str, Any]] = []
     for src in sources:
         ep_shorts = [s for s in shorts_list if s.get("source_id") == src.id]
@@ -436,7 +895,6 @@ def get_autopilot_status(
             }
         )
 
-    # Find current episode index
     curr_ep_idx = 0
     for idx, src in enumerate(sources):
         if src.status in ("registered", "analyzing"):
@@ -475,29 +933,19 @@ def get_autopilot_status(
 
 
 @_router.post("/catchup", response_model=DailyCatchupReport)
-def trigger_catchup(req: AutopilotCatchupRequest) -> DailyCatchupReport:
-    """Execute offline catch-up evaluation and sequential recovery uploads."""
+def trigger_daily_catchup(req: CatchupRequest) -> DailyCatchupReport:
+    """Catch-up trigger endpoint."""
     scheduler = _get_scheduler()
-
     config = PublishingSlotConfig(
         daily_target=req.daily_target,
         time_slots=req.time_slots,
         timezone=req.timezone,
     )
-
-    try:
-        report = scheduler.check_and_execute_daily_catchup(
-            project_id=req.project_id,
-            config=config,
-            playlist_id=req.playlist_id,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Catch-up execution error: {exc}",
-        )
-
-    return report
+    return scheduler.check_and_execute_daily_catchup(
+        project_id=req.project_id,
+        config=config,
+        playlist_id=req.playlist_id,
+    )
 
 
 @_router.get("/calendar")
@@ -517,7 +965,7 @@ def get_calendar(
 
 @_router.post("/reset")
 def reset_autopilot_data(clear_db: bool = Query(default=True)) -> dict[str, Any]:
-    """Reset active autopilot states and clear project/short/job tables to start fresh."""
+    """Reset active autopilot states and clear project/short/job tables."""
     global _active_states
     _active_states.clear()
 
@@ -553,7 +1001,6 @@ def reset_autopilot_data(clear_db: bool = Query(default=True)) -> dict[str, Any]
         except Exception as exc:
             log.warning("failed cleaning projects media directory: %s", exc)
 
-    log.info("autopilot data, projects, and active states reset successfully")
     return {
         "ok": True,
         "message": "All projects and autopilot data reset successfully. Ready for a new run.",

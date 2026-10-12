@@ -27,7 +27,9 @@ from .keystore import TokenKeyStore
 from .metadata_builder import (
     build_youtube_upload_metadata,
     clean_series_title,
+    generate_clean_entertainment_title,
     get_short_category_label,
+    is_placeholder_title,
 )
 from .model import UploadMetadata
 from .schedule import (
@@ -255,12 +257,19 @@ def allocate_publishing_plan(
         req = short.get("requirements") or {}
         meta = short.get("meta") or {}
 
-        title = (
+        cand_t = (
             meta.get("title")
             or (meta.get("metadata", {}).get("title") if isinstance(meta.get("metadata"), dict) else None)
             or req.get("title")
-            or f"Short #{str(short_id)[:8]}"
         )
+        if not cand_t or is_placeholder_title(str(cand_t)):
+            title = generate_clean_entertainment_title(
+                series_title=clean_series_title(short.get("source_filename") or ""),
+                short_type=req.get("short_type") or short.get("short_type") or "highlight",
+                language=req.get("language") or short.get("language") or "en",
+            )
+        else:
+            title = str(cand_t)
 
         assigned_slots.append(
             ScheduledPublishSlot(

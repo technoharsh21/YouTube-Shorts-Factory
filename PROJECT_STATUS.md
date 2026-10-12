@@ -1,28 +1,48 @@
 # Project Status
 
 ## Current Phase
-Viral Hook Video Type & High-Retention Algorithm Engine — COMPLETE (with Seamless Loops, Pinned Comment Ignition & Entertainment Category 24)
+Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`Autopilot`) — COMPLETE
 
 ## Current Task
-Viral Hook Video Type & Viewer Retention Optimization Engine — COMPLETE:
-1. **Dedicated Viral Hook Video Type & Prompt Engine** (`backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md`, `narration/generate.py`, `ai/routed_narration.py`):
-   - Created a standalone `viral_hook` video type and narration prompt without modifying existing `generate-v3.md` prompt, ensuring 100% backward compatibility for all previous workflows.
-   - Built around 4 High-Retention Hook Archetypes (Curiosity Gap, Contrarian Shock, In Medias Res, Direct Challenge) with a strict 10–18 word first-segment budget.
-   - Infinite Seamless Loop connector: final segment ends with a grammatical clause leading directly into the opening hook without pauses or drop-off CTAs.
-2. **Sticky Text-Hook Title Banner & On-Screen Series Badging** (`backend/src/shorts_factory/subtitles/ass.py`, `subtitles/service.py`, `pipeline/shorts.py`):
-   - Bold yellow top text hook (`\an8`, 154px safe margin) rendered for `0.0s – 2.5s` for silent scrollers in the Shorts feed.
-   - Top-left translucent pill series badge (`\an7`, `[EP 16]`, `[PART 1]`) auto-extracted from episode filenames or config for binge-watching retention.
-3. **Multi-Tier Visual Pacing Punch-ins** (`backend/src/shorts_factory/director/semantic_matcher.py`):
-   - Multi-tier dynamic scaling applied to shots: `1.25x` on Hook (0–2.5s), `1.20x` on Payoff/Climax, and `1.10x` on alternating action shots to prevent viewer visual fatigue.
-4. **YouTube Category 24 (Entertainment) Default** (`config.py`, `youtube/model.py`, `youtube/metadata_builder.py`):
-   - Automated and manual publishing category set to `24` (Entertainment) by default across the entire application stack.
-5. **Comment Ignition & Pinned Comment Engine** (`youtube/metadata_builder.py`, `youtube/model.py`):
-   - Generates debate-sparking pinned comment questions and related video links, keeping viewers in the comment drawer to drive loop APV above 100%.
-6. **Background Music (BGM) Mixing with Dynamic Ducking** (`audio/mix.py`, `pipeline/shorts.py`, `render/profile.py`):
-   - 3-input audio composition supporting project BGM tracks with sidechain compressor ducking both background music and source audio during speech.
-7. **Verification & Daemons**:
-   - All 25 dedicated unit tests passing. Full regression suite verified.
-   - Background daemons (`ssf-api` on `:8750`, `ssf-worker`, and Next.js dev server on `:3000`) live and healthy.
+Cross-Project Global Review Hub & Auto-Publisher Release Pipeline (`Autopilot`) — COMPLETE:
+1. **Creator-Controlled Review Flow Replaces Autonomous Folder-Scanning**:
+   - Removed unreviewed autonomous auto-spawning triggers from scene analysis hooks (`pipeline/stages.py`), ensuring videos are rendered intentionally by the creator within projects and batches.
+   - Replaced folder-scanning wizard in `apps/web/src/app/autopilot/client.tsx` with a unified 3-tab cross-project release pipeline:
+     - **📋 Needs Review** (`pending_review_count`): Shows all rendered shorts across all projects pending creator review, with video player preview, metadata badges, Hook/Payoff display, editable metadata modal (Title, Description, Tags, Pinned Comment, Privacy), and 1-click **✓ Approve & Queue (Daily 3)** and **✕ Reject** buttons.
+     - **📅 Publishing Schedule (3/day)** (`scheduled_count`): Shows all approved shorts queued in chronological release order, countdown/date, **⚡ Publish Now** button for immediate upload, and Cadence Settings modal (Daily Target: 3, Slots: `09:30, 14:30, 19:30`, Timezone: `Asia/Kolkata`).
+     - **✅ Uploaded to YouTube** (`uploaded_count`): Shows all published shorts live on the channel, direct links to YouTube Shorts (`https://youtube.com/shorts/{youtube_video_id}`), and a **🗑️ Delete Local File** button with confirmation modal to reclaim disk storage after publishing.
+2. **Backend Global Review & Publishing Release API** (`backend/src/shorts_factory/api/autopilot_routes.py`):
+   - Added `GET /autopilot/overview`: Aggregated counts across review, schedule, and uploaded queues, channel status, and cadence settings.
+   - Added `GET /autopilot/review-queue`: Fetches all completed shorts across all projects pending creator review (`review.status NOT IN ('approved', 'rejected')`).
+   - Added `POST /autopilot/review-queue/{short_id}/approve`: Approves short in the review system and automatically schedules it into the next available 3-per-day slot via `find_next_available_publishing_slot`.
+   - Added `POST /autopilot/review-queue/{short_id}/reject`: Marks short rejected with creator reason.
+   - Added `GET /autopilot/schedule-queue`: Retrieves chronological scheduled release queue.
+   - Added `POST /autopilot/schedule-queue/{short_id}/publish-now`: Immediately uploads scheduled short.
+   - Added `GET /autopilot/uploaded`: Lists all published shorts on YouTube across all projects.
+   - Added `DELETE /autopilot/shorts/{short_id}` and `DELETE /shorts/{short_id}`: Deletes rendered MP4 from disk and deletes DB records with cascading FK cleanup (`youtube_schedule`, `youtube_upload`, `shorts`).
+   - Added `GET /autopilot/config` & `PUT /autopilot/config`: Allows runtime editing of daily target, time slots, and timezone.
+   - Preserved 100% backward compatibility for `/scan`, `/start`, `/status`, `/calendar`, `/reset`.
+3. **Robustness & Deletion Infrastructure** (`db/repos.py`, `review/service.py`):
+   - Added `ShortRepository.delete(short_id)` resolving FK constraints on `youtube_upload` and `youtube_schedule`.
+   - Updated `get_review` in `review/service.py` to handle partial/corrupt review mappings gracefully.
+4. **Auto-Filled High-CTR Entertainment Metadata & Placeholder Elimination**:
+   - Eliminated all random names, hashes, and generic fallbacks (e.g. `Short 123`, `Short #...`, `... #00d343`).
+   - Implemented `is_placeholder_title(...)` detecting empty strings, generic labels, and raw hex hashes.
+   - Built `generate_clean_entertainment_title(...)` creating dramatic headlines with format badge, series attribution, and `#shorts` (<= 100 characters).
+   - Created `enrich_short_metadata(...)` in `metadata_builder.py` that auto-populates:
+     - High-converting Title (via Gemini LLM or clean deterministic fallback)
+     - Structured Description (with hook, scene breakdown, attribution, and hashtags)
+     - Keyword Tags (tailored to series, format, and entertainment search trends)
+     - Pinned Comment (engaging debate prompt)
+     - Category strictly set to **Entertainment (ID: 24)**
+   - Persists enriched metadata to database on first read, guaranteeing instant subsequent lookups.
+   - UI Review Queue immediately renders pre-filled Title, Description teaser, Tag chips, Pinned Comment, and `🎭 Entertainment (24)` badge.
+   - "Edit Metadata" modal pre-fills all fields and clearly displays Category: Entertainment (ID: 24).
+   - At approval and publishing time, Category 24 and rich non-placeholder metadata are strictly enforced.
+5. **Verification**:
+   - All 16 tests in `test_autopilot_metadata_enrichment.py`, `test_autopilot_review_pipeline.py`, `test_autopilot_api.py`, and `test_autopilot.py` passing.
+   - Next.js frontend TypeScript typecheck (`tsc --noEmit`) and production build (`pnpm web:build`) 100% passing.
+   - Running daemons (`ssf-api` on `:8750`, `ssf-worker`, and Next.js dev server on `:3000`) live and healthy.
 
 ## Pending Enhancements & Next Priorities
 1. **Automated YouTube Pinned Comment API Posting (`commentThreads.insert`)**:

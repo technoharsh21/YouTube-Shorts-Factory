@@ -1,5 +1,33 @@
 # Changelog
 
+## Autopilot Global Review Hub & Auto-Publisher Release Pipeline (2026-10-11)
+
+- **Replaced Autonomous Folder-Scanning with Creator-Controlled Review Flow**:
+  - Deprecated autonomous unreviewed video creation on episode analysis hooks in `pipeline/stages.py`, ensuring only intentional creator-initiated renders occur.
+  - Replaced the folder-scanning setup wizard with a cross-project **Global Review & Auto-Publisher Release Hub** at `/autopilot`.
+- **Cross-Project 3-Tab Release Pipeline (`apps/web/src/app/autopilot/client.tsx`)**:
+  - **Tab 1: 📋 Needs Review**: Cross-project aggregation of all completed, unreviewed Shorts. Features HTML5 video player preview, metadata chips, Hook/Payoff display, editable metadata modal (Title, Description, Tags, Pinned Comment, YouTube Privacy), and 1-click **✓ Approve & Queue (Daily 3)** and **✕ Reject** buttons.
+  - **Tab 2: 📅 Publishing Schedule (3/day)**: Displays all approved shorts queued in chronological release order, scheduled dates/times, **⚡ Publish Now** button for immediate upload, and Cadence Settings modal (Daily Target: 3, Slots: `09:30, 14:30, 19:30`, Timezone: `Asia/Kolkata`).
+  - **Tab 3: ✅ Uploaded to YouTube**: Displays all published shorts with clickable links to YouTube Shorts (`https://youtube.com/shorts/{youtube_video_id}`) and a **🗑️ Delete Local File** button with confirmation modal to safely reclaim disk storage.
+- **Backend API & Deletion Infrastructure (`backend/src/shorts_factory/api/autopilot_routes.py`, `backend/src/shorts_factory/db/repos.py`)**:
+  - Added `GET /autopilot/overview`, `GET /autopilot/review-queue`, `POST /autopilot/review-queue/{id}/approve`, `POST /autopilot/review-queue/{id}/reject`.
+  - Added `GET /autopilot/schedule-queue`, `POST /autopilot/schedule-queue/{id}/publish-now`, `GET /autopilot/uploaded`.
+  - Added `DELETE /autopilot/shorts/{id}` and `DELETE /shorts/{id}` with complete cascading foreign key cleanup across `youtube_schedule`, `youtube_upload`, and `shorts`.
+  - Added `GET /autopilot/config` and `PUT /autopilot/config` for runtime cadence management.
+- **Auto-Filled High-CTR Entertainment Metadata & Placeholder Elimination (`metadata_builder.py`, `autopilot_routes.py`)**:
+  - Eliminated all random names and placeholder fallbacks (e.g. `Short 123`, `Short #...`, `Episode #00d343`).
+  - Implemented `is_placeholder_title()` detecting empty strings, generic labels, and raw hex hashes.
+  - Implemented `generate_clean_entertainment_title()` extracting punchy headline snippets from hook/payoff and pairing them with format badge, series attribution, and `#shorts` tag within the 100-character YouTube limit.
+  - Implemented `enrich_short_metadata()` to auto-populate high-converting Title, structured Description, keyword Tags, Pinned Comment, and strictly enforce YouTube Category 24 (`Entertainment`).
+  - Enriched metadata is persisted to `shorts.meta_json` so subsequent page views and queries are instant.
+  - Review queue immediately renders the auto-filled metadata, description teaser, tag chips, pinned comment, and `🎭 Entertainment (24)` badge.
+  - "Edit Metadata" modal pre-fills all fields and clearly displays Category: Entertainment (ID: 24).
+  - Approving or publishing directly enforces Category 24 and proper entertainment metadata.
+- **Verification**:
+  - 16 tests in `test_autopilot_metadata_enrichment.py`, `test_autopilot_review_pipeline.py`, `test_autopilot_api.py`, and `test_autopilot.py` passing.
+  - 1,223 total backend tests passing.
+  - Next.js frontend TypeScript typecheck and production build passing with 0 errors.
+
 ## High-Retention Viral Hook Video Style & Entertainment Publishing Category (2026-10-11)
 
 - **New Dedicated Viral Hook Video Preset & Prompt** (`backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md`, `backend/src/shorts_factory/ai/registry.py`):

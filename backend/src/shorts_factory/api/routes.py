@@ -1254,9 +1254,17 @@ def create_short(body: ShortCreate) -> ShortStartResponse:
 
 
 @_shorts.get("/", response_model=list[ShortResponse])
-def list_shorts(project_id: str, limit: int = 100) -> list[ShortResponse]:
+def list_shorts(project_id: str | None = None, limit: int = 100) -> list[ShortResponse]:
     assert _db is not None
-    shorts = ShortRepository(_db).list_for_project(project_id)
+    repo = ShortRepository(_db)
+    if project_id:
+        shorts = repo.list_for_project(project_id)
+    else:
+        with _db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM shorts ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        shorts = [s for r in rows if (s := repo.get(r["id"])) is not None]
     return [_short_response(s) for s in shorts[:limit]]
 
 
@@ -1268,6 +1276,27 @@ def get_short(short_id: str) -> ShortResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="short not found")
     return _short_response(short)
+
+
+@_shorts.delete("/{short_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_short(short_id: str) -> None:
+    """Delete a short and its output media file from disk."""
+    assert _db is not None
+    repo = ShortRepository(_db)
+    short = repo.get(short_id)
+    if short is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="short not found")
+    out_path = short.get("output_path")
+    if out_path:
+        p = Path(out_path)
+        if p.is_file():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    repo.delete(short_id)
+    log.info("short deleted", extra={"context": {"short_id": short_id}})
 
 
 @_shorts.get("/{short_id}/artifacts")

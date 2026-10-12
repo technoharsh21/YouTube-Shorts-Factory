@@ -9,13 +9,17 @@ Generates rich, high-converting, policy-compliant YouTube Shorts metadata:
 
 from __future__ import annotations
 
+import datetime
+import logging
 import re
 from pathlib import Path
 from typing import Any
 
 from ..db.database import Database
-from ..db.repos import SourceVideoRepository
+from ..db.repos import ShortRepository, SourceVideoRepository
 from .model import PrivacyStatus, UploadMetadata
+
+log = logging.getLogger(__name__)
 
 
 def clean_series_title(raw: str) -> str:
@@ -236,9 +240,88 @@ def generate_pinned_comment(series_title: str, hook: str = "", payoff: str = "")
     return f"🔥 Debate time: What would YOU have done in this moment from {clean_series}? Drop your take below! 👇"
 
 
+def is_placeholder_title(title: str | None) -> bool:
+    """Return True if title is empty, generic, or an internal hash/placeholder.
+
+    Examples of placeholders:
+        None, "", "   "
+        "Short", "short 123", "Short #1", "Short #00d343", "Short #d11575e5"
+        "Avengers Assemble S01E16 #00d343" (contains raw hex hash suffix)
+        "Episode 00d343"
+        "Untitled", "Draft", "Highlight"
+    """
+    if not title or not title.strip():
+        return True
+    t = title.strip()
+    low = t.lower()
+    if low in ("short", "untitled", "draft", "episode", "highlight", "video"):
+        return True
+    if re.match(r"^short([\s_#-]*\d+)?$", low):
+        return True
+    if re.match(r"^short\s*#\s*[a-f0-9]+", low):
+        return True
+    if re.match(r"^episode\s*[a-f0-9]{4,12}$", low):
+        return True
+    # Ends with raw hex ID like " #00d343" or " #d11575e5"
+    if re.search(r"#[a-f0-9]{6,8}$", t, flags=re.IGNORECASE):
+        return True
+    return False
+
+
+def clean_headline_snippet(text: str, max_len: int = 50) -> str:
+    """Extract a clean, punchy headline snippet from hook/payoff text."""
+    if not text:
+        return ""
+    t = re.sub(r"^[\W_]+", "", text).strip()
+    # Split on sentence boundary (period followed by space and Capital, or ! or ? or newline or dash)
+    parts = re.split(r"(?<=[!?])\s+|\.(?=\s+[A-Z])|\n+|--|—", t)
+    first = parts[0].strip() if parts else t
+    if len(first) > max_len:
+        words = first[:max_len].split()
+        first = " ".join(words[:-1]) if len(words) > 1 else first[:max_len]
+    return first.strip(" -_:,;.")
+
+
+def generate_clean_entertainment_title(
+    series_title: str,
+    short_type: str = "highlight",
+    language: str = "en",
+    hook: str = "",
+    payoff: str = "",
+    story_arc: str = "",
+) -> str:
+    """Generate high-CTR, policy-compliant YouTube Entertainment title.
+
+    Guaranteed:
+    - Never uses raw ID hashes or 'Short 123'
+    - High-conversion headline incorporating hook/payoff when present
+    - Series attribution and #shorts hashtag
+    - YouTube limit compliant (<= 100 characters)
+    """
+    badge, _, _ = get_short_category_label(short_type, language)
+    series = series_title.strip() or "Entertainment Highlight"
+
+    lead_text = clean_headline_snippet(hook or payoff or story_arc, 48)
+    if lead_text:
+        cand = f"{badge} {lead_text} | {series} #shorts"
+        if len(cand) <= 100:
+            return cand
+        cand = f"{lead_text} | {series} #shorts"
+        if len(cand) <= 100:
+            return cand
+        budget = 100 - len(f" | {series} #shorts")
+        if budget > 15:
+            return f"{clean_headline_snippet(lead_text, budget)} | {series} #shorts"
+
+    cand = f"{badge} {series} #shorts"
+    if len(cand) <= 100:
+        return cand
+    return f"{series[:85]} #shorts"
+
+
 def sanitize_short_title(raw_title: str, series_name: str, badge: str) -> str:
     """Sanitize raw short titles to remove truncated or noisy release tags."""
-    if not raw_title or raw_title.startswith("Short #") or raw_title == "Short":
+    if is_placeholder_title(raw_title):
         return f"{badge} {series_name}"
 
     t = raw_title.strip()
@@ -312,10 +395,10 @@ def build_youtube_upload_metadata(
 
     if not series_name or series_name == "Episode" or contains_non_latin(series_name):
         req_title = req.get("title") or meta.get("title") or ""
-        if req_title and not req_title.startswith("Short #"):
+        if req_title and not is_placeholder_title(req_title):
             series_name = clean_series_title(req_title)
         if not series_name or series_name == "Episode" or contains_non_latin(series_name):
-            series_name = f"Episode {short_id[:6]}"
+            series_name = "Entertainment Highlight"
 
     # Extract hooks from director plan, meta, or narration
     dir_plan = meta.get("director_plan") or {}
@@ -325,43 +408,49 @@ def build_youtube_upload_metadata(
 
     ai_meta = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
 
-    # 1. Resolve Title
+    # 1. Resolve Title (Strictly no 'Short 123' or random hex IDs)
     badge, cat_label, _ = get_short_category_label(stype, lang)
-    if override_title is not None and override_title.strip():
+    if override_title is not None and override_title.strip() and not is_placeholder_title(override_title):
         final_title = override_title.strip()
-    elif ai_meta.get("title") and str(ai_meta["title"]).strip():
+    elif ai_meta.get("title") and str(ai_meta["title"]).strip() and not is_placeholder_title(str(ai_meta["title"])):
         final_title = str(ai_meta["title"]).strip()
     elif (
         meta.get("title")
         and str(meta["title"]).strip()
-        and not str(meta["title"]).startswith("Short #")
+        and not is_placeholder_title(str(meta["title"]))
     ):
         final_title = str(meta["title"]).strip()
-    elif slot_title and slot_title.strip() and not slot_title.startswith("Short #"):
+    elif slot_title and slot_title.strip() and not is_placeholder_title(slot_title):
         final_title = slot_title.strip()
     elif (
         req.get("title")
         and str(req["title"]).strip()
-        and not str(req["title"]).startswith("Short #")
+        and not is_placeholder_title(str(req["title"]))
     ):
         cand_t = sanitize_short_title(str(req["title"]), series_name, badge)
         if "#shorts" not in cand_t.lower() and len(cand_t) + len(" #shorts") <= 100:
             cand_t = f"{cand_t} #shorts"
         final_title = cand_t[:100].strip()
     else:
-        # Build smart deterministic title
-        cand_t = f"{badge} {series_name}"
-        clean_t = re.sub(r"\s+", " ", cand_t).strip()
-        if "#shorts" not in clean_t.lower() and len(clean_t) + len(" #shorts") <= 100:
-            clean_t = f"{clean_t} #shorts"
-        final_title = clean_t[:100].strip()
+        # Build smart entertainment title
+        final_title = generate_clean_entertainment_title(
+            series_title=series_name,
+            short_type=stype,
+            language=lang,
+            hook=hook,
+            payoff=payoff,
+            story_arc=story_arc,
+        )
     # Enforce English titles: if candidate title contains non-Latin script, convert to English
-    if contains_non_latin(final_title):
-        cand_t = f"{badge} {series_name}"
-        clean_t = re.sub(r"\s+", " ", cand_t).strip()
-        if "#shorts" not in clean_t.lower() and len(clean_t) + len(" #shorts") <= 100:
-            clean_t = f"{clean_t} #shorts"
-        final_title = clean_t[:100].strip()
+    if contains_non_latin(final_title) or is_placeholder_title(final_title):
+        final_title = generate_clean_entertainment_title(
+            series_title=series_name,
+            short_type=stype,
+            language=lang,
+            hook=hook,
+            payoff=payoff,
+            story_arc=story_arc,
+        )
 
     # 2. Resolve Description (Enforce 100% English)
     final_description: str
@@ -463,9 +552,202 @@ def build_youtube_upload_metadata(
         title=final_title,
         description=final_description,
         tags=final_tags,
-        category_id=category_id or "24",
+        category_id=category_id or meta.get("category_id") or "24",
         privacy_status=privacy_status or "public",
         self_declared_made_for_kids=self_declared_made_for_kids,
         pinned_comment=pinned_comment,
         related_video_id=related_video,
     )
+
+
+def enrich_short_metadata(
+    db: Database | None,
+    short: dict[str, Any],
+    *,
+    use_ai: bool = True,
+    settings: Any | None = None,
+) -> dict[str, Any]:
+    """Ensure short has rich, non-placeholder YouTube entertainment metadata.
+
+    Guarantees:
+    - Title is a compelling entertainment headline, never 'Short 123' or raw hashes
+    - Description is complete with hook, breakdown, series attribution & hashtags
+    - Keyword tags tailored to series and entertainment format
+    - Pinned comment discussion prompt
+    - Category is strictly YouTube Entertainment (ID: '24')
+    - Persists generated metadata to database so subsequent loads are instant
+    """
+    short_id = str(short.get("id") or short.get("short_id") or "")
+    meta = dict(short.get("meta") or {})
+    req = dict(short.get("requirements") or {})
+
+    existing_title = meta.get("title")
+    existing_desc = meta.get("description")
+    existing_tags = meta.get("tags")
+
+    # If already enriched with valid non-placeholder title, rich description and tags
+    if (
+        existing_title
+        and not is_placeholder_title(str(existing_title))
+        and existing_desc
+        and str(existing_desc).strip()
+        and existing_tags
+        and len(existing_tags) > 0
+    ):
+        if meta.get("category_id") != "24" or meta.get("category") != "Entertainment":
+            meta["category_id"] = "24"
+            meta["category"] = "Entertainment"
+            if db and short_id:
+                try:
+                    ShortRepository(db).set_stage_output(short_id, meta=meta)
+                except Exception:
+                    pass
+        return meta
+
+    # Resolve series title
+    series_name = ""
+    source_id = short.get("source_id")
+    if short.get("source_filename"):
+        series_name = clean_series_title(str(short["source_filename"]))
+    elif db and source_id:
+        try:
+            src = SourceVideoRepository(db).get(str(source_id))
+            if src and src.filename:
+                series_name = clean_series_title(src.filename)
+        except Exception:
+            series_name = ""
+
+    if not series_name or series_name == "Episode" or contains_non_latin(series_name):
+        req_title = req.get("title") or meta.get("title") or ""
+        if req_title and not is_placeholder_title(req_title):
+            series_name = clean_series_title(req_title)
+        if not series_name or series_name == "Episode" or contains_non_latin(series_name):
+            series_name = "Entertainment Highlight"
+
+    # Narrative elements
+    dir_plan = meta.get("director_plan") or {}
+    hook = str(dir_plan.get("hook") or meta.get("hook") or req.get("hook") or "")
+    story_arc = str(dir_plan.get("story_arc") or meta.get("story_arc") or "")
+    payoff = str(dir_plan.get("payoff") or meta.get("payoff") or req.get("payoff") or "")
+    ending = str(dir_plan.get("ending") or "")
+    duration_s = float(dir_plan.get("planned_duration_s") or short.get("duration_s") or 30.0)
+
+    stype = str(req.get("short_type") or req.get("category") or short.get("short_type") or "highlight").lower()
+    lang = str(req.get("language") or short.get("language") or "en").lower()
+
+    title = ""
+    description = ""
+    tags: list[str] = []
+
+    if existing_title and not is_placeholder_title(str(existing_title)):
+        title = str(existing_title).strip()
+    if existing_desc and str(existing_desc).strip() and not contains_non_latin(str(existing_desc)):
+        description = str(existing_desc).strip()
+    if existing_tags and isinstance(existing_tags, (list, tuple)) and len(existing_tags) > 0:
+        tags = [str(t) for t in existing_tags]
+
+    # 1. Check existing AI metadata draft
+    ai_meta = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+    if not title and ai_meta.get("title") and not is_placeholder_title(str(ai_meta["title"])):
+        title = str(ai_meta["title"]).strip()
+    if not description and ai_meta.get("description") and not contains_non_latin(str(ai_meta["description"])):
+        description = str(ai_meta.get("description") or "").strip()
+    if not tags and isinstance(ai_meta.get("tags"), (list, tuple)) and len(ai_meta["tags"]) > 0:
+        tags = [str(t) for t in ai_meta["tags"]]
+
+    # 2. If metadata not present, attempt AI generation if enabled
+    if (not title or not description or not tags) and use_ai:
+        if settings is None:
+            try:
+                from ..config import Settings
+                settings = Settings()
+            except Exception:
+                settings = None
+
+        if settings and getattr(settings, "ai_provider", "none") not in ("none", ""):
+            narration = meta.get("narration") or {}
+            narration_text = str(narration.get("full_text") or meta.get("script") or "").strip()
+            if not narration_text:
+                narration_text = f"Series: {series_name}. Hook: {hook}. Story: {story_arc}. Payoff: {payoff}. Ending: {ending}."
+
+            if narration_text.strip():
+                try:
+                    from ..ai.metadata import draft_to_meta, generate_metadata
+                    from ..ai.providers import make_provider
+
+                    provider = make_provider(
+                        settings.ai_provider,
+                        model=settings.ai_model,
+                        base_url=settings.ai_base_url,
+                        api_key=(settings.ai_api_key.get_secret_value() if settings.ai_api_key else None),
+                    )
+                    draft = generate_metadata(
+                        provider,
+                        provider_model=settings.ai_model,
+                        language=lang,
+                        tone="dramatic",
+                        duration_s=duration_s,
+                        narration_text=narration_text,
+                        transcript_text=f"Series: {series_name}\n{hook}",
+                        max_retries=1,
+                    )
+                    if not title or is_placeholder_title(title):
+                        title = draft.title
+                    if not description or contains_non_latin(description):
+                        description = draft.description
+                    if not tags:
+                        tags = list(draft.tags)
+                    ai_meta_record = draft_to_meta(draft, at=datetime.datetime.now(datetime.UTC).isoformat())
+                    meta.update(ai_meta_record)
+                except Exception as exc:
+                    log.info(
+                        "AI metadata generation skipped, falling back to deterministic entertainment generator",
+                        extra={"error": str(exc), "short_id": short_id},
+                    )
+
+    # 3. Deterministic fallbacks for any missing fields
+    if not title or is_placeholder_title(title):
+        if existing_title and not is_placeholder_title(str(existing_title)):
+            title = str(existing_title)
+        else:
+            title = generate_clean_entertainment_title(
+                series_title=series_name,
+                short_type=stype,
+                language=lang,
+                hook=hook,
+                payoff=payoff,
+                story_arc=story_arc,
+            )
+
+    if not description or contains_non_latin(description):
+        description = generate_youtube_description(
+            title=title,
+            series_title=series_name,
+            short_type=stype,
+            language=lang,
+            hook=hook,
+            story_arc=story_arc,
+            payoff=payoff,
+        )
+
+    if not tags:
+        tags = list(generate_youtube_tags(series_title=series_name, short_type=stype, language=lang))
+
+    pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(series_name, hook=hook, payoff=payoff)
+
+    meta["title"] = title
+    meta["description"] = description
+    meta["tags"] = tags
+    meta["pinned_comment"] = pinned_comment
+    meta["category_id"] = "24"  # YouTube Entertainment
+    meta["category"] = "Entertainment"
+
+    # Persist to database so subsequent reads are instant
+    if db and short_id:
+        try:
+            ShortRepository(db).set_stage_output(short_id, meta=meta)
+        except Exception as exc:
+            log.warning("failed to persist enriched metadata to db", extra={"short_id": short_id, "error": str(exc)})
+
+    return meta
+
