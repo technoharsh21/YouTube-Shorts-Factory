@@ -78,7 +78,17 @@ const PROFILE_LABELS: Record<string, string> = {
   reference_matched: 'Reference-matched (presentation, zooms, pacing, ducking)',
   production_shorts: 'Production (smart reframing + captions)',
   episode_recap: 'Episode recap (story narration, muted source)',
+  viral_hook: '🚀 Viral Hook (1.25x zoom, sticky hook, APV loop)',
+  story_drama: '🎭 Dramatic Story (24fps cinema, dynamic ducking)',
 };
+
+const STORY_TONES: { id: string; label: string; desc: string }[] = [
+  { id: 'viral_hook', label: '🚀 Viral Hook', desc: 'Curiosity gap, contrarian shock, <2.5s hook headline' },
+  { id: 'karma_downfall', label: '⚖️ Karma & Downfall', desc: '5-beat arc: Hubris → Forbidden cheat → Poetic downfall' },
+  { id: 'suspense_mystery', label: '🕵️ Suspense & Mystery', desc: '5-beat arc: Hidden truth → Creeping clues → Shock reveal' },
+  { id: 'anime_recap', label: '📖 Story Recap', desc: 'Fast-paced episode explainer with seamless plot progression' },
+  { id: 'energetic', label: '⚡ High Energy', desc: 'Rapid punchlines and hype commentary' },
+];
 
 const FRAMING_LABELS: Record<string, string> = {
   centered: 'Centered (Fit 16:9, Blurred Background Fill)',
@@ -628,10 +638,32 @@ export function GenerateConfigFields({
         {showScriptFields && (
           <>
             <div className="field">
-              <label htmlFor="gc-tone">Commentary style / tone (optional)</label>
+              <label htmlFor="gc-tone">Story Archetype / Tone (Retention Driver)</label>
+              <div className="btn-row" style={{ margin: '6px 0 8px', gap: 6, flexWrap: 'wrap' }}>
+                {STORY_TONES.map((t) => {
+                  const isSelected = form.tone === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-subtle'}`}
+                      style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                      onClick={() => set('tone', isSelected ? '' : t.id)}
+                      title={t.desc}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
               <input id="gc-tone" type="text" value={form.tone}
                 onChange={(e) => set('tone', e.target.value)}
-                placeholder="e.g. energetic, dry humor, hype" />
+                placeholder="Custom tone or select preset chip above (e.g. karma_downfall, suspense_mystery)" />
+              {form.tone && STORY_TONES.find((t) => t.id === form.tone) && (
+                <div className="hint" style={{ color: 'var(--accent, #0066cc)', marginTop: 4 }}>
+                  💡 {STORY_TONES.find((t) => t.id === form.tone)?.desc}
+                </div>
+              )}
             </div>
             <div className="field">
               <label htmlFor="gc-instruction">Custom instruction (optional)</label>

@@ -1,10 +1,27 @@
 # Project Status
 
 ## Current Phase
-Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE
+High-Retention Psychological Storytelling Archetypes & Dramatic Director — COMPLETE
 
 ## Current Task
-Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE:
+High-Retention Psychological Storytelling Archetypes & Dramatic Director — COMPLETE:
+1. **Psychological Storytelling Archetype Prompts**:
+   - `karma-downfall-v1.md`: 5-beat emotional arc (Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Greed Escalation $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Seamless Loop Bridge).
+   - `suspense-mystery-v1.md`: 5-beat investigative arc (Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Seamless Loop Bridge).
+   - Dynamic prompt routing across `narration.generate` and `ai.routed_narration`.
+2. **Visual Pacing & Multi-Tier Punch-In Director**:
+   - `semantic_matcher.py`: Staggers punch-in zooms (`1.25x` on Hook and Payoff, `1.15x` on middle action beats, `1.05x` on loop ending).
+   - `story_drama` render profile: 24fps cinema grading, 165 WPM dramatic pacing, 0.4s inter-segment pauses.
+3. **Dynamic Sidechain Ducking**:
+   - `pipeline/shorts.py`: High-impact sidechain compression (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`) for dramatic styles and tones.
+4. **Creator UI Archetype Chips**:
+   - `apps/web/src/components/generate-config.tsx`: Interactive chips for 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy.
+5. **Verification**:
+   - 20 unit tests in `test_production_style.py` passing.
+   - Next.js typecheck passing with 0 errors.
+
+## Previous Phase
+Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE
 1. **Storage Management & Artifact Cleanup Backend (`/storage`)**:
    - `GET /storage/stats`: Live disk usage and comprehensive application breakdown into `sources`, `renders`, `narration`, `analysis`, and `temp_and_scratch`, plus reclaimable uploaded shorts count and bytes.
    - `POST /storage/clean`: 1-click cleanup actions supporting clearing temp scratch directories and reclaiming local `.mp4` video files for shorts safely published to YouTube, resetting `shorts.output_path = NULL` while preserving channel links and thumbnails.

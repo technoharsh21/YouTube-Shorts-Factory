@@ -323,6 +323,22 @@ _VIRAL_HOOK = RenderProfile(
     ),
 )
 
+_STORY_DRAMA = RenderProfile(
+    name="story_drama",
+    layout=LayoutName.BLURRED_BACKGROUND,
+    fps=24,
+    caption_profile=CaptionProfileRef(
+        enabled=True,
+        bottom_margin_px=220,
+        top_margin_px=144,
+    ),
+    audio_mix=AudioMix(
+        source_volume=0.08,
+        narration_volume=1.0,
+        ducking=True,
+    ),
+)
+
 #: Registry of built-in presets. Names are stable identifiers stored in
 #: settings; unknown names raise so typos fail loudly.
 PRESETS: dict[str, RenderProfile] = {
@@ -336,6 +352,7 @@ PRESETS: dict[str, RenderProfile] = {
         _EPISODE_RECAP,
         _ANIME_RECAP,
         _VIRAL_HOOK,
+        _STORY_DRAMA,
     )
 }
 

@@ -26,7 +26,9 @@ from ..narration.model import NarrationScript, NarrationSegment, count_words
 from ..narration.timing import estimate_duration_s
 from .registry import (
     ANIME_RECAP_PROMPT_PATH,
+    KARMA_DOWNFALL_PROMPT_PATH,
     NARRATE_PROMPT_PATH,
+    SUSPENSE_MYSTERY_PROMPT_PATH,
     VIRAL_HOOK_PROMPT_PATH,
     load_prompt,
 )
@@ -73,6 +75,18 @@ def generate_narration_routed(
         if words_per_minute == 150.0:
             words_per_minute = 240.0
             max_words_per_minute = 300.0
+    elif (gen_method == "karma_downfall"
+            or tone_lower in ("karma_downfall", "karma", "downfall", "greed_karma", "hubris")):
+        prompt = load_prompt(KARMA_DOWNFALL_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 175.0
+            max_words_per_minute = 205.0
+    elif (gen_method == "suspense_mystery"
+            or tone_lower in ("suspense_mystery", "suspense", "mystery", "dark_secret", "investigation")):
+        prompt = load_prompt(SUSPENSE_MYSTERY_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 165.0
+            max_words_per_minute = 195.0
     else:
         prompt = load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)

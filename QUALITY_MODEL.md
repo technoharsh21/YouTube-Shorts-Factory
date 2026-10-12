@@ -216,3 +216,11 @@ approved version.
 - **Whole-Timeline Multi-Shot Spread Gate**: AI Director must select shots distributed across the full 20-minute video duration (spanning beginning, middle, turning point, and climax) rather than clustering in a single time window.
 - **Zero-Bleed Clean Audio Gate**: Full-episode recap mode must maintain `source_volume = 0.0` to ensure no background dialogue/effects from the original video bleed into the voiceover narration.
 - **Montage Duration Normalization Gate**: The sum of all montage shots must strictly equal the target Short duration (`candidate.duration_s`, 60–120s), absorbing small model rounding errors into the longest shot.
+
+## High-Retention Psychological Storytelling Gates (2026-10-12)
+
+- **Psychological Tension & 5-Beat Arc Gate**: Narration scripts using `karma_downfall` or `suspense_mystery` must enforce the 5-beat emotional arc (Hook $\rightarrow$ Context $\rightarrow$ Escalation $\rightarrow$ Payoff $\rightarrow$ Seamless Loop Bridge).
+- **Infinite Loop Continuity Gate**: The final segment (`ending`) must conclude on an open grammatical bridge that connects into the opening Hook upon video replay, driving Average Percentage Viewed (APV) > 100%.
+- **Staggered Multi-Tier Punch-In Gate**: Semantic shots must stagger punch-ins (`1.25x` on Hook and Payoff beats, `1.15x` on alternating action shots, `1.05x` on ending replay loop) to reset viewer visual adaptation every 2.0–2.8 seconds.
+- **Dynamic Sidechain Ducking Gate**: When dramatic audio is active, sidechain ducking must maintain a `6.0:1` compression ratio with `12ms` attack time, ensuring crisp voiceover clarity over intense orchestral/cinematic BGM beds.
+

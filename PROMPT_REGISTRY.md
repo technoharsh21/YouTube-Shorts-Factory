@@ -33,6 +33,8 @@ When changing a prompt:
 | `moment-narration/generate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/generate-v1.md` | short `narrate` stage (all providers) |
 | `moment-narration/anime-recap` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md` | episode recap narration stage |
 | `moment-narration/viral-hook` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md` | algorithm-optimized viral hook narration (VVSA/APV) |
+| `moment-narration/karma-downfall` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/karma-downfall-v1.md` | hubris, greed escalation, and poetic downfall arc |
+| `moment-narration/suspense-mystery` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/suspense-mystery-v1.md` | curiosity gaps, concealed clues, and shocking revelation arc |
 
 **Layout deviation**: prompts live packaged inside the Python package
 (`backend/src/shorts_factory/ai/prompts/`), not at a top-level `prompts/`
@@ -78,3 +80,15 @@ Direct Challenge) with strict 10–18 word budget for sub-2.5-second delivery.
 Eliminates passive warmup filler, targets relentless pacing, and provides an
 on-screen text hook headline for silent mobile scrollers. Used when tone or
 preset is `viral_hook`.
+
+### moment-narration/karma-downfall v1 (2026-10-12)
+
+Psychological high-retention storytelling prompt targeting moral engagement and schadenfreude.
+Enforces a 5-beat emotional arc: Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Greed Escalation $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Seamless Loop Bridge.
+Used when tone is `karma_downfall`, `karma`, or `downfall`.
+
+### moment-narration/suspense-mystery v1 (2026-10-12)
+
+Investigation and mystery storytelling prompt targeting extreme curiosity gaps.
+Enforces a 5-beat investigative arc: Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Seamless Loop Bridge.
+Used when tone is `suspense_mystery`, `suspense`, or `mystery`.

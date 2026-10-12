@@ -248,6 +248,19 @@ No implementation phase has been completed in this specification package.
   - `GET /autopilot/uploaded` lists published shorts with direct links to YouTube Shorts (`https://youtube.com/shorts/{id}`).
   - `DELETE /autopilot/shorts/{short_id}` and `DELETE /shorts/{short_id}` safely unlinks the rendered MP4 file from disk and deletes the database record, with cascading FK cleanup on `youtube_schedule` and `youtube_upload` rows.
 
+### 8. High-Retention Storytelling Archetypes, Visual Pacing Director, and Dramatic Ducking
+- **Psychological Storytelling Archetypes (`karma-downfall-v1.md`, `suspense-mystery-v1.md`)**:
+  - `karma-downfall-v1.md` introduces a 5-beat emotional arc: Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Greed Escalation $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Seamless Loop Bridge.
+  - `suspense-mystery-v1.md` introduces a 5-beat suspense arc: Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Seamless Loop Bridge.
+  - Routed through `shorts_factory.narration.generate` and `shorts_factory.ai.routed_narration` dynamically according to requested tone.
+- **Beat-Responsive Visual Director (`director/semantic_matcher.py`, `render/profile.py`)**:
+  - Semantic matcher staggers punch-in zoom scaling to match narrative urgency: `1.25x` on Hook and Payoff beats, `1.15x` on middle action beats, and `1.05x` for seamless loop ending.
+  - Registered `story_drama` render profile with 24fps cinema grading, 165 WPM dramatic pacing, and 0.4s pauses.
+- **Dynamic Audio Punctuation & Sidechain Ducking (`pipeline/shorts.py`)**:
+  - When dramatic styles or tones are detected, the audio mixing pipeline activates high-impact sidechain ducking (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`), preserving voiceover intelligibility over heavy cinematic music and punchy musical surges during speech pauses.
+- **Creator UI Story Archetype Chips (`apps/web/src/components/generate-config.tsx`)**:
+  - Interactive chip selector supporting 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with helper descriptions and profile options.
+
 ## Future implementation requirements
 
 ### Job idempotency

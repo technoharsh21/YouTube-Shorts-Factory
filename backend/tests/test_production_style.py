@@ -550,6 +550,103 @@ def test_compose_audio_with_bgm_and_ducking(tmp_path):
     assert "amix=inputs=3" in filter_arg
 
 
+def test_karma_downfall_prompt_and_selection():
+    """Verify karma-downfall prompt loading and tone routing."""
+    from unittest.mock import MagicMock
+    from datetime import UTC, datetime
+    from shorts_factory.ai.registry import KARMA_DOWNFALL_PROMPT_PATH, load_prompt
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import generate_narration
+
+    spec = load_prompt(KARMA_DOWNFALL_PROMPT_PATH)
+    assert spec.id == "moment-narration/karma-downfall"
+    assert spec.version == 1
+    assert "THE 5-BEAT KARMA & DOWNFALL ARCHITECTURE" in spec.body
+
+    cand = Candidate(
+        candidate_id="cand_kd",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_1"],
+        text="A greedy character steals an advantage.",
+        generation_method="transcript_window",
+        generation_config={},
+        source_analysis_version={},
+        created_at=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    reqs = ShortRequirements.model_validate({"tone": "karma_downfall"})
+    mock_provider = MagicMock()
+    mock_provider.complete.return_value = (
+        '{"candidate_id": "cand_kd", "segments": [{"segment_id": "s1", "role": "hook", "text": "Greed ruined everything."}], "notes": ""}'
+    )
+
+    generate_narration(cand, reqs, mock_provider, provider_model="test")
+    call_args = mock_provider.complete.call_args[0]
+    user_prompt = call_args[1]
+    assert "KARMA & DOWNFALL" in user_prompt
+
+
+def test_suspense_mystery_prompt_and_selection():
+    """Verify suspense-mystery prompt loading and tone routing."""
+    from unittest.mock import MagicMock
+    from datetime import UTC, datetime
+    from shorts_factory.ai.registry import SUSPENSE_MYSTERY_PROMPT_PATH, load_prompt
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import generate_narration
+
+    spec = load_prompt(SUSPENSE_MYSTERY_PROMPT_PATH)
+    assert spec.id == "moment-narration/suspense-mystery"
+    assert spec.version == 1
+    assert "THE 5-BEAT SUSPENSE & MYSTERY ARCHITECTURE" in spec.body
+
+    cand = Candidate(
+        candidate_id="cand_sm",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_1"],
+        text="A quiet mystery is buried under surface clues.",
+        generation_method="transcript_window",
+        generation_config={},
+        source_analysis_version={},
+        created_at=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    reqs = ShortRequirements.model_validate({"tone": "suspense_mystery"})
+    mock_provider = MagicMock()
+    mock_provider.complete.return_value = (
+        '{"candidate_id": "cand_sm", "segments": [{"segment_id": "s1", "role": "hook", "text": "Nobody saw it coming."}], "notes": ""}'
+    )
+
+    generate_narration(cand, reqs, mock_provider, provider_model="test")
+    call_args = mock_provider.complete.call_args[0]
+    user_prompt = call_args[1]
+    assert "SUSPENSE & MYSTERY" in user_prompt
+
+
+def test_story_drama_render_profile():
+    """Verify story_drama render profile configuration."""
+    from shorts_factory.render.profile import get_preset
+
+    preset = get_preset("story_drama")
+    assert preset.name == "story_drama"
+    assert preset.fps == 24
+    assert preset.caption_profile.bottom_margin_px == 220
+    assert preset.audio_mix.ducking is True
+    assert preset.audio_mix.source_volume == 0.08
+
+
+
 
 
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## High-Retention Psychological Storytelling Archetypes & Dramatic Director (2026-10-12)
+
+- **Psychological Storytelling Archetypes (`karma-downfall-v1.md`, `suspense-mystery-v1.md`)**:
+  - Implemented 5-beat emotional arc prompt `karma-downfall-v1.md` (Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Greed Escalation $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Seamless Loop Bridge) targeting viewer schadenfreude and moral satisfaction.
+  - Implemented 5-beat investigation arc prompt `suspense-mystery-v1.md` (Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Seamless Loop Bridge) maximizing curiosity gaps.
+  - Added prompt constants `KARMA_DOWNFALL_PROMPT_PATH` and `SUSPENSE_MYSTERY_PROMPT_PATH` in `ai.registry`.
+  - Dynamically routed tones `karma_downfall`, `karma`, `downfall`, `greed_karma`, `hubris`, and `suspense_mystery`, `suspense`, `mystery`, `dark_secret` across `narration.generate` and `ai.routed_narration`.
+- **Beat-Responsive Visual Director & Multi-Tier Punch-Ins (`semantic_matcher.py`, `profile.py`)**:
+  - Semantic matcher staggers punch-in zoom scaling to match narrative tension: `1.25x` on Hook and Payoff beats, `1.15x` on middle action beats, and `1.05x` for seamless loop ending.
+  - Registered `story_drama` render profile in `shorts_factory.render.profile` (24fps cinema grading, 165 WPM dramatic pacing, 0.4s pauses).
+- **Dynamic Audio Punctuation & Sidechain Ducking (`pipeline/shorts.py`)**:
+  - When dramatic styles or tones are detected, audio pipeline triggers aggressive sidechain ducking (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`), preserving voiceover intelligibility over heavy cinematic music beds and punchy musical surges during speech pauses.
+- **Creator UI Story Archetype Chips (`apps/web/src/components/generate-config.tsx`)**:
+  - Added interactive archetype chips: 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with helper descriptions and profile options.
+- **Verification**:
+  - Added 3 unit tests in `backend/tests/test_production_style.py`; all 20 tests passing.
+  - Next.js typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
+
 ## Storage Management, Artifact Cleanup Utility & Project Deletion Controls (2026-10-12)
 
 - **Storage Management & Artifact Cleanup Backend**:

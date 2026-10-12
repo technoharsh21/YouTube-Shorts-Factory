@@ -470,3 +470,25 @@ Status: Accepted (2026-10-12)
    - `PRAGMA foreign_keys = ON` in SQLite requires cascading cleanup before removing project rows.
    - `ProjectRepository.delete` explicitly removes un-cascaded `youtube_schedule` and `youtube_upload` rows associated with any shorts in the project.
    - Deletion of projects with live YouTube uploads requires an explicit `force=true` query parameter from the client, backed by a confirmation checkbox in the UI, preventing accidental destruction of upload records and publishing history.
+
+## ADR-044 — Psychological Storytelling Archetypes, Visual Beat Director, and Dynamic Audio Punctuation
+Status: Accepted (2026-10-12)
+
+1. **Psychological Storytelling Archetypes (`karma-downfall-v1.md`, `suspense-mystery-v1.md`, `routed_narration.py`)**:
+   - Retention analysis demonstrates that viewers abandon Shorts primarily due to linear flat exposition and predictable narratives.
+   - Introduced two high-tension narrative archetypes to maximize algorithm recommendation metrics (VVSA > 85%, APV > 110%):
+     - `karma-downfall-v1.md`: 5-beat emotional arc (Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Escalation/Greed $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Infinite Seamless Loop Bridge). Targets strong viewer schadenfreude and moral satisfaction.
+     - `suspense-mystery-v1.md`: 5-beat investigation arc (Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Evidence/Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Infinite Seamless Loop Bridge). Targets intense curiosity gaps.
+   - Dynamic prompt routing in `narration/generate.py` and `ai/routed_narration.py` routes tone requests (`karma_downfall`, `suspense_mystery`, etc.) without impacting legacy recaps or default narration.
+2. **Visual Beat Director & Multi-Tier Punch-In Scaling (`director/semantic_matcher.py`, `render/profile.py`)**:
+   - Camera framing dynamically responds to the dramatic weight of the story segment:
+     - Hook (0-2.5s) & Climax/Payoff: `1.25x` dramatic punch-in zoom for visceral urgency.
+     - Escalation / Action beats: `1.15x` punch-in zoom alternating cadence to disrupt visual adaptation every 2.0-2.8s.
+     - Resolving Ending / Loop bridge: `1.05x` subtle anchor framing transitioning smoothly into replay.
+   - Registered `story_drama` profile with 24fps cinema grading, 165 WPM calculated dramatic pacing, and 0.4s inter-segment pauses for maximum emotional impact.
+3. **Dynamic Sidechain Ducking & Dramatic Audio Punctuation (`pipeline/shorts.py`)**:
+   - When generating with dramatic styles/tones (`story_drama`, `karma_downfall`, `suspense_mystery`), BGM ducking adjusts from conversational parameters (`threshold=0.08, ratio=4.0, attack=20ms`) to high-impact sidechain compression (`threshold=0.06, ratio=6.0, attack=12ms, release=200ms`).
+   - Ensures voiceover razor-sharp clarity over intense cinematic music beds, while instantly letting the musical swell punch through during story pauses.
+4. **Creator UI Story Archetype Controls (`apps/web/src/components/generate-config.tsx`)**:
+   - Exposed interactive storytelling archetype chips in generation configuration: 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with instant contextual explanations for creators.
+

@@ -852,11 +852,20 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     bgm_vol = float(gen_cfg.get("bgm_volume", getattr(profile.audio_mix, "bgm_volume", 0.12)))
 
+    is_dramatic = (
+        profile.name in ("viral_hook", "story_drama")
+        or gen_cfg.get("tone") in ("karma_downfall", "suspense_mystery", "viral_hook")
+    )
+
     mix_cfg = MixConfig(
         source_volume=source_vol,
         narration_volume=profile.audio_mix.narration_volume,
         bgm_volume=bgm_vol,
         ducking=profile.audio_mix.ducking if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0)) else False,
+        ducking_threshold=0.06 if is_dramatic else 0.08,
+        ducking_ratio=6.0 if is_dramatic else 4.0,
+        ducking_attack_ms=12.0 if is_dramatic else 20.0,
+        ducking_release_ms=200.0 if is_dramatic else 250.0,
         loudness_norm=is_recap or profile.audio_mix.ducking,
         target_lufs=-11.0,
         target_lra=1.0,
