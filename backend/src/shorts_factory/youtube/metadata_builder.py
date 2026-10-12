@@ -365,6 +365,7 @@ def build_youtube_upload_metadata(
     category_id: str | None = None,
     privacy_status: PrivacyStatus | str | None = None,
     self_declared_made_for_kids: bool | None = None,
+    override_pinned_comment: str | None = None,
 ) -> UploadMetadata:
     """Build complete, SEO-rich, valid UploadMetadata for a Short.
 
@@ -544,7 +545,15 @@ def build_youtube_upload_metadata(
     if not final_tags:
         final_tags = ("shorts", "viral", "trending", "ytshorts")
 
-    pinned_comment = generate_pinned_comment(series_name, hook=hook, payoff=payoff)
+    if override_pinned_comment is not None and str(override_pinned_comment).strip():
+        pinned_comment = str(override_pinned_comment).strip()
+    elif meta.get("pinned_comment") and str(meta["pinned_comment"]).strip():
+        pinned_comment = str(meta["pinned_comment"]).strip()
+    elif req.get("pinned_comment") and str(req["pinned_comment"]).strip():
+        pinned_comment = str(req["pinned_comment"]).strip()
+    else:
+        pinned_comment = generate_pinned_comment(series_name, hook=hook, payoff=payoff)
+
     related_video = (req.get("related_video_id") or meta.get("related_video_id")
                      or short.get("related_video_id"))
 

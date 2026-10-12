@@ -1,10 +1,29 @@
 # Project Status
 
 ## Current Phase
-Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE
+Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) — COMPLETE
 
 ## Current Task
-Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE:
+Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) — COMPLETE:
+1. **Automated YouTube API Posting via `commentThreads.insert`**:
+   - `post_comment_thread()` added to `YouTubeClient` protocol, `GoogleYouTubeClient` (`POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet`), and `FakeYouTubeClient`.
+   - `YouTubeUploadService.post_pinned_comment()` automatically triggers comment thread creation after video upload (`handle_upload`) and after scheduled publish (`_do_schedule_upload`).
+   - Isolated in `contextlib.suppress(Exception)` to guarantee video upload records are never compromised if comments fail or channel comments are restricted.
+2. **API & Metadata Support**:
+   - Added `pinned_comment` field to `YouTubeUploadCreate`, `YouTubeScheduleCreate`, `MetadataResponse`, and `MetadataUpdateRequest`.
+   - Added endpoint `POST /shorts/{short_id}/youtube/comment` to manually post or update comment threads under published shorts.
+   - Updated `PUT /shorts/{short_id}/metadata` and `GET /shorts/{short_id}/metadata` to review and persist pinned comments.
+3. **Frontend Creator UI Controls**:
+   - Added "Pinned Comment (Debate Prompt)" textarea in Step 2 of Short workspace (`apps/web/src/app/shorts/[id]/client.tsx`).
+   - Added 1-click "💬 Post Comment to YouTube" button for uploaded Shorts.
+   - Tied `pinned_comment` into `uploadToYouTube` and `submitSchedule`.
+4. **Verification**:
+   - 8 unit and integration tests passing in `backend/tests/test_youtube_pinned_comment.py`.
+   - 93 existing YouTube tests passing with 0 regressions.
+   - Frontend type-check passing with 0 errors (`pnpm web:typecheck`).
+
+## Previous Phase
+Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) — COMPLETE
 1. **Guided "Create a Short" Flow Now Opens by Default**:
    - `/projects/[id]` now directly renders the guided `Wizard` component with smart overview of existing videos and shorts.
    - `/projects/[id]/create` redirects directly to `/projects/[id]`.

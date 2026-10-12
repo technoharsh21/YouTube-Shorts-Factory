@@ -6,6 +6,34 @@ This file stores details needed by future coding agents.
 
 No implementation phase has been completed in this specification package.
 
+## Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) (2026-10-12)
+
+- **YouTube API Integration & Endpoint Design**:
+  - Implemented `GoogleYouTubeClient.post_comment_thread(access_token, video_id, text)` calling `POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet`.
+  - Body structure:
+    ```json
+    {
+      "snippet": {
+        "videoId": "<video_id>",
+        "topLevelComment": {
+          "snippet": {
+            "textOriginal": "<text>"
+          }
+        }
+      }
+    }
+    ```
+  - Quota cost: 50 quota units. Official YouTube Data API does not expose an automated "pin" toggle; creating the top-level comment thread as the authenticated channel owner establishes the primary discussion anchor under the Short.
+  - Fail-safe execution: wrapped in `with contextlib.suppress(Exception):` in `YouTubeUploadService.handle_upload` and `_do_schedule_upload`, ensuring a comment posting error (e.g. comments turned off on channel or quota limit) never rolls back or fails the video upload job.
+- **REST API Endpoints**:
+  - `POST /shorts/{short_id}/youtube/comment`: accepts `{"text": "..."}` and calls `post_pinned_comment` with the short's active `youtube_video_id`.
+  - `PUT /shorts/{short_id}/metadata`: saves `pinned_comment` into `short.meta["pinned_comment"]`.
+  - `GET /shorts/{short_id}/metadata`: returns `pinned_comment` for human review before publishing.
+- **Frontend Controls (`apps/web/src/app/shorts/[id]/client.tsx`)**:
+  - Pinned Comment textarea in Step 2: Video Title & Description, auto-populated from AI metadata or manual input.
+  - Dedicated "💬 Post Comment to YouTube" button allows manual posting or updating anytime after a Short has been uploaded.
+  - Automatically enqueued during `uploadToYouTube()` and `submitSchedule()`.
+
 ## Project Workspace Refactor (Guided Flow Default & Legacy Cleanup) (2026-10-12)
 
 - **Guided Flow (`Wizard`) as Direct Default Route**:

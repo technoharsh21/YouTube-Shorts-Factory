@@ -415,12 +415,17 @@ class YouTubeUploadCreate(BaseModel):
     category_id: str | None = None
     privacy_status: PrivacyStatus | None = None
     self_declared_made_for_kids: bool | None = None
+    pinned_comment: str | None = None
     playlist_id: str | None = None
     force: bool = False
 
 
 class YouTubeAddToPlaylistRequest(BaseModel):
     playlist_id: str = Field(min_length=1)
+
+
+class YouTubeCommentCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=10000)
 
 
 class YouTubeScheduleCreate(BaseModel):
@@ -436,6 +441,8 @@ class YouTubeScheduleCreate(BaseModel):
     tags: list[str] | None = None
     category_id: str | None = None
     self_declared_made_for_kids: bool | None = None
+    pinned_comment: str | None = None
+
 
 
 class YouTubeScheduleResponse(BaseModel):
@@ -737,6 +744,7 @@ class MetadataResponse(BaseModel):
     title: str | None = None
     description: str | None = None
     tags: list[str] = Field(default_factory=list)
+    pinned_comment: str | None = None
     state: str
     error: str | None = None
     provider: str | None = None
@@ -760,6 +768,7 @@ class MetadataUpdateRequest(BaseModel):
     title: str | None = None
     description: str | None = None
     tags: list[str] | None = None
+    pinned_comment: str | None = None
 
 
 # ── Production Pack (Multi-Format 1-Click Generation) ─────────────────

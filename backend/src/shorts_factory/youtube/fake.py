@@ -40,6 +40,9 @@ REVOKED: list[str] = []
 #: every thumbnail call: (video_id, byte_length).
 THUMBNAIL_CALLS: list[tuple[str, int]] = []
 
+#: every post_comment_thread call: (video_id, comment_text).
+COMMENT_THREAD_CALLS: list[tuple[str, str]] = []
+
 #: video_id -> status dict {"privacyStatus", "publishAt", "uploadStatus"}.
 #: Like the resumable sessions, this survives client instances: the fake
 #: simulates YouTube's OWN clock — a video with a past ``publishAt`` reads
@@ -67,6 +70,7 @@ def reset_fake_youtube() -> None:
     _VIDEOS.clear()
     UPDATE_STATUS_CALLS.clear()
     THUMBNAIL_CALLS.clear()
+    COMMENT_THREAD_CALLS.clear()
 
 
 @dataclass
@@ -310,6 +314,24 @@ class FakeYouTubeClient:
                 "resourceId": {"kind": "youtube#video", "videoId": video_id},
             },
         }
+
+    def post_comment_thread(
+        self, access_token: str, video_id: str, text: str
+    ) -> dict[str, Any]:
+        self.script._maybe_fail("post_comment_thread")
+        COMMENT_THREAD_CALLS.append((video_id, text))
+        return {
+            "id": f"comment_{video_id}_{len(COMMENT_THREAD_CALLS)}",
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {
+                    "snippet": {
+                        "textOriginal": text,
+                    }
+                },
+            },
+        }
+
 
 
 def _is_past(iso_ts: str) -> bool:

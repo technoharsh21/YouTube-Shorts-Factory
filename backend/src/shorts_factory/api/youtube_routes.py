@@ -27,6 +27,7 @@ from ..youtube.metadata_builder import build_youtube_upload_metadata
 from ..youtube.model import PrivacyStatus, UploadMetadata
 from .schemas import (
     YouTubeAddToPlaylistRequest,
+    YouTubeCommentCreate,
     YouTubeScheduleCreate,
     YouTubeScheduleCreateResponse,
     YouTubeScheduleResponse,
@@ -243,6 +244,7 @@ def youtube_upload(
     in_cat = (body.category_id if body and body.category_id is not None else category_id)
     in_privacy = (body.privacy_status if body and body.privacy_status is not None else privacy_status)
     in_mfk = (body.self_declared_made_for_kids if body and body.self_declared_made_for_kids is not None else self_declared_made_for_kids)
+    in_pinned = (body.pinned_comment if body and body.pinned_comment is not None else None)
     in_force = (body.force if body and body.force is not None else force)
 
     try:
@@ -255,6 +257,7 @@ def youtube_upload(
             category_id=in_cat or svc.settings.yt_default_category_id,
             privacy_status=in_privacy or svc.settings.yt_default_privacy,
             self_declared_made_for_kids=in_mfk,
+            override_pinned_comment=in_pinned,
         )
     except Exception as exc:
         raise HTTPException(
@@ -292,6 +295,28 @@ def list_uploads(short_id: str) -> list[dict[str, Any]]:
             detail=f"short {short_id} not found")
     records = svc.upload_repo.list_for_short(short_id)
     return [_serialize_upload(r) for r in records]
+
+
+@_short_yt.post("/comment")
+def post_youtube_comment(
+    short_id: str, body: YouTubeCommentCreate
+) -> dict[str, Any]:
+    """Post a discussion / pinned comment thread on this short's active YouTube video."""
+    svc = _yt_service()
+    uploads = svc.upload_repo.list_for_short(short_id)
+    uploaded = next((u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None)
+    if not uploaded or not uploaded.get("youtube_video_id"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Short has not been uploaded to YouTube yet")
+    try:
+        res = svc.post_pinned_comment(str(uploaded["youtube_video_id"]), body.text)
+        return {"ok": True, "comment": res}
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to post comment to YouTube: {exc}") from exc
+
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +385,7 @@ def youtube_schedule(
             category_id=body.category_id or svc.settings.yt_default_category_id,
             privacy_status="public",  # enforced by the service too
             self_declared_made_for_kids=body.self_declared_made_for_kids,
+            override_pinned_comment=body.pinned_comment,
         )
     except Exception as exc:
         raise HTTPException(

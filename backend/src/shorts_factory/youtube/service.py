@@ -320,6 +320,14 @@ class YouTubeUploadService:
         token = self.get_access_token()
         return self.client.add_video_to_playlist(token, video_id, playlist_id)
 
+    def post_pinned_comment(self, video_id: str, text: str) -> dict[str, Any]:
+        """Post a debate prompt / pinned comment thread on an uploaded video via commentThreads.insert."""
+        if not text or not str(text).strip():
+            return {}
+        token = self.get_access_token()
+        return self.client.post_comment_thread(token, video_id, str(text).strip())
+
+
     # ------------------------------------------------------------------
     # Upload request (API → queue)
     # ------------------------------------------------------------------
@@ -390,7 +398,12 @@ class YouTubeUploadService:
             with contextlib.suppress(ValueError):
                 self.queue.enqueue(
                     "youtube.upload",
-                    {"upload_id": existing["id"], "short_id": short_id, "playlist_id": playlist_id},
+                    {
+                        "upload_id": existing["id"],
+                        "short_id": short_id,
+                        "playlist_id": playlist_id,
+                        "pinned_comment": metadata.pinned_comment,
+                    },
                     idempotency_key=f"youtube:{existing['id']}:video:{int(time.time())}",
                     max_attempts=2,
                 )
@@ -419,7 +432,12 @@ class YouTubeUploadService:
         with contextlib.suppress(ValueError):
             self.queue.enqueue(
                 "youtube.upload",
-                {"upload_id": record["id"], "short_id": short_id, "playlist_id": playlist_id},
+                {
+                    "upload_id": record["id"],
+                    "short_id": short_id,
+                    "playlist_id": playlist_id,
+                    "pinned_comment": metadata.pinned_comment,
+                },
                 idempotency_key=job_key,
                 max_attempts=2,
             )
@@ -629,6 +647,17 @@ class YouTubeUploadService:
         if playlist_id and video and video.get("id"):
             with contextlib.suppress(Exception):
                 self.add_to_playlist(video["id"], playlist_id)
+
+        # Post discussion/pinned comment thread if configured
+        pinned_comment = (
+            job.input.get("pinned_comment")
+            or (short.get("meta") or {}).get("pinned_comment")
+            or ((short.get("meta") or {}).get("metadata") or {}).get("pinned_comment")
+            or (short.get("requirements") or {}).get("pinned_comment")
+        )
+        if pinned_comment and video and video.get("id"):
+            with contextlib.suppress(Exception):
+                self.post_pinned_comment(str(video["id"]), str(pinned_comment))
 
     def _perform_upload(
         self,
@@ -1018,6 +1047,17 @@ class YouTubeUploadService:
             raise RuntimeError(
                 f"upload record {upload_record['id']} vanished after commit")
         self._finish_schedule_awaiting(schedule, committed)
+
+        # Post discussion/pinned comment thread if configured
+        pinned_comment = (
+            (short.get("meta") or {}).get("pinned_comment")
+            or ((short.get("meta") or {}).get("metadata") or {}).get("pinned_comment")
+            or (short.get("requirements") or {}).get("pinned_comment")
+            or schedule.get("pinned_comment")
+        )
+        if pinned_comment and yt_id:
+            with contextlib.suppress(Exception):
+                self.post_pinned_comment(yt_id, str(pinned_comment))
 
     @staticmethod
     def _schedule_upload_fingerprint(schedule: dict[str, Any]) -> str:

@@ -1627,6 +1627,7 @@ def _metadata_response(short: dict[str, Any]) -> MetadataResponse:
         title=meta.get("title"),
         description=meta.get("description"),
         tags=list(meta.get("tags") or []),
+        pinned_comment=meta.get("pinned_comment"),
         state=state,
         error=prov.get("error"),
         provider=prov.get("provider"),
@@ -1749,6 +1750,8 @@ def update_short_metadata(
                            f"{TAG_MAX_LEN} characters")
             cleaned.append(tag)
         updates["tags"] = cleaned
+    if body.pinned_comment is not None:
+        updates["pinned_comment"] = body.pinned_comment.strip()
     if not updates:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

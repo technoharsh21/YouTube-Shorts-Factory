@@ -151,6 +151,7 @@ type YouTubeMetadata = {
   title: string | null;
   description: string | null;
   tags: string[];
+  pinned_comment?: string | null;
   state: string; // none | queued | generated | manual | error
   error: string | null;
   provider: string | null;
@@ -508,6 +509,9 @@ export default function ShortDetailClient({
   const [ytTitle, setYtTitle] = useState("");
   const [ytDesc, setYtDesc] = useState("");
   const [ytTags, setYtTags] = useState("");
+  const [ytPinnedComment, setYtPinnedComment] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [commentMsg, setCommentMsg] = useState<string | null>(null);
   const [madeForKids, setMadeForKids] = useState<boolean>(false);
   const metaEdited = useRef(false);
 
@@ -528,9 +532,11 @@ export default function ShortDetailClient({
             const initTags = (m.tags && m.tags.length > 0)
               ? m.tags.join(", ")
               : (short.meta?.tags || shortReq?.tags || []).join(", ");
+            const initPinned = m.pinned_comment || (metaObj?.pinned_comment as string | undefined) || "";
             if (initTitle) setYtTitle(initTitle);
             if (initDesc) setYtDesc(initDesc);
             if (initTags) setYtTags(initTags);
+            if (initPinned) setYtPinnedComment(initPinned);
           }
           if (
             m.state === "queued" &&
@@ -550,9 +556,11 @@ export default function ShortDetailClient({
             const initTitle = short.meta?.title || shortReq?.title || hookText || "";
             const initDesc = short.meta?.description || "";
             const initTags = (short.meta?.tags || shortReq?.tags || []).join(", ");
+            const initPinned = (metaObj?.pinned_comment as string | undefined) || "";
             if (initTitle) setYtTitle(initTitle);
             if (initDesc) setYtDesc(initDesc);
             if (initTags) setYtTags(initTags);
+            if (initPinned) setYtPinnedComment(initPinned);
           }
         });
     };
@@ -650,6 +658,24 @@ export default function ShortDetailClient({
     }
   }
 
+  async function postCommentNow() {
+    if (!ytPinnedComment.trim()) return;
+    setCommentBusy(true);
+    setCommentMsg(null);
+    try {
+      await api(`/shorts/${shortId}/youtube/comment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: ytPinnedComment.trim() }),
+      });
+      setCommentMsg("Comment posted to YouTube successfully!");
+    } catch (e) {
+      setCommentMsg(`Error: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
   async function uploadToYouTube() {
     setYtBusy(true);
     setYtMsg(null);
@@ -663,6 +689,7 @@ export default function ShortDetailClient({
           title: ytTitle.trim() || undefined,
           description: ytDesc.trim(),
           tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : [],
+          pinned_comment: ytPinnedComment.trim() || undefined,
         }),
       }).catch(() => null);
 
@@ -673,6 +700,7 @@ export default function ShortDetailClient({
           title: ytTitle.trim() || undefined,
           description: ytDesc.trim() || "",
           tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : [],
+          pinned_comment: ytPinnedComment.trim() || undefined,
           privacy_status: selectedPrivacy,
           self_declared_made_for_kids: madeForKids,
           playlist_id: selectedPlaylistId || undefined,
@@ -730,6 +758,7 @@ export default function ShortDetailClient({
         title: ytTitle.trim() || undefined,
         description: ytDesc.trim() || undefined,
         tags: ytTags ? ytTags.split(",").map((t) => t.trim()).filter(Boolean) : undefined,
+        pinned_comment: ytPinnedComment.trim() || undefined,
         privacy_status: selectedPrivacy,
         self_declared_made_for_kids: madeForKids,
       };
@@ -1539,6 +1568,46 @@ export default function ShortDetailClient({
                           #{t.trim()}
                         </span>
                       ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                    <label style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)" }}>
+                      Pinned Comment (Debate Prompt)
+                    </label>
+                    <span style={{ fontSize: 11, color: "var(--text-3)" }}>
+                      Auto-posted to discussion thread on publish
+                    </span>
+                  </div>
+                  <textarea
+                    value={ytPinnedComment}
+                    onChange={(e) => {
+                      metaEdited.current = true;
+                      setYtPinnedComment(e.target.value);
+                    }}
+                    placeholder="e.g. Which fact surprised you most? Drop your thoughts below 👇"
+                    rows={2}
+                    maxLength={1000}
+                    style={{ fontSize: 13, width: "100%", resize: "vertical", fontFamily: "inherit" }}
+                  />
+                  {uploadedOk && (
+                    <div style={{ marginTop: 6, display: "flex", alignItems: "center", gap: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => void postCommentNow()}
+                        disabled={commentBusy || !ytPinnedComment.trim()}
+                        className="btn secondary sm"
+                        style={{ fontSize: 12, padding: "4px 10px" }}
+                      >
+                        {commentBusy ? "Posting…" : "💬 Post Comment to YouTube"}
+                      </button>
+                      {commentMsg && (
+                        <span style={{ fontSize: 12, color: commentMsg.startsWith("Error") ? "var(--err)" : "var(--ok, #22c55e)" }}>
+                          {commentMsg}
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

@@ -166,6 +166,13 @@ class YouTubeClient(Protocol):
         """Add a video to a specific playlist."""
         ...
 
+    def post_comment_thread(
+        self, access_token: str, video_id: str, text: str
+    ) -> dict[str, Any]:
+        """Insert a top-level comment thread on a video via commentThreads.insert (50 quota units)."""
+        ...
+
+
 
 def _redact_url(url: str) -> str:
     """Strip query/fragment — session URIs carry a private upload id and
@@ -482,6 +489,29 @@ class GoogleYouTubeClient:
             method="POST", headers=headers, body=body,
             ok_extra=frozenset({200, 201}))
         return json.loads(payload.decode("utf-8")) if payload else {}
+
+    def post_comment_thread(
+        self, access_token: str, video_id: str, text: str
+    ) -> dict[str, Any]:
+        """Post a top-level comment thread on a video via commentThreads.insert (50 quota units)."""
+        headers = self._auth_headers(access_token)
+        headers["Content-Type"] = "application/json"
+        body = json.dumps({
+            "snippet": {
+                "videoId": video_id,
+                "topLevelComment": {
+                    "snippet": {
+                        "textOriginal": text,
+                    }
+                },
+            }
+        }).encode("utf-8")
+        code, _, payload = self._raw(
+            f"{API_BASE}/commentThreads?part=snippet",
+            method="POST", headers=headers, body=body,
+            ok_extra=frozenset({200, 201}))
+        return json.loads(payload.decode("utf-8")) if payload else {}
+
 
 
 def _video_status_from_resource(

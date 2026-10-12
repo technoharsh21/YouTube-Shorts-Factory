@@ -1,5 +1,25 @@
 # Changelog
 
+## Automated YouTube Pinned Comment API Posting (`commentThreads.insert`) (2026-10-12)
+
+- **Automated YouTube Discussion Thread Insertion**:
+  - Implemented `post_comment_thread(access_token, video_id, text)` on `YouTubeClient` protocol, `GoogleYouTubeClient` (`POST https://www.googleapis.com/youtube/v3/commentThreads?part=snippet`), and `FakeYouTubeClient`.
+  - Added `post_pinned_comment(video_id, text)` to `YouTubeUploadService`.
+  - Automatically posts the discussion prompt comment immediately following video upload in `handle_upload` and following scheduled video publishing in `_do_schedule_upload`.
+  - Fail-safe execution: comment failures are isolated via `contextlib.suppress(Exception)` so they never interrupt video upload success or record integrity.
+- **REST API Endpoints & Schemas**:
+  - Added `pinned_comment: str | None = None` to `YouTubeUploadCreate`, `YouTubeScheduleCreate`, `MetadataResponse`, and `MetadataUpdateRequest`.
+  - Exposed `POST /shorts/{short_id}/youtube/comment` to manually post or update comment threads under published live Shorts.
+  - Updated `PUT /shorts/{short_id}/metadata` and `GET /shorts/{short_id}/metadata` to support viewing and editing pinned debate prompts alongside title and description.
+- **Frontend Creator Controls**:
+  - Added "Pinned Comment (Debate Prompt)" textarea in Step 2 of Short workspace (`apps/web/src/app/shorts/[id]/client.tsx`).
+  - Added 1-click "💬 Post Comment to YouTube" button for uploaded Shorts.
+  - Linked pinned comments into `uploadToYouTube()` and `submitSchedule()`.
+- **Verification**:
+  - 8 new unit and integration tests in `backend/tests/test_youtube_pinned_comment.py` passing with 100% success.
+  - 93 existing YouTube pipeline and metadata builder tests passing with 0 regressions.
+  - Frontend TypeScript typecheck (`pnpm web:typecheck`) passing with 0 errors.
+
 ## Project Workspace Refactor: Guided Flow as Default & Legacy Screen Removal (2026-10-12)
 
 - **Guided "Create a Short" Flow Now Opens by Default on `/projects/[id]`**:
