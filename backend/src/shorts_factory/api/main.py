@@ -97,11 +97,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .product_routes import init_product_routes
         from .vlm_routes import init_vlm_routes
         from .storage_routes import init_storage_routes
+        from .template_routes import init_template_routes
         init_vlm_routes(db, settings)
         init_ai_routes(settings, db)
         init_product_routes(db, queue, storage, settings)
         init_autopilot_service(db, queue, settings, storage)
         init_storage_routes(db, storage, settings)
+        init_template_routes(db, storage, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})
@@ -141,10 +143,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .autopilot_routes import _router as autopilot_router
     from .product_routes import router as product_router
     from .storage_routes import router as storage_router
+    from .template_routes import router as template_router
     app.include_router(_ai)
     app.include_router(product_router)
     app.include_router(autopilot_router)
     app.include_router(storage_router)
+    app.include_router(template_router)
     return app
 
 

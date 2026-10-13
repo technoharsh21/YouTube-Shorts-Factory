@@ -81,6 +81,13 @@ class RenderConfig:
     audio_bitrate: str = "192k"
     gblur_sigma: float = 20.0
     timeout_s: float = 1800.0
+    bg_template_path: str | None = None
+    bg_template_media_type: str = "image"  # "image", "gif", "video"
+    bg_template_has_alpha: bool = False
+    bg_window_x: int = 0
+    bg_window_y: int = 656
+    bg_window_w: int = 1080
+    bg_window_h: int = 608
 
     def fingerprint(self) -> str:
         return stable_fingerprint({
@@ -88,6 +95,9 @@ class RenderConfig:
             "encoder": self.encoder, "crf": self.crf, "preset": self.preset,
             "audio_bitrate": self.audio_bitrate,
             "gblur_sigma": self.gblur_sigma,
+            "bg_template": self.bg_template_path,
+            "bg_has_alpha": self.bg_template_has_alpha,
+            "bg_window": [self.bg_window_x, self.bg_window_y, self.bg_window_w, self.bg_window_h],
         })
 
     def video_args(self) -> list[str]:
@@ -271,14 +281,31 @@ def render_vertical(
         "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
         "-i", str(source_path),
     ]
-    if audio_wav is not None:
-        args += ["-i", str(audio_wav)]
 
     from .layouts import build_filter_graph
     from .profile import LayoutName
 
+    effective_layout = layout or LayoutName.CENTERED
+    template_idx: int | None = None
+    if (
+        effective_layout is LayoutName.CUSTOM_TEMPLATE
+        and cfg.bg_template_path
+        and Path(cfg.bg_template_path).is_file()
+    ):
+        template_idx = 1
+        t_path = Path(cfg.bg_template_path)
+        is_loopable = cfg.bg_template_media_type in ("video", "gif")
+        if is_loopable:
+            args += ["-stream_loop", "-1", "-t", f"{duration_s:.3f}", "-i", str(t_path)]
+        else:
+            args += ["-loop", "1", "-t", f"{duration_s:.3f}", "-i", str(t_path)]
+
+    audio_idx = (template_idx + 1) if template_idx is not None else 1
+    if audio_wav is not None:
+        args += ["-i", str(audio_wav)]
+
     graph = build_filter_graph(
-        cfg, layout or LayoutName.CENTERED, crop_filters, subtitle_filter)
+        cfg, effective_layout, crop_filters, subtitle_filter)
     args += [
         "-filter_complex", graph,
         "-map", "[v]",
@@ -288,7 +315,7 @@ def render_vertical(
         "-movflags", "+faststart",
     ]
     if audio_wav is not None:
-        args += ["-map", "1:a", "-c:a", "aac", "-b:a", cfg.audio_bitrate,
+        args += ["-map", f"{audio_idx}:a", "-c:a", "aac", "-b:a", cfg.audio_bitrate,
                  "-t", f"{duration_s:.3f}"]
     else:
         args += ["-an"]

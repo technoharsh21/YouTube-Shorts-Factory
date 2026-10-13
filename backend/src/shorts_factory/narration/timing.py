@@ -84,7 +84,7 @@ def apply_timing(
         speech_s = total_words * 60.0 / wpm
         slack = script.candidate_duration_s - speech_s
         if slack > gap * (len(words) - 1):
-            end_buffer = max(1.0, min(2.5, slack * 0.10))
+            end_buffer = max(0.2, min(0.5, slack * 0.05))
             distributed = (slack - end_buffer) / (len(words) - 1)
             max_allowed_gap = min(max(gap, 0.35), 0.40)
             eff_gap = max(gap, min(distributed, max_allowed_gap))

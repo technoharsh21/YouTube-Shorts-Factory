@@ -6,7 +6,13 @@
   "scripts": {
     "web": "pnpm --filter @ssf/web dev",
     "web:build": "pnpm --filter @ssf/web build",
-    "web:typecheck": "pnpm --filter @ssf/web typecheck"
+    "web:typecheck": "pnpm --filter @ssf/web typecheck",
+    "api": ".venv/bin/ssf-api",
+    "worker": ".venv/bin/ssf-worker",
+    "start:all": "bash scripts/start-all.sh",
+    "stop:all": "bash scripts/stop-all.sh",
+    "status": "bash scripts/status.sh",
+    "dev:all": "bash scripts/dev.sh"
   },
   "engines": {
     "node": ">=20"

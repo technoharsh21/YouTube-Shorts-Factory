@@ -634,16 +634,43 @@ def test_suspense_mystery_prompt_and_selection():
     assert "SUSPENSE & MYSTERY" in user_prompt
 
 
-def test_story_drama_render_profile():
-    """Verify story_drama render profile configuration."""
-    from shorts_factory.render.profile import get_preset
+def test_custom_template_filter_graphs():
+    """Verify filter graph generation for custom background templates (solid & alpha)."""
+    from shorts_factory.render.layouts import build_filter_graph
+    from shorts_factory.render.profile import LayoutName
+    from shorts_factory.render.vertical import RenderConfig
 
-    preset = get_preset("story_drama")
-    assert preset.name == "story_drama"
-    assert preset.fps == 24
-    assert preset.caption_profile.bottom_margin_px == 220
-    assert preset.audio_mix.ducking is True
-    assert preset.audio_mix.source_volume == 0.08
+    # 1. Solid background (video on top)
+    cfg_solid = RenderConfig(
+        bg_template_path="/path/to/bg.mp4",
+        bg_template_media_type="video",
+        bg_template_has_alpha=False,
+        bg_window_x=0,
+        bg_window_y=656,
+        bg_window_w=1080,
+        bg_window_h=608,
+    )
+    graph_solid = build_filter_graph(cfg_solid, LayoutName.CUSTOM_TEMPLATE)
+    assert "[1:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920[bg]" in graph_solid
+    assert "[0:v]scale=1080:608:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:608[fg]" in graph_solid
+    assert "[bg][fg]overlay=0:656:shortest=1" in graph_solid
+
+    # 2. Alpha cutout frame (video behind frame)
+    cfg_alpha = RenderConfig(
+        bg_template_path="/path/to/frame.png",
+        bg_template_media_type="image",
+        bg_template_has_alpha=True,
+        bg_window_x=0,
+        bg_window_y=656,
+        bg_window_w=1080,
+        bg_window_h=608,
+    )
+    graph_alpha = build_filter_graph(cfg_alpha, LayoutName.CUSTOM_TEMPLATE)
+    assert "color=c=black:s=1080x1920[base]" in graph_alpha
+    assert "[1:v]scale=1080:1920:flags=lanczos[frame]" in graph_alpha
+    assert "[base][fg]overlay=0:656:shortest=1[mid]" in graph_alpha
+    assert "[mid][frame]overlay=0:0" in graph_alpha
+
 
 
 

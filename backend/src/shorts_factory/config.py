@@ -164,8 +164,14 @@ class Settings(BaseSettings):
     #: "presentation" / "card" = centered inset card; "top_bottom" = top video.
     render_framing: Literal[
         "centered", "smart", "full_bleed", "blurred_background",
-        "top_bottom", "presentation", "card"
+        "top_bottom", "presentation", "card", "custom_template"
     ] = "centered"
+    #: Custom background framing template UUID and cutout window overrides.
+    bg_template_id: str | None = None
+    bg_window_x: int | None = None
+    bg_window_y: int | None = None
+    bg_window_w: int | None = None
+    bg_window_h: int | None = None
 
     # Vision (Phase 5) — optional visual intelligence. Disabled by default:
     # with vision_enabled=false the pipeline is bit-identical to Phase 4.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import builtins
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1504,3 +1505,130 @@ def _row_to_health_check(row: Any) -> dict[str, Any]:
         "error": row["error"],
         "checked_at": row["checked_at"],
     }
+
+
+@dataclass(frozen=True)
+class BackgroundTemplate:
+    id: str
+    name: str
+    media_type: str  # "image", "gif", "video"
+    filename: str
+    storage_path: str
+    width: int
+    height: int
+    has_alpha: bool
+    window_x: int
+    window_y: int
+    window_w: int
+    window_h: int
+    thumbnail_path: str | None
+    file_size_bytes: int
+    created_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "media_type": self.media_type,
+            "filename": self.filename,
+            "storage_path": self.storage_path,
+            "width": self.width,
+            "height": self.height,
+            "has_alpha": self.has_alpha,
+            "default_window": {
+                "x": self.window_x,
+                "y": self.window_y,
+                "w": self.window_w,
+                "h": self.window_h,
+            },
+            "thumbnail_path": self.thumbnail_path,
+            "file_size_bytes": self.file_size_bytes,
+            "created_at": self.created_at,
+        }
+
+
+def _row_to_template(row: Any) -> BackgroundTemplate:
+    return BackgroundTemplate(
+        id=row["id"],
+        name=row["name"],
+        media_type=row["media_type"],
+        filename=row["filename"],
+        storage_path=row["storage_path"],
+        width=row["width"],
+        height=row["height"],
+        has_alpha=bool(row["has_alpha"]),
+        window_x=row["window_x"],
+        window_y=row["window_y"],
+        window_w=row["window_w"],
+        window_h=row["window_h"],
+        thumbnail_path=row["thumbnail_path"],
+        file_size_bytes=row["file_size_bytes"],
+        created_at=row["created_at"],
+    )
+
+
+class BackgroundTemplateRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        *,
+        template_id: str,
+        name: str,
+        media_type: str,
+        filename: str,
+        storage_path: str,
+        width: int,
+        height: int,
+        has_alpha: bool = False,
+        window_x: int = 0,
+        window_y: int = 656,
+        window_w: int = 1080,
+        window_h: int = 608,
+        thumbnail_path: str | None = None,
+        file_size_bytes: int = 0,
+    ) -> BackgroundTemplate:
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO background_templates ("
+                " id, name, media_type, filename, storage_path, width, height,"
+                " has_alpha, window_x, window_y, window_w, window_h,"
+                " thumbnail_path, file_size_bytes, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    template_id, name, media_type, filename, storage_path,
+                    width, height, 1 if has_alpha else 0,
+                    window_x, window_y, window_w, window_h,
+                    thumbnail_path, file_size_bytes, now,
+                ),
+            )
+        template = self.get(template_id)
+        if template is None:
+            raise RuntimeError(f"failed to read created template {template_id}")
+        return template
+
+    def get(self, template_id: str) -> BackgroundTemplate | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM background_templates WHERE id = ?",
+                (template_id,),
+            ).fetchone()
+        return _row_to_template(row) if row else None
+
+    def list(self) -> list[BackgroundTemplate]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM background_templates ORDER BY created_at DESC"
+            ).fetchall()
+        return [_row_to_template(r) for r in rows]
+
+    def delete(self, template_id: str) -> bool:
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM background_templates WHERE id = ?",
+                (template_id,),
+            )
+            return cur.rowcount > 0
+

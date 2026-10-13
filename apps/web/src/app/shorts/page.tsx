@@ -208,8 +208,16 @@ export default function ShortsPage() {
             </div>
             <div className="btn-row">
               {awaitingReview.length > 0 && (
-                <Link className="btn" href={`/shorts/${awaitingReview[awaitingReview.length - 1].id}`}>
-                  Start review ({awaitingReview.length})
+                <Link
+                  className="btn"
+                  href="/autopilot"
+                  style={{
+                    background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                    color: '#fff',
+                    fontWeight: 700,
+                  }}
+                >
+                  🚀 Review in Autopilot ({awaitingReview.length})
                 </Link>
               )}
               <div role="group" aria-label="View mode" className="btn-row">

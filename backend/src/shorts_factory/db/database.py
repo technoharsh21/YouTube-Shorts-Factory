@@ -668,11 +668,33 @@ def _build_migrations() -> dict[int, str]:
         checked_at  TEXT NOT NULL
     );
     """,
+    15: """
+    -- Custom background frame templates
+    CREATE TABLE IF NOT EXISTS background_templates (
+        id               TEXT PRIMARY KEY,
+        name             TEXT NOT NULL,
+        media_type       TEXT NOT NULL CHECK (media_type IN ('image', 'gif', 'video')),
+        filename         TEXT NOT NULL,
+        storage_path     TEXT NOT NULL,
+        width            INTEGER NOT NULL,
+        height           INTEGER NOT NULL,
+        has_alpha        INTEGER NOT NULL DEFAULT 0,
+        window_x         INTEGER NOT NULL DEFAULT 0,
+        window_y         INTEGER NOT NULL DEFAULT 656,
+        window_w         INTEGER NOT NULL DEFAULT 1080,
+        window_h         INTEGER NOT NULL DEFAULT 608,
+        thumbnail_path   TEXT,
+        file_size_bytes  INTEGER NOT NULL,
+        created_at       TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ix_bg_templates_created ON background_templates(created_at);
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 14  # AI provider health-check store
+LATEST_SCHEMA_VERSION = 15  # Background frame templates
+
 
 
 @dataclass

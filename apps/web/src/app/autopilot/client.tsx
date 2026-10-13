@@ -198,7 +198,6 @@ export default function AutopilotClient() {
 
       setEditingItem(null);
       await loadData();
-      setActiveTab('schedule');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Approval failed';
       setBannerNotice({ type: 'err', message });
@@ -684,6 +683,14 @@ export default function AutopilotClient() {
                           >
                             ✎ Edit Metadata
                           </button>
+                          <a
+                            href={`${API_URL}/shorts/${item.id}/media/video?download=1`}
+                            className="btn secondary sm"
+                            download
+                            title="Download rendered MP4 to your computer"
+                          >
+                            Download ⤓
+                          </a>
                           <Link
                             href={`/shorts/${item.id}`}
                             className="btn secondary sm"

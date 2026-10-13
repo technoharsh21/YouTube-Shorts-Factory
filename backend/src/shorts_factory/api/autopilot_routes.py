@@ -336,7 +336,14 @@ def get_review_queue() -> list[dict[str, Any]]:
             FROM shorts s
             LEFT JOIN projects p ON p.id = s.project_id
             LEFT JOIN source_videos sv ON sv.id = s.source_id
-            WHERE s.status = 'completed' AND s.output_path IS NOT NULL
+            WHERE s.status = 'completed'
+              AND s.output_path IS NOT NULL
+              AND s.id NOT IN (
+                  SELECT short_id FROM youtube_upload WHERE status IN ('uploaded', 'published')
+              )
+              AND s.id NOT IN (
+                  SELECT short_id FROM youtube_schedule WHERE state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')
+              )
             ORDER BY s.created_at DESC
             """
         ).fetchall()
@@ -347,25 +354,14 @@ def get_review_queue() -> list[dict[str, Any]]:
         review = meta.get("review") or {}
         rev_status = review.get("status")
 
-        # Exclude already approved or rejected shorts
-        if rev_status in ("approved", "rejected"):
+        # Exclude explicitly rejected shorts
+        if rev_status == "rejected":
             continue
 
-        # Exclude if already uploaded or active in schedule
-        with db.connect() as conn:
-            up_row = conn.execute(
-                "SELECT id FROM youtube_upload WHERE short_id = ? AND status = 'uploaded'",
-                (r["id"],),
-            ).fetchone()
-            if up_row:
-                continue
-
-            sched_row = conn.execute(
-                "SELECT id FROM youtube_schedule WHERE short_id = ? AND state IN ('scheduled', 'awaiting_publish')",
-                (r["id"],),
-            ).fetchone()
-            if sched_row:
-                continue
+        # Exclude if rendered output file is missing on disk
+        out_path = Path(r["output_path"]) if r["output_path"] else None
+        if not out_path or not out_path.is_file():
+            continue
 
         req = json.loads(r["requirements_json"] or "{}")
         series_title = clean_series_title(r["source_filename"] or "")
@@ -516,7 +512,7 @@ def reject_short(
     meta["review"] = review
 
     short_repo.set_stage_output(short_id, meta=meta)
-    return {"ok": True, "short_id": short_id, "review_status": "rejected"}
+    return {"ok": True, "short_id": short_id, "review_status": "rejected", "reason": reason}
 
 
 @_router.get("/schedule-queue")

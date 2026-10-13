@@ -14,11 +14,26 @@
  * everything (preset existence, voice existence, duration coherence).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { useApi } from '@/lib/api';
+import { API_URL, api, useApi } from '@/lib/api';
 
 /* ── Shapes mirrored from the backend ──────────────────────────────────── */
+
+export type BackgroundTemplateItem = {
+  id: string;
+  name: string;
+  media_type: 'image' | 'video' | 'gif';
+  filename: string;
+  width: number;
+  height: number;
+  has_alpha: boolean;
+  default_window: { x: number; y: number; w: number; h: number };
+  file_size_bytes: number;
+  created_at: string;
+  file_url: string;
+  thumbnail_url: string;
+};
 
 export type GenerationConfig = {
   min_duration_s?: number;
@@ -26,7 +41,7 @@ export type GenerationConfig = {
   intro_skip_s?: number;
   outro_skip_s?: number;
   render_profile?: string;
-  render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background';
+  render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background' | 'custom_template';
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
   captions_enabled?: boolean;
   narration_voice?: string;
@@ -37,6 +52,11 @@ export type GenerationConfig = {
   source_audio_volume?: number;
   narration_audio_volume?: number;
   ai_director_enabled?: boolean;
+  bg_template_id?: string;
+  bg_window_x?: number;
+  bg_window_y?: number;
+  bg_window_w?: number;
+  bg_window_h?: number;
 };
 
 type ProfileOption = {
@@ -70,17 +90,13 @@ type ConfigOptions = {
   };
 };
 
-/** Human label per preset name; unknown presets fall back to the name. */
-const PROFILE_LABELS: Record<string, string> = {
-  default_shorts: 'Default (clean, no burn-in)',
-  captioned_shorts: 'Captioned (word captions)',
-  clean_shorts: 'Clean full-bleed',
-  reference_matched: 'Reference-matched (presentation, zooms, pacing, ducking)',
-  production_shorts: 'Production (smart reframing + captions)',
-  episode_recap: 'Episode recap (story narration, muted source)',
-  viral_hook: '🚀 Viral Hook (1.25x zoom, sticky hook, APV loop)',
-  story_drama: '🎭 Dramatic Story (24fps cinema, dynamic ducking)',
-};
+/** High-value production styles offered in the creator configuration. */
+const PRODUCTION_STYLES: { id: string; label: string }[] = [
+  { id: 'viral_hook', label: '🚀 Viral Hook (1.25x zoom, sticky top hook, seamless loop)' },
+  { id: 'story_drama', label: '🎭 Dramatic Story (24fps cinema, aggressive ducking, beat director)' },
+  { id: 'anime_recap', label: '⚡ Anime Explainer (Hyper-speed 260 WPM, 2.0s fast cuts)' },
+  { id: 'episode_recap', label: '📖 Episode Recap (Full story montage, muted source audio)' },
+];
 
 const STORY_TONES: { id: string; label: string; desc: string }[] = [
   { id: 'viral_hook', label: '🚀 Viral Hook', desc: 'Curiosity gap, contrarian shock, <2.5s hook headline' },
@@ -96,6 +112,7 @@ const FRAMING_LABELS: Record<string, string> = {
   full_bleed: 'Full Bleed (9:16 Vertical Crop / Fill)',
   presentation: 'Presentation Card (Inset Video + Deep Blur)',
   top_bottom: 'Top & Bottom (Video on Top, Space Below)',
+  custom_template: '🎨 Custom Frame Template (Image, GIF or Video)',
 };
 
 const ENCODER_LABELS: Record<string, string> = {
@@ -125,6 +142,11 @@ const DEFAULT_FORM: FormState = {
   source_audio_volume: 0.06,
   narration_audio_volume: 1,
   ai_director_enabled: true,
+  bg_template_id: '',
+  bg_window_x: 0,
+  bg_window_y: 656,
+  bg_window_w: 1080,
+  bg_window_h: 608,
 };
 
 export function useGenerationOptions() {
@@ -146,7 +168,16 @@ export function buildConfig(
     if (form.outro_skip_s !== d.outro_skip_s) cfg.outro_skip_s = form.outro_skip_s;
   }
   if (form.render_profile !== d.render_profile) cfg.render_profile = form.render_profile || undefined;
-  if (form.render_framing !== d.render_framing) cfg.render_framing = form.render_framing;
+  if (form.render_framing === 'custom_template') {
+    cfg.render_framing = 'custom_template';
+    if (form.bg_template_id) cfg.bg_template_id = form.bg_template_id;
+    if (form.bg_window_x !== undefined) cfg.bg_window_x = form.bg_window_x;
+    if (form.bg_window_y !== undefined) cfg.bg_window_y = form.bg_window_y;
+    if (form.bg_window_w !== undefined) cfg.bg_window_w = form.bg_window_w;
+    if (form.bg_window_h !== undefined) cfg.bg_window_h = form.bg_window_h;
+  } else if (form.render_framing !== d.render_framing) {
+    cfg.render_framing = form.render_framing;
+  }
   if (form.render_encoder !== d.render_encoder) cfg.render_encoder = form.render_encoder;
   if (form.captions_enabled !== d.captions_enabled) cfg.captions_enabled = form.captions_enabled;
   if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
@@ -203,12 +234,27 @@ export function bestVoiceForLanguage(voices: VoiceOption[], lang: string): strin
   return match[0].id;
 }
 
-export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
+export function FramingPreview({
+  framing = 'centered',
+  windowX = 0,
+  windowY = 656,
+  windowW = 1080,
+  windowH = 608,
+  templateThumbnail,
+}: {
+  framing?: string;
+  windowX?: number;
+  windowY?: number;
+  windowW?: number;
+  windowH?: number;
+  templateThumbnail?: string;
+}) {
   const isCentered = framing === 'centered' || framing === 'blurred_background';
   const isSmart = framing === 'smart';
   const isFullBleed = framing === 'full_bleed';
   const isPresentation = framing === 'presentation' || framing === 'card';
   const isTopBottom = framing === 'top_bottom';
+  const isCustomTemplate = framing === 'custom_template';
 
   return (
     <div
@@ -238,14 +284,16 @@ export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
           inset: 0,
           background: isFullBleed
             ? 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)'
+            : isCustomTemplate
+            ? 'linear-gradient(180deg, #181826 0%, #090a10 100%)'
             : 'radial-gradient(circle, #312e81 0%, #0f172a 100%)',
-          filter: isFullBleed ? 'none' : 'blur(3px)',
+          filter: isFullBleed || isCustomTemplate ? 'none' : 'blur(3px)',
           opacity: isFullBleed ? 0.3 : 0.85,
         }}
       />
 
       {/* Blur pattern stripes */}
-      {!isFullBleed && (
+      {!isFullBleed && !isCustomTemplate && (
         <div
           style={{
             position: 'absolute',
@@ -270,13 +318,13 @@ export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
           letterSpacing: 0.4,
           color: '#cbd5e1',
           textAlign: 'center',
-          zIndex: 2,
-          background: 'rgba(0,0,0,0.65)',
+          zIndex: 4,
+          background: 'rgba(0,0,0,0.75)',
           borderRadius: 3,
           padding: '1px 2px',
         }}
       >
-        {isFullBleed ? '9:16 Full Bleed' : isTopBottom ? 'Blurred Bottom' : isPresentation ? 'Blurred Canvas' : 'Blurred Fill'}
+        {isFullBleed ? '9:16 Full Bleed' : isTopBottom ? 'Blurred Bottom' : isPresentation ? 'Blurred Canvas' : isCustomTemplate ? 'Custom Template' : 'Blurred Fill'}
       </div>
 
       {/* Center Video Content */}
@@ -304,6 +352,65 @@ export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
             Fit in Center
           </span>
         </div>
+      )}
+
+      {isCustomTemplate && (
+        <>
+          {templateThumbnail ? (
+            <img
+              src={templateThumbnail}
+              alt="Template Background"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                zIndex: 1,
+                opacity: 0.8,
+              }}
+              onError={(e) => {
+                (e.target as HTMLElement).style.display = 'none';
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                backgroundImage: 'repeating-linear-gradient(45deg, rgba(99,102,241,0.08) 0, rgba(99,102,241,0.08) 6px, transparent 6px, transparent 12px)',
+                zIndex: 1,
+              }}
+            />
+          )}
+          {/* Scaled cutout window */}
+          <div
+            style={{
+              position: 'absolute',
+              left: `${Math.round((windowX / 1080) * 110)}px`,
+              top: `${Math.round((windowY / 1920) * 195)}px`,
+              width: `${Math.max(20, Math.round((windowW / 1080) * 110))}px`,
+              height: `${Math.max(16, Math.round((windowH / 1920) * 195))}px`,
+              background: 'linear-gradient(135deg, #4f46e5 0%, #06b6d4 100%)',
+              border: '1.5px solid #38bdf8',
+              borderRadius: 3,
+              boxShadow: '0 2px 8px rgba(0,0,0,0.7)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 3,
+              overflow: 'hidden',
+            }}
+          >
+            <span style={{ fontSize: 7, fontWeight: 800, color: '#ffffff', textShadow: '0 1px 2px #000' }}>
+              Episode Window
+            </span>
+            <span style={{ fontSize: 6, color: 'rgba(255,255,255,0.9)' }}>
+              {windowW}×{windowH}
+            </span>
+          </div>
+        </>
       )}
 
       {isPresentation && (
@@ -413,6 +520,436 @@ export function FramingPreview({ framing = 'centered' }: { framing?: string }) {
   );
 }
 
+export function CustomTemplateManager({
+  selectedId,
+  onSelect,
+  windowX,
+  windowY,
+  windowW,
+  windowH,
+  onWindowChange,
+}: {
+  selectedId?: string;
+  onSelect: (tmpl: BackgroundTemplateItem) => void;
+  windowX: number;
+  windowY: number;
+  windowW: number;
+  windowH: number;
+  onWindowChange: (coords: { x: number; y: number; w: number; h: number }) => void;
+}) {
+  const [templates, setTemplates] = useState<BackgroundTemplateItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [customName, setCustomName] = useState('');
+  const [showSliders, setShowSliders] = useState(true);
+
+  const fetchTemplates = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await api<{ templates: BackgroundTemplateItem[] }>('/templates');
+      setTemplates(res.templates || []);
+    } catch {
+      // quiet fail or keep current
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchTemplates();
+  }, [fetchTemplates]);
+
+  useEffect(() => {
+    if (!selectedId && templates.length > 0) {
+      onSelect(templates[0]);
+    }
+  }, [selectedId, templates, onSelect]);
+
+  const handleUpload = async (file: File) => {
+    try {
+      setUploading(true);
+      setUploadError(null);
+      const formData = new FormData();
+      formData.append('file', file);
+      if (customName.trim()) {
+        formData.append('name', customName.trim());
+      }
+      const res = await fetch(`${API_URL}/templates/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Upload failed');
+      }
+      const data: BackgroundTemplateItem = await res.json();
+      setCustomName('');
+      await fetchTemplates();
+      onSelect(data);
+    } catch (e: any) {
+      setUploadError(e.message || String(e));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDelete = async (tmpl: BackgroundTemplateItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!confirm(`Delete framing template "${tmpl.name}"?`)) return;
+    try {
+      await api(`/templates/${tmpl.id}`, { method: 'DELETE' });
+      await fetchTemplates();
+    } catch (err: any) {
+      alert(`Could not delete template: ${err.message || String(err)}`);
+    }
+  };
+
+  return (
+    <div
+      style={{
+        marginTop: 12,
+        padding: 14,
+        background: 'rgba(255, 255, 255, 0.03)',
+        border: '1px solid var(--border, #333)',
+        borderRadius: 8,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+        <div>
+          <div style={{ fontWeight: 700, fontSize: 13, color: '#f8fafc' }}>
+            🎨 Background Framing Templates
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--muted, #94a3b8)', marginTop: 2 }}>
+            Upload custom image, animated GIF, or looping video with an episode window cutout.
+          </div>
+        </div>
+        <button
+          type="button"
+          className="ghost"
+          style={{ fontSize: 11, padding: '3px 8px' }}
+          onClick={fetchTemplates}
+        >
+          🔄 Refresh
+        </button>
+      </div>
+
+      {/* Templates List */}
+      {loading ? (
+        <div style={{ fontSize: 12, color: 'var(--muted, #999)', padding: '12px 0' }}>
+          Loading uploaded templates...
+        </div>
+      ) : templates.length === 0 ? (
+        <div
+          style={{
+            padding: '16px',
+            textAlign: 'center',
+            fontSize: 12,
+            color: 'var(--muted, #94a3b8)',
+            border: '1px dashed var(--border, #444)',
+            borderRadius: 6,
+            marginBottom: 12,
+          }}
+        >
+          No background framing templates uploaded yet. Upload your first image or video template below!
+        </div>
+      ) : (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))',
+            gap: 10,
+            marginBottom: 14,
+            maxHeight: 220,
+            overflowY: 'auto',
+          }}
+        >
+          {templates.map((tmpl) => {
+            const isSelected = tmpl.id === selectedId;
+            return (
+              <div
+                key={tmpl.id}
+                onClick={() => onSelect(tmpl)}
+                style={{
+                  position: 'relative',
+                  border: isSelected ? '2px solid var(--accent, #6366f1)' : '1px solid var(--border, #333)',
+                  borderRadius: 6,
+                  background: isSelected ? 'rgba(99, 102, 241, 0.1)' : 'rgba(0,0,0,0.2)',
+                  padding: 6,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  boxShadow: isSelected ? '0 0 10px rgba(99, 102, 241, 0.3)' : 'none',
+                }}
+              >
+                <div
+                  style={{
+                    width: '100%',
+                    height: 90,
+                    background: '#090d16',
+                    borderRadius: 4,
+                    overflow: 'hidden',
+                    position: 'relative',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <img
+                    src={`${API_URL}${tmpl.thumbnail_url}`}
+                    alt={tmpl.name}
+                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    onError={(e) => {
+                      (e.target as HTMLElement).style.display = 'none';
+                    }}
+                  />
+                  {tmpl.has_alpha && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        bottom: 3,
+                        left: 3,
+                        fontSize: 8.5,
+                        background: 'rgba(16, 185, 129, 0.85)',
+                        color: '#fff',
+                        padding: '1px 3px',
+                        borderRadius: 2,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Alpha PNG
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 3,
+                      right: 3,
+                      fontSize: 8,
+                      background: 'rgba(0,0,0,0.7)',
+                      color: '#cbd5e1',
+                      padding: '1px 3px',
+                      borderRadius: 2,
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    {tmpl.media_type}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontWeight: isSelected ? 700 : 500,
+                    color: isSelected ? '#ffffff' : '#cbd5e1',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={tmpl.name}
+                >
+                  {tmpl.name}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 9, color: 'var(--muted, #64748b)' }}>
+                    {tmpl.width}×{tmpl.height}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDelete(tmpl, e)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--err, #ef4444)',
+                      fontSize: 10,
+                      cursor: 'pointer',
+                      padding: '0 2px',
+                    }}
+                    title="Delete template"
+                  >
+                    🗑️
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Upload Zone */}
+      <div
+        style={{
+          border: '1px dashed var(--border, #444)',
+          borderRadius: 6,
+          padding: 10,
+          background: 'rgba(0,0,0,0.15)',
+          marginBottom: 14,
+        }}
+      >
+        <div style={{ fontSize: 12, fontWeight: 600, color: '#f1f5f9', marginBottom: 6 }}>
+          ➕ Upload New Frame Template
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="text"
+            placeholder="Template name (optional)"
+            value={customName}
+            onChange={(e) => setCustomName(e.target.value)}
+            style={{ flex: 1, minWidth: 150, fontSize: 12, padding: '5px 8px' }}
+          />
+          <label
+            className="chip ghost"
+            style={{
+              cursor: uploading ? 'wait' : 'pointer',
+              fontSize: 11,
+              padding: '6px 12px',
+              border: '1px solid var(--accent, #6366f1)',
+              background: 'var(--accent-dim, rgba(99, 102, 241, 0.15))',
+              color: '#f8fafc',
+            }}
+          >
+            {uploading ? '⏳ Uploading & Probing...' : '📁 Select File (.png, .gif, .mp4)'}
+            <input
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,.gif,.mp4,.webm"
+              style={{ display: 'none' }}
+              disabled={uploading}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleUpload(file);
+              }}
+            />
+          </label>
+        </div>
+        {uploadError && (
+          <div style={{ color: 'var(--err, #ef4444)', fontSize: 11, marginTop: 4 }}>
+            ⚠️ {uploadError}
+          </div>
+        )}
+        <div style={{ fontSize: 10.5, color: 'var(--muted, #94a3b8)', marginTop: 4 }}>
+          Recommended: 1080×1920 portrait PNG (transparent cutout in middle), looping GIF, or 9:16 background MP4.
+        </div>
+      </div>
+
+      {/* Window Placement Sliders */}
+      <div style={{ borderTop: '1px solid var(--border, #333)', paddingTop: 10 }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            cursor: 'pointer',
+          }}
+          onClick={() => setShowSliders(!showSliders)}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc' }}>
+            🪟 Episode Cutout Window Placement ({windowW}×{windowH} at {windowX},{windowY})
+          </div>
+          <span style={{ fontSize: 11, color: 'var(--muted, #94a3b8)' }}>
+            {showSliders ? '▲ Collapse' : '▼ Expand'}
+          </span>
+        </div>
+
+        {showSliders && (
+          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {/* Quick presets */}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span style={{ fontSize: 11, color: 'var(--muted, #94a3b8)' }}>Quick presets:</span>
+              <button
+                type="button"
+                className="chip ghost"
+                style={{ fontSize: 10, padding: '2px 6px' }}
+                onClick={() => onWindowChange({ x: 0, y: 656, w: 1080, h: 608 })}
+              >
+                Centered 16:9 (Default)
+              </button>
+              <button
+                type="button"
+                className="chip ghost"
+                style={{ fontSize: 10, padding: '2px 6px' }}
+                onClick={() => onWindowChange({ x: 0, y: 100, w: 1080, h: 608 })}
+              >
+                Top Half
+              </button>
+              <button
+                type="button"
+                className="chip ghost"
+                style={{ fontSize: 10, padding: '2px 6px' }}
+                onClick={() => onWindowChange({ x: 0, y: 1200, w: 1080, h: 608 })}
+              >
+                Bottom Half
+              </button>
+              <button
+                type="button"
+                className="chip ghost"
+                style={{ fontSize: 10, padding: '2px 6px' }}
+                onClick={() => onWindowChange({ x: 0, y: 420, w: 1080, h: 1080 })}
+              >
+                Square Center
+              </button>
+            </div>
+
+            <div className="grid cols-2" style={{ gap: 8, marginTop: 4 }}>
+              <div>
+                <label style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  Cutout Y (Vertical position: {windowY}px)
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, 1920 - windowH)}
+                  step={2}
+                  value={windowY}
+                  onChange={(e) => onWindowChange({ x: windowX, y: Number(e.target.value), w: windowW, h: windowH })}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  Cutout X (Horizontal position: {windowX}px)
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(0, 1080 - windowW)}
+                  step={2}
+                  value={windowX}
+                  onChange={(e) => onWindowChange({ x: Number(e.target.value), y: windowY, w: windowW, h: windowH })}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  Cutout Width ({windowW}px)
+                </label>
+                <input
+                  type="range"
+                  min={100}
+                  max={1080}
+                  step={2}
+                  value={windowW}
+                  onChange={(e) => onWindowChange({ x: windowX, y: windowY, w: Number(e.target.value), h: windowH })}
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: '#cbd5e1' }}>
+                  Cutout Height ({windowH}px)
+                </label>
+                <input
+                  type="range"
+                  min={100}
+                  max={1920}
+                  step={2}
+                  value={windowH}
+                  onChange={(e) => onWindowChange({ x: windowX, y: windowY, w: windowW, h: Number(e.target.value) })}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 type PanelProps = {
   form: FormState;
   onChange: (next: FormState) => void;
@@ -437,7 +974,6 @@ export function GenerateConfigFields({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     onChange({ ...form, [key]: value });
-  const profiles = options?.profiles ?? [];
   const voices = options?.voices ?? [];
 
   return (
@@ -487,20 +1023,18 @@ export function GenerateConfigFields({
       <fieldset className="gen-config-group">
         <legend>Video style & Framing</legend>
         <div className="field">
-          <label htmlFor="gc-profile">Style (render preset)</label>
+          <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
           <select id="gc-profile" value={form.render_profile}
             onChange={(e) => set('render_profile', e.target.value)}>
-            <option value="">Server default{options ? '' : '…'}</option>
-            {profiles.map((p) => (
-              <option key={p.name} value={p.name}>
-                {PROFILE_LABELS[p.name] ?? p.name}
+            <option value="">Custom / Default Style (Configured by framing & audio below)</option>
+            {PRODUCTION_STYLES.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
               </option>
             ))}
           </select>
           <div className="hint">
-            Captions, framing/layout, zoom punch-ins and pacing come from the
-            style; the reference-matched style reproduces the reference edit
-            recipe (presentation layout, ducked source audio, word captions).
+            Production styles automatically configure camera zoom punch-ins, audio ducking ratios, and pacing. Framing and captions can still be tailored below.
           </div>
         </div>
         <div className="field">
@@ -538,7 +1072,17 @@ export function GenerateConfigFields({
                     }}
                     onClick={() => set('render_framing', k as FormState['render_framing'])}
                   >
-                    {k === 'centered' ? 'Centered Blur' : k === 'smart' ? 'Smart Reframe' : k === 'full_bleed' ? 'Full Bleed' : k === 'presentation' ? 'Card Inset' : 'Top & Bottom'}
+                    {k === 'centered'
+                      ? 'Centered Blur'
+                      : k === 'smart'
+                      ? 'Smart Reframe'
+                      : k === 'full_bleed'
+                      ? 'Full Bleed'
+                      : k === 'presentation'
+                      ? 'Card Inset'
+                      : k === 'custom_template'
+                      ? '🎨 Custom Frame'
+                      : 'Top & Bottom'}
                   </button>
                 ))}
               </div>
@@ -548,6 +1092,7 @@ export function GenerateConfigFields({
                 {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
                 {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
                 {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
+                {form.render_framing === 'custom_template' && 'Custom background framing template (PNG cutout, GIF, or looping MP4) with designated episode window cutout.'}
               </div>
               <div className="field" style={{ marginTop: 4 }}>
                 <label htmlFor="gc-encoder">Encoder</label>
@@ -562,11 +1107,47 @@ export function GenerateConfigFields({
 
             {/* Visual 9:16 layout wireframe mockup */}
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-              <FramingPreview framing={form.render_framing} />
+              <FramingPreview
+                framing={form.render_framing}
+                windowX={form.bg_window_x ?? 0}
+                windowY={form.bg_window_y ?? 656}
+                windowW={form.bg_window_w ?? 1080}
+                windowH={form.bg_window_h ?? 608}
+                templateThumbnail={form.bg_template_id ? `${API_URL}/templates/${form.bg_template_id}/thumbnail` : undefined}
+              />
               <span style={{ fontSize: 10, color: 'var(--muted, #888)', fontWeight: 600 }}>9:16 Preview</span>
             </div>
           </div>
         </div>
+
+        {form.render_framing === 'custom_template' && (
+          <CustomTemplateManager
+            selectedId={form.bg_template_id}
+            onSelect={(tmpl) => {
+              onChange({
+                ...form,
+                bg_template_id: tmpl.id,
+                bg_window_x: tmpl.default_window.x,
+                bg_window_y: tmpl.default_window.y,
+                bg_window_w: tmpl.default_window.w,
+                bg_window_h: tmpl.default_window.h,
+              });
+            }}
+            windowX={form.bg_window_x ?? 0}
+            windowY={form.bg_window_y ?? 656}
+            windowW={form.bg_window_w ?? 1080}
+            windowH={form.bg_window_h ?? 608}
+            onWindowChange={(coords) => {
+              onChange({
+                ...form,
+                bg_window_x: coords.x,
+                bg_window_y: coords.y,
+                bg_window_w: coords.w,
+                bg_window_h: coords.h,
+              });
+            }}
+          />
+        )}
       </fieldset>
 
       <fieldset className="gen-config-group">

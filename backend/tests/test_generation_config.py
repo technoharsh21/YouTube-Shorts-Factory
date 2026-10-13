@@ -204,6 +204,30 @@ def test_caption_override_flips_the_preset(tmp_path: Path) -> None:
     assert profile_from_settings(s_on).caption_profile.enabled is True
 
 
+def test_custom_template_config_mapping(tmp_path: Path) -> None:
+    from shorts_factory.render.profile import LayoutName, profile_from_settings
+
+    s = make_settings(tmp_path)
+    cfg = GenerationConfig(
+        bg_template_id="tmpl-123",
+        bg_window_x=50,
+        bg_window_y=100,
+        bg_window_w=980,
+        bg_window_h=550,
+    )
+    applied = cfg.apply_to(s)
+    assert applied.render_framing == "custom_template"
+    assert applied.bg_template_id == "tmpl-123"
+    assert applied.bg_window_x == 50
+    assert applied.bg_window_y == 100
+    assert applied.bg_window_w == 980
+    assert applied.bg_window_h == 550
+
+    prof = profile_from_settings(applied)
+    assert prof.layout == LayoutName.CUSTOM_TEMPLATE
+
+
+
 # ── 1. Unit: voice discovery / resolution ────────────────────────────────────
 
 
@@ -724,8 +748,8 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
     try:
         smod._artifact_for = lambda src_id, kind, d, fingerprint=None: FakeArtifact()
         eff_dur = _get_effective_recap_duration(short, cand, deps)
-        # 20.0s + 1.8s = 21.8s
-        assert abs(eff_dur - 21.8) < 0.05
+        # 20.0s + 0.4s = 20.4s
+        assert abs(eff_dur - 20.4) < 0.05
     finally:
         smod._artifact_for = orig_artifact_for
 

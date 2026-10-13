@@ -60,11 +60,17 @@ class GenerationConfig(BaseModel):
     #: Named render preset name (see render/profile.PRESETS): controls
     #: captions, framing/layout, audio ducking and pacing defaults.
     render_profile: str | None = None
-    #: Framing layout strategy (centered, smart, full_bleed, presentation, card, top_bottom).
+    #: Framing layout strategy (centered, smart, full_bleed, presentation, card, top_bottom, custom_template).
     render_framing: Literal[
         "centered", "smart", "full_bleed", "blurred_background",
-        "top_bottom", "presentation", "card"
+        "top_bottom", "presentation", "card", "custom_template"
     ] | None = None
+    #: Custom background framing template UUID and cutout window overrides.
+    bg_template_id: str | None = None
+    bg_window_x: int | None = None
+    bg_window_y: int | None = None
+    bg_window_w: int | None = None
+    bg_window_h: int | None = None
     render_encoder: Literal["cpu", "nvenc", "auto"] | None = None
     #: Explicit caption on/off. Applied ONLY on top of the style: presets
     #: carry their own caption choice; this override wins when set.
@@ -174,6 +180,18 @@ class GenerationConfig(BaseModel):
             update["render_profile"] = self.render_profile
         if self.render_framing is not None:
             update["render_framing"] = self.render_framing
+        elif self.bg_template_id is not None:
+            update["render_framing"] = "custom_template"
+        if self.bg_template_id is not None:
+            update["bg_template_id"] = self.bg_template_id
+        if self.bg_window_x is not None:
+            update["bg_window_x"] = self.bg_window_x
+        if self.bg_window_y is not None:
+            update["bg_window_y"] = self.bg_window_y
+        if self.bg_window_w is not None:
+            update["bg_window_w"] = self.bg_window_w
+        if self.bg_window_h is not None:
+            update["bg_window_h"] = self.bg_window_h
         if self.render_encoder is not None:
             update["render_encoder"] = self.render_encoder
         if self.captions_enabled is not None:

@@ -4,7 +4,26 @@ This file stores details needed by future coding agents.
 
 ## Current baseline
 
-No implementation phase has been completed in this specification package.
+## Universal Autopilot Review Routing & Centralized Release Workflow (2026-10-13)
+
+- **Review Queue State Contract**:
+  - A short is eligible for creator review in the Autopilot Hub if and only if:
+    1. Pipeline status: `s.status = 'completed'` and `s.output_path IS NOT NULL`.
+    2. Physical media exists: `Path(output_path).is_file()`.
+    3. Not yet uploaded: not in `youtube_upload` with `status IN ('uploaded', 'published')`.
+    4. Not actively scheduled: not in `youtube_schedule` with `state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')`.
+    5. Not rejected: `meta.review.status != 'rejected'`.
+  - Even if a short was previously stamped `review.status = 'approved'` through an isolated tool or wizard pass, it remains in the Autopilot review queue until it is actively scheduled or uploaded, preventing un-scheduled approved videos from disappearing into limbo.
+- **Rejection Behavior & File Retention**:
+  - Rejection stamps `meta.review = {"status": "rejected", "reason": reason, "updated_at": timestamp}`.
+  - The rendered output file is intentionally preserved on disk until storage reclamation or manual deletion, enabling review audits or inspection.
+- **Unified Creator Routing**:
+  - In `apps/web/src/components/wizard.tsx`:
+    - When all shorts finish generating, `router.push('/autopilot')` executes automatically if `autoFlow.current` is active.
+    - Manual navigation retains a prominent button `"🚀 Review in Autopilot Hub ({count} ready) →"`.
+    - Step 7 embeds a direct explanation banner with a `"🚀 Review & Schedule in Autopilot →"` action.
+    - The Project Overview table directs completed unreviewed shorts straight to `/autopilot`.
+  - In `/shorts` and `/batches/[id]`, review buttons link straight to `/autopilot`.
 
 ## Storage Management, Artifact Cleanup Utility & Project Deletion Controls (2026-10-12)
 
@@ -260,6 +279,26 @@ No implementation phase has been completed in this specification package.
   - When dramatic styles or tones are detected, the audio mixing pipeline activates high-impact sidechain ducking (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`), preserving voiceover intelligibility over heavy cinematic music and punchy musical surges during speech pauses.
 - **Creator UI Story Archetype Chips (`apps/web/src/components/generate-config.tsx`)**:
   - Interactive chip selector supporting 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with helper descriptions and profile options.
+
+### 9. Custom Background Framing & Template Compositor Engine
+- **Storage & Database Schema (`db/database.py`, `storage/layout.py`, `db/repos.py`)**:
+  - Migration 15 creates `background_templates` table storing template UUIDs, display names, media types (`image`, `video`, `gif`), storage paths, dimensions, alpha transparency flags, and default window coordinates (`1080×608` centered at `Y=656`).
+  - Added `StorageLayout.templates_dir` (`storage/media/templates/`) and `BackgroundTemplateRepository`.
+- **Template Upload & Asset API (`api/template_routes.py`)**:
+  - Endpoints: `POST /templates/upload`, `GET /templates`, `GET /templates/{id}`, `GET /templates/{id}/thumbnail`, `GET /templates/{id}/file`, `DELETE /templates/{id}`.
+  - Probes media dimensions, verifies supported formats, probes for alpha channel (`rgba`, `yuva420p`), and generates 270×480 preview thumbnails with `scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2`.
+- **Smart Layering Compositor Engine (`render/layouts.py`, `render/vertical.py`)**:
+  - Transparent Cutout Frames (Alpha PNG): Composited over the episode video (`[base_bg][fg_video]overlay=win_x:win_y:shortest=1[mid]; [mid][frame]overlay=0:0[v]`) allowing clean decorative frame edges to overlay without clipping.
+  - Solid Media Frames (JPG, Video, GIF): Composited under the episode video (`[bg_asset][fg_video]overlay=win_x:win_y:shortest=1[v]`).
+  - Assets loop seamlessly via `-stream_loop -1` (video/GIF) or `-loop 1` (image).
+  - Dynamic `audio_idx` calculation routes audio tracks accurately when extra video inputs are bound.
+- **Pipeline Integration & Fingerprint Invalidation (`pipeline/shorts.py`, `generation.py`)**:
+  - `_h_render` resolves template from database and populates `RenderConfig` fields (`bg_template_path`, `bg_template_media_type`, `bg_template_has_alpha`, `bg_window_x`, `bg_window_y`, `bg_window_w`, `bg_window_h`).
+  - Included in `RenderConfig.fingerprint()`, ensuring deterministic re-renders on template/coordinate changes and instant artifact reuse when unchanged.
+- **Creator Web UI (`apps/web/src/components/generate-config.tsx`)**:
+  - Added `🎨 Custom Frame Template` to framing options.
+  - Interactive 9:16 wireframe mockup dynamically scales and repositions the episode window cutout preview over the template background.
+  - Implemented `CustomTemplateManager` with gallery card selector, 1-click drag-and-drop uploader, and real-time interactive sliders with quick presets (Centered 16:9, Top Half, Bottom Half, Square Center).
 
 ## Future implementation requirements
 

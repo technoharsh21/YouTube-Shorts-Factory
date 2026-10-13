@@ -1,26 +1,50 @@
 # Project Status
 
 ## Current Phase
-High-Retention Psychological Storytelling Archetypes & Dramatic Director — COMPLETE
+Universal Autopilot Review Routing & Centralized Release Workflow — COMPLETE
 
 ## Current Task
-High-Retention Psychological Storytelling Archetypes & Dramatic Director — COMPLETE:
-1. **Psychological Storytelling Archetype Prompts**:
-   - `karma-downfall-v1.md`: 5-beat emotional arc (Hubris Hook $\rightarrow$ Forbidden Advantage $\rightarrow$ Greed Escalation $\rightarrow$ Chaotic Karma Payoff $\rightarrow$ Seamless Loop Bridge).
-   - `suspense-mystery-v1.md`: 5-beat investigative arc (Concealed Truth Hook $\rightarrow$ Deceptive Surface Illusion $\rightarrow$ Creeping Clues $\rightarrow$ Shocking Revelation Payoff $\rightarrow$ Seamless Loop Bridge).
-   - Dynamic prompt routing across `narration.generate` and `ai.routed_narration`.
-2. **Visual Pacing & Multi-Tier Punch-In Director**:
-   - `semantic_matcher.py`: Staggers punch-in zooms (`1.25x` on Hook and Payoff, `1.15x` on middle action beats, `1.05x` on loop ending).
-   - `story_drama` render profile: 24fps cinema grading, 165 WPM dramatic pacing, 0.4s inter-segment pauses.
-3. **Dynamic Sidechain Ducking**:
-   - `pipeline/shorts.py`: High-impact sidechain compression (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`) for dramatic styles and tones.
-4. **Creator UI Archetype Chips**:
-   - `apps/web/src/components/generate-config.tsx`: Interactive chips for 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy.
-5. **Verification**:
-   - 20 unit tests in `test_production_style.py` passing.
-   - Next.js typecheck passing with 0 errors.
+Universal Autopilot Review Routing & Centralized Release Workflow — COMPLETE:
+1. **Backend Global Review Queue Inclusion & Rejection Lifecycle (`api/autopilot_routes.py`)**:
+   - Upgraded `get_review_queue()` with a single-query SQLite filter retrieving `s.status = 'completed'` AND `s.output_path IS NOT NULL`, excluding shorts with active/published schedules (`youtube_schedule.state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')`) or completed uploads (`youtube_upload.status IN ('uploaded', 'published')`).
+   - Excludes explicitly rejected shorts (`meta.review.status == 'rejected'`).
+   - Verifies physical file existence on disk (`Path(output_path).is_file()`).
+   - `reject_short()` records rejection reason and timestamp in `meta.review`, removing the short from the review queue while preserving local media until storage reclamation or manual deletion.
+   - `approve_and_schedule_short()` approves rich SEO metadata and registers into the YouTube schedule cadence.
+2. **Project Wizard Navigation & Centralized Review Callouts (`apps/web/src/components/wizard.tsx`)**:
+   - Automatically navigates to `/autopilot` upon generation completion (`router.push('/autopilot')`).
+   - Step 6 displays `"🚀 Review in Autopilot Hub ({count} ready) →"`.
+   - Step 7 displays a prominent banner explaining the centralized review hub and provides a direct `"🚀 Review & Schedule in Autopilot →"` action.
+   - Project overview table displays `"Review in Autopilot →"` for completed unreviewed shorts.
+3. **Cross-App Autopilot Links (`apps/web/src/app/shorts/page.tsx`, `apps/web/src/app/batches/[id]/client.tsx`, `apps/web/src/app/autopilot/client.tsx`)**:
+   - The "Awaiting review" toolbar in `/shorts` links directly to `/autopilot`.
+   - Completed batches in `/batches/[id]` provide a 1-click `"🚀 Review in Autopilot →"` button.
+   - Autopilot Hub cards offer video preview player, metadata editing modal, 1-click "Download ⤓", 1-click "Approve & Schedule", and "✕ Reject" with reason prompt modal.
+   - Approving and scheduling a short leaves you directly on the "Needs Review" queue without forcing a tab switch to "Schedule", enabling continuous queue triage.
+4. **Verification & Active Daemons**:
+   - 103 tests passing in targeted pytest suite (including `test_autopilot_review_pipeline.py`, `test_generation_config.py`, `test_template_routes.py`, `test_phase7_review_units.py`, `test_auto_scheduler.py`).
+   - Next.js TypeScript typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
+   - Unified process runner implemented in `scripts/start-all.sh`, `scripts/stop-all.sh`, `scripts/status.sh`, and `scripts/dev.sh`, with convenience npm scripts (`pnpm start:all`, `pnpm stop:all`, `pnpm status`, `pnpm dev:all`).
+   - Resolved YouTube scheduled publishing stuck processing issue:
+     - Added `ScheduleRepository.recover_stale_processing()` to safely transition orphaned `processing` schedules to `retry_wait`.
+     - Integrated automatic recovery into `poll_schedules_once()`.
+     - Updated `handle_schedule_upload()` to allow resuming in-flight uploads without illegal transition errors.
+     - Updated `due_for_verify()` to immediately verify on the first attempt when the scheduled instant has already passed.
+     - Successfully published the 9:30 AM Short: *"Rick and Morty Pilot Recap: The Secret Hidden Inside"* ([https://youtube.com/shorts/zOcv3onWSAI](https://youtube.com/shorts/zOcv3onWSAI)).
+   - Resolved early voice completion & tail silence gap issue:
+     - Reduced `_get_effective_recap_duration()` tail buffer from 1.8s to 0.4s.
+     - Reduced `apply_timing()` artificial end buffer from 1.0–2.5s down to 0.2–0.5s.
+     - Adjusted `_synthesize_segmented_piper()` pause ceiling from 0.18s to 0.30s to prevent segment bunching.
+     - Increased `target_word_budget()` ratio from 90% to 95% of window duration.
+     - Verified with 76 tests passing across `test_generation_config.py` and `test_phase4_units.py`.
+   - All three services actively running as background daemons and verified healthy:
+     - `ssf-api` on `http://127.0.0.1:8750`
+     - `ssf-worker` queue runner
+     - Next.js Web UI on `http://localhost:3000`
 
 ## Previous Phase
+Custom Background Framing & Template Compositor Engine — COMPLETE
+High-Retention Psychological Storytelling Archetypes & Dramatic Director — COMPLETE
 Storage Management, Artifact Cleanup Utility & Project Deletion Controls — COMPLETE
 1. **Storage Management & Artifact Cleanup Backend (`/storage`)**:
    - `GET /storage/stats`: Live disk usage and comprehensive application breakdown into `sources`, `renders`, `narration`, `analysis`, and `temp_and_scratch`, plus reclaimable uploaded shorts count and bytes.

@@ -76,6 +76,18 @@ the active provider explicit.
 
 ## Run (three processes)
 
+### One-Command Unified Startup (Recommended)
+```bash
+pnpm start:all             # Starts API, Worker, and Web UI as background daemons
+pnpm status                # Checks health and PIDs of all three services
+pnpm stop:all              # Gracefully stops all three services
+```
+Or for interactive foreground development in a single terminal (Ctrl+C stops all):
+```bash
+pnpm dev:all
+```
+
+### Manual Individual Commands
 ```bash
 .venv/bin/ssf-api          # http://127.0.0.1:8750  (docs at /docs)
 .venv/bin/ssf-worker       # claims jobs from the persistent queue

@@ -46,6 +46,7 @@ class LayoutName(StrEnum):
     TOP_BOTTOM = "top_bottom"              # foreground top, caption space below
     PRESENTATION = "presentation"          # clean card presentation with header/caption safe zones
     CARD = "card"                          # alias of presentation
+    CUSTOM_TEMPLATE = "custom_template"    # custom user-uploaded background frame/template
 
 
 #: Layouts that render without a reframing plan. SMART additionally requires
@@ -54,6 +55,7 @@ PLANLESS_LAYOUTS = frozenset({
     LayoutName.CENTERED, LayoutName.FULL_BLEED,
     LayoutName.BLURRED_BACKGROUND, LayoutName.TOP_BOTTOM,
     LayoutName.PRESENTATION, LayoutName.CARD,
+    LayoutName.CUSTOM_TEMPLATE,
 })
 
 
@@ -396,6 +398,16 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
                     enabled=caption_override,
                     bottom_margin_px=preset.caption_profile.bottom_margin_px,
                     top_margin_px=preset.caption_profile.top_margin_px))
+        framing_override = getattr(settings, "render_framing", None)
+        if framing_override:
+            try:
+                ov_layout = LayoutName(framing_override)
+                if ov_layout != preset.layout:
+                    from dataclasses import replace
+
+                    preset = replace(preset, layout=ov_layout)
+            except (ValueError, TypeError):
+                pass
         return preset
 
     try:

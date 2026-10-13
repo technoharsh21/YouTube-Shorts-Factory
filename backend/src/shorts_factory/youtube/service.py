@@ -930,7 +930,7 @@ class YouTubeUploadService:
         if schedule is None:
             queue.fail(job.id, f"schedule {schedule_id} not found")
             return
-        if schedule["state"] not in {"scheduled", "retry_wait"}:
+        if schedule["state"] not in {"scheduled", "retry_wait", "processing"}:
             queue.complete(job.id, {
                 "schedule_id": schedule_id,
                 "skipped": True,
@@ -939,11 +939,12 @@ class YouTubeUploadService:
             return
 
         # ---- state: processing ----
-        try:
-            self.schedule_repo.set_state(schedule_id, "processing")
-        except (KeyError, ValueError) as exc:
-            queue.fail(job.id, f"transition error: {exc}")
-            return
+        if schedule["state"] != "processing":
+            try:
+                self.schedule_repo.set_state(schedule_id, "processing")
+            except (KeyError, ValueError) as exc:
+                queue.fail(job.id, f"transition error: {exc}")
+                return
 
         try:
             self._do_schedule_upload(schedule, job, queue)

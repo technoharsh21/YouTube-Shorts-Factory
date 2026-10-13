@@ -558,20 +558,23 @@ export default function Wizard({ projectId }: { projectId: string }) {
     return s && s.status === 'completed' && s.review?.status !== 'approved';
   });
 
-  // Generate → review when every Short reached a terminal state.
+  // Generate → Autopilot review when every Short reached a terminal state.
   useEffect(() => {
     if (phase !== 'generate' || !idsKey) return;
     const ids = idsKey.split(',');
     const list = ids.map((id) => shortsMap[id]).filter(Boolean) as ShortFull[];
     if (list.length === ids.length && list.every((s) => SHORT_DONE.has(s.status))
       && autoFlow.current) {
-      if (reviewable.length > 0) {
-        setPhase('review');
+      if (list.some((s) => s.status === 'completed')) {
+        // Automatically direct creator to central Autopilot "Needs Review" screen
+        router.push('/autopilot');
+      } else if (reviewable.length > 0) {
+        router.push('/autopilot');
       } else if (list.every((s) => s.status === 'completed')) {
         setPhase('done');
       }
     }
-  }, [phase, shortsMap, idsKey, reviewable.length]);
+  }, [phase, shortsMap, idsKey, reviewable.length, router]);
 
   useEffect(() => {
     if (phase !== 'review' || !idsKey) return;
@@ -731,6 +734,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
               render_framing: gen.form.render_framing,
               render_encoder: gen.form.render_encoder,
               captions_enabled: gen.form.captions_enabled,
+              bg_template_id: gen.form.bg_template_id || undefined,
+              bg_window_x: gen.form.bg_window_x,
+              bg_window_y: gen.form.bg_window_y,
+              bg_window_w: gen.form.bg_window_w,
+              bg_window_h: gen.form.bg_window_h,
             },
           },
         );
@@ -1066,6 +1074,19 @@ export default function Wizard({ projectId }: { projectId: string }) {
               <button onClick={() => setPhase('upload')}>
                 New Short — upload a video
               </button>
+              {homeShorts.some((s) => s && s.status === 'completed' && s.review?.status !== 'approved' && s.review?.status !== 'rejected') && (
+                <button
+                  type="button"
+                  onClick={() => router.push('/autopilot')}
+                  style={{
+                    background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                    color: '#fff',
+                    fontWeight: 700,
+                  }}
+                >
+                  🚀 Review Ready Shorts in Autopilot →
+                </button>
+              )}
               <button className="ghost" onClick={() => {
                 void homeSources.refresh();
                 setHomeTick((t) => t + 1);
@@ -1119,13 +1140,19 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         <td><Badge status={s.status} /></td>
                         <td>{s.review ? <Badge status={s.review.status} /> : '—'}</td>
                         <td>
-                          <ActionButton onClick={() => void resumeFromSource(
-                            (Array.isArray(homeSources.data) ? homeSources.data : []).find((x) => x && x.id === s.source_id)
-                            ?? { id: s.source_id, project_id: projectId, filename: 'video', status: '', size_bytes: null, duration_s: null, created_at: s.created_at },
-                            homeShorts,
-                          )}>
-                            Open
-                          </ActionButton>
+                          {s.status === 'completed' && s.review?.status !== 'approved' && s.review?.status !== 'rejected' ? (
+                            <ActionButton onClick={() => router.push('/autopilot')}>
+                              Review in Autopilot →
+                            </ActionButton>
+                          ) : (
+                            <ActionButton onClick={() => void resumeFromSource(
+                              (Array.isArray(homeSources.data) ? homeSources.data : []).find((x) => x && x.id === s.source_id)
+                              ?? { id: s.source_id, project_id: projectId, filename: 'video', status: '', size_bytes: null, duration_s: null, created_at: s.created_at },
+                              homeShorts,
+                            )}>
+                              Open
+                            </ActionButton>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1736,8 +1763,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
             {stepError}
             <div className="btn-row" style={{ marginTop: 14 }}>
               {reviewable.length > 0 && (
-                <button onClick={() => setPhase('review')}>
-                  Proceed to Review ({reviewable.length} ready) →
+                <button
+                  style={{
+                    background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                    color: '#fff',
+                    fontWeight: 700,
+                  }}
+                  onClick={() => router.push('/autopilot')}
+                >
+                  🚀 Review in Autopilot Hub ({reviewable.length} ready) →
                 </button>
               )}
               {failedShorts.length > 0 && (
@@ -1762,6 +1796,41 @@ export default function Wizard({ projectId }: { projectId: string }) {
         {/* ── 7. Review queue ───────────────────────────────────────────── */}
         {phase === 'review' && (
           <Card title={`Step 7 · Review${shortIds.length > 1 ? ` — ${reviewable.length} left` : ''}`}>
+            <div
+              style={{
+                background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(139, 92, 246, 0.12) 100%)',
+                border: '1px solid rgba(59, 130, 246, 0.35)',
+                borderRadius: 'var(--radius)',
+                padding: '12px 16px',
+                marginBottom: 14,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 12,
+              }}
+            >
+              <div>
+                <strong style={{ fontSize: 13, color: 'var(--text)' }}>Centralized Autopilot Review Hub</strong>
+                <p style={{ margin: '3px 0 0', fontSize: 12, color: 'var(--text-2)' }}>
+                  All rendered shorts are reviewed in the central Autopilot Hub with video previews, metadata editing, approval, and 3-per-day release scheduling.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => router.push('/autopilot')}
+                style={{
+                  background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                  color: '#fff',
+                  fontWeight: 700,
+                  fontSize: 12,
+                  padding: '6px 14px',
+                }}
+              >
+                Open Autopilot Review Hub →
+              </button>
+            </div>
+
             {(Array.isArray(failedShorts) ? failedShorts : []).length > 0 && (
               <div className="hint" style={{ color: 'var(--err)', marginBottom: 10 }}>
                 {failedShorts.length} Short(s) failed generation:{' '}
@@ -1817,10 +1886,21 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
                 {stepError}
                 <div className="btn-row" style={{ marginTop: 12, flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => router.push('/autopilot')}
+                    style={{
+                      background: 'linear-gradient(135deg, var(--ok) 0%, #15803d 100%)',
+                      color: '#fff',
+                      fontWeight: 700,
+                    }}
+                  >
+                    🚀 Review &amp; Schedule in Autopilot →
+                  </button>
                   <button onClick={() => void approveShort()}
                     disabled={busy || !allChecked}
                     title={allChecked ? 'Approve this Short' : 'Uncheck anything that looks wrong first'}>
-                    {busy ? 'Working…' : `Approve ✓${reviewable.length > 1 ? ` (${reviewable.length - 1} next)` : ''}`}
+                    {busy ? 'Working…' : `Quick Approve ✓${reviewable.length > 1 ? ` (${reviewable.length - 1} next)` : ''}`}
                   </button>
                   <div className="field" style={{ flex: 1, minWidth: 220, margin: 0 }}>
                     <input type="text" value={changesText}

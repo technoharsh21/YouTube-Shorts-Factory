@@ -282,6 +282,19 @@ export default function BatchDetailClient({ batchId }: { batchId: string }) {
                     Retry failed
                   </button>
                 )}
+                {done > 0 && (
+                  <Link
+                    href="/autopilot"
+                    className="btn sm"
+                    style={{
+                      background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                      color: '#fff',
+                      fontWeight: 700,
+                    }}
+                  >
+                    🚀 Review in Autopilot →
+                  </Link>
+                )}
               </>
             }
           >

@@ -92,6 +92,12 @@ def poll_schedules_once(
         except ValueError:
             pass  # an active job already exists for this key
 
+    # Recover any schedules orphaned in 'processing' by an unclean shutdown
+    recovered = repo.recover_stale_processing(
+        now, stale_after_s=settings.yt_schedule_poll_interval_s)
+    if recovered:
+        log.info("recovered %d stale processing schedule(s) to retry_wait", recovered)
+
     # Upload window open (scheduled_at - lead reached): upload private +
     # publishAt. Retry_wait rows re-enter after the poll-interval throttle.
     for schedule in repo.due_for_upload(

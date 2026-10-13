@@ -1,5 +1,75 @@
 # Changelog
 
+## Unified Service Automation & Process Management (2026-10-13)
+
+- **Unified Runner Scripts (`scripts/start-all.sh`, `scripts/stop-all.sh`, `scripts/status.sh`, `scripts/dev.sh`)**:
+  - `scripts/start-all.sh`: Launches `ssf-api` (FastAPI backend on port 8750), `ssf-worker` (persistent queue runner), and Next.js Web UI (`pnpm web` on port 3000) as background daemons with automated health polling.
+  - `scripts/stop-all.sh`: Gracefully shuts down all services using PID files and fallback process/port detection.
+  - `scripts/status.sh`: Real-time health, PID tracking, and port status display.
+  - `scripts/dev.sh`: Single-terminal interactive runner streaming all 3 processes with clean Ctrl+C trap termination.
+- **NPM / PNPM Automation (`package.json`)**:
+  - Added `pnpm start:all`, `pnpm stop:all`, `pnpm status`, `pnpm dev:all`, `pnpm api`, and `pnpm worker`.
+- **YouTube Scheduled Publishing Stuck Processing Fix (`youtube/schedule.py`, `worker/main.py`, `youtube/service.py`)**:
+  - Added `ScheduleRepository.recover_stale_processing()` to detect and recover orphaned schedules left in `processing` by process restarts, transitioning them to `retry_wait`.
+  - Wired automated recovery into `poll_schedules_once()`.
+  - Updated `handle_schedule_upload()` to allow resuming in-flight uploads when `schedule['state'] == 'processing'` without illegal state transition crashes.
+  - Updated `due_for_verify()` to immediately verify on the first attempt when `scheduled_at_utc <= now`.
+  - Successfully recovered and published the 9:30 AM Short: *"Rick and Morty Pilot Recap: The Secret Hidden Inside"* ([https://youtube.com/shorts/zOcv3onWSAI](https://youtube.com/shorts/zOcv3onWSAI)).
+- **Audio/Video Tail Alignment & Pacing Fix (`pipeline/shorts.py`, `narration/timing.py`, `tts/engine.py`, `narration/generate.py`)**:
+  - Eliminated the 2–3s awkward tail silence gap where voiceover completed before video end.
+  - Reduced `_get_effective_recap_duration()` tail buffer from 1.8s down to 0.4s (ideal audio decay margin).
+  - Reduced `apply_timing()` artificial end buffer from 1.0–2.5s down to 0.2–0.5s so speech spans the video timeline.
+  - Increased `_synthesize_segmented_piper()` pause ceiling from 0.18s to 0.30s to prevent premature speech bunching.
+  - Increased `target_word_budget()` ratio from 90% to 95% of window duration.
+- **Active daemons**:
+  - `ssf-api` (:8750), `ssf-worker`, and Next.js dev server (:3000) started and verified active.
+
+## Universal Autopilot Review Routing & Centralized Release Workflow (2026-10-13)
+
+- **Backend Review Queue Inclusion & Rejection Lifecycle (`api/autopilot_routes.py`)**:
+  - Upgraded `get_review_queue()` to use a single-query SQLite filter retrieving `s.status = 'completed'` AND `s.output_path IS NOT NULL`, excluding shorts with active/published schedules (`youtube_schedule.state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')`) or completed uploads (`youtube_upload.status IN ('uploaded', 'published')`).
+  - Filter excludes explicitly rejected shorts (`meta.review.status == 'rejected'`).
+  - Verifies physical file existence on disk (`Path(output_path).is_file()`), ensuring missing/purged media are skipped cleanly.
+  - `reject_short()` records rejection reason and timestamp in `meta.review`, removing the short from the review queue while preserving local media until storage reclamation or manual deletion.
+  - `approve_and_schedule_short()` approves rich SEO metadata and automatically registers the short into the YouTube publishing schedule according to creator cadence.
+- **Project Wizard Seamless Navigation (`apps/web/src/components/wizard.tsx`)**:
+  - Automatically navigates to `/autopilot` upon rendering completion (`router.push('/autopilot')`).
+  - Step 6 displays `"🚀 Review in Autopilot Hub ({count} ready) →"`.
+  - Step 7 displays a prominent banner explaining the centralized review hub and provides a direct `"🚀 Review & Schedule in Autopilot →"` action.
+  - Project overview table displays `"Review in Autopilot →"` for completed unreviewed shorts.
+- **Cross-App Autopilot Links (`apps/web/src/app/shorts/page.tsx`, `apps/web/src/app/batches/[id]/client.tsx`, `apps/web/src/app/autopilot/client.tsx`)**:
+  - The "Awaiting review" toolbar in `/shorts` links directly to `/autopilot`.
+  - Completed batches in `/batches/[id]` provide a 1-click `"🚀 Review in Autopilot →"` button.
+  - Autopilot Hub cards offer video preview player, metadata editing modal, 1-click "Download ⤓", 1-click "Approve & Schedule", and "✕ Reject" with reason prompt modal.
+  - Persistent Tab Review Experience: Approving and queuing a short into the schedule keeps you directly on the "Needs Review" tab so you can continue reviewing and approving remaining shorts without being switched away to the schedule tab.
+- **Verification**:
+  - 103 tests passing in targeted pytest suite (including `test_autopilot_review_pipeline.py`, `test_generation_config.py`, `test_template_routes.py`, `test_phase7_review_units.py`).
+  - Next.js TypeScript typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
+
+## Custom Background Framing & Template Compositor Engine (2026-10-12)
+
+- **Database Migration & Storage Layout (`db/database.py`, `storage/layout.py`, `db/repos.py`)**:
+  - Implemented SQLite migration 15 creating `background_templates` table storing template UUIDs, display names, media types (`image`, `video`, `gif`), storage paths, dimensions, alpha transparency flags, and default window coordinates (`1080×608` centered at `Y=656`). Bumped `LATEST_SCHEMA_VERSION = 15`.
+  - Added `StorageLayout.templates_dir` (`storage/media/templates/`).
+  - Added typed `BackgroundTemplate` model and `BackgroundTemplateRepository` (create, get, list, delete).
+- **Template Upload & Management API (`api/template_routes.py`, `api/main.py`)**:
+  - `POST /templates/upload`: Validates allowed extensions (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.mp4`, `.webm`), extracts dimensions/alpha via ffprobe, generates preview thumbnails, and persists to template storage.
+  - `GET /templates`, `GET /templates/{id}`, `GET /templates/{id}/thumbnail`, `GET /templates/{id}/file`, `DELETE /templates/{id}`: Full CRUD and asset streaming endpoints. Mounted in `api/main.py`.
+- **FFmpeg Compositor Engine (`render/layouts.py`, `render/vertical.py`, `render/profile.py`)**:
+  - Registered `LayoutName.CUSTOM_TEMPLATE = "custom_template"`.
+  - Implemented Smart Layering: Transparent cutout frames (alpha PNG) sit over the episode video (`[base][fg]overlay=...[mid]; [mid][frame]overlay=0:0[v]`); solid media sit under (`[bg][fg]overlay=...[v]`).
+  - Looping input support: `-stream_loop -1` for looping video/GIF assets, `-loop 1` for static images.
+  - Dynamic audio index calculation (`audio_idx`) preventing stream desync when an additional media asset is bound to the FFmpeg filter graph.
+- **Pipeline & Generation Config Integration (`generation.py`, `config.py`, `pipeline/shorts.py`)**:
+  - Added `bg_template_id`, `bg_window_x`, `bg_window_y`, `bg_window_w`, `bg_window_h` to `GenerationConfig` and `Settings`.
+  - Updated `_h_render` to resolve template from database, populate `RenderConfig`, and automatically invalidate render fingerprints when template or coordinates change.
+- **Creator Web UI (`apps/web/src/components/generate-config.tsx`)**:
+  - Added `🎨 Custom Frame Template` to framing options with live 9:16 wireframe preview mockup.
+  - Implemented `CustomTemplateManager` with gallery card selector, 1-click drag-and-drop uploader, and interactive cutout window placement sliders (X, Y, W, H) with quick presets.
+- **Verification**:
+  - 54 unit tests passing (`test_template_routes.py`, `test_production_style.py`, `test_generation_config.py`).
+  - Frontend TypeScript typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.
+
 ## High-Retention Psychological Storytelling Archetypes & Dramatic Director (2026-10-12)
 
 - **Psychological Storytelling Archetypes (`karma-downfall-v1.md`, `suspense-mystery-v1.md`)**:
@@ -12,8 +82,9 @@
   - Registered `story_drama` render profile in `shorts_factory.render.profile` (24fps cinema grading, 165 WPM dramatic pacing, 0.4s pauses).
 - **Dynamic Audio Punctuation & Sidechain Ducking (`pipeline/shorts.py`)**:
   - When dramatic styles or tones are detected, audio pipeline triggers aggressive sidechain ducking (`ducking_threshold=0.06`, `ducking_ratio=6.0`, `attack=12ms`, `release=200ms`), preserving voiceover intelligibility over heavy cinematic music beds and punchy musical surges during speech pauses.
-- **Creator UI Story Archetype Chips (`apps/web/src/components/generate-config.tsx`)**:
+- **Creator UI Story Archetype Chips & Cleaned Style Dropdown (`apps/web/src/components/generate-config.tsx`)**:
   - Added interactive archetype chips: 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with helper descriptions and profile options.
+  - Filtered out 5 redundant layout presets (`default_shorts`, `captioned_shorts`, `clean_shorts`, `reference_matched`, `production_shorts`) from the Style dropdown to avoid confusing creators who choose framing directly in the Framing Strategy selector below.
 - **Verification**:
   - Added 3 unit tests in `backend/tests/test_production_style.py`; all 20 tests passing.
   - Next.js typecheck (`pnpm --filter @ssf/web typecheck`) passing with 0 errors.

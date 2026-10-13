@@ -71,8 +71,8 @@ def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
-    """Target word count for continuous, full-duration narration (~90% of window)."""
-    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.90))
+    """Target word count for continuous, full-duration narration (~95% of window)."""
+    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.95))
 
 
 def recommended_segment_count(duration_s: float) -> str:

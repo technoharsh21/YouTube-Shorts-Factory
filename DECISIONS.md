@@ -492,3 +492,63 @@ Status: Accepted (2026-10-12)
 4. **Creator UI Story Archetype Controls (`apps/web/src/components/generate-config.tsx`)**:
    - Exposed interactive storytelling archetype chips in generation configuration: 🚀 Viral Hook, ⚖️ Karma & Downfall, 🕵️ Suspense & Mystery, 📖 Story Recap, and ⚡ High Energy with instant contextual explanations for creators.
 
+## ADR-045 — Custom Background Framing & Template Compositor Engine
+Status: Accepted (2026-10-12)
+
+1. **Context & Motivation**:
+   - Creators requested the ability to replace the default blurred 16:9 background with custom brand framing assets, including static artwork (`.png`, `.jpg`, `.webp`), animated GIFs (`.gif`), and looping background videos (`.mp4`, `.webm`).
+   - The original episode video fits inside a designated cutout window on a 9:16 portrait canvas (`1080×1920`), leaving dedicated space above and below for channel branding, episode badges, and burned subtitles.
+
+2. **Smart Layering Architecture (`render/layouts.py`, `render/vertical.py`)**:
+   - **Transparent Cutout Framing (Alpha PNG / WebP)**: The episode video sits behind the frame asset (`[base_bg][fg_video]overlay=win_x:win_y:shortest=1[mid]; [mid][frame]overlay=0:0[v]`). This allows decorative border artwork, rounded corners, and channel graphics to overlay cleanly on top of the episode edges without aliasing or clipping artifacts.
+   - **Solid Background Framing (JPG, Video, GIF)**: The episode video sits on top of the looping background (`[bg_asset][fg_video]overlay=win_x:win_y:shortest=1[v]`).
+   - Video and GIF assets loop seamlessly via `-stream_loop -1` while images use `-loop 1`.
+   - Audio routing dynamically calculates track indices (`audio_idx`) to prevent stream desync when an additional media asset input is bound to the FFmpeg filter graph.
+
+3. **Storage & Metadata Persistence (`db/database.py`, `db/repos.py`, `api/template_routes.py`)**:
+   - Introduced SQLite migration 15 creating `background_templates` table storing template UUIDs, dimensions, MIME media types, alpha detection flags, and default window coordinates (`1080×608` centered at `Y=656`).
+   - Dedicated template API endpoints:
+     - `POST /templates/upload`: Validates allowed extensions, extracts dimensions/alpha via ffprobe, generates preview thumbnails, and persists to `storage/media/templates/`.
+     - `GET /templates`, `GET /templates/{id}`, `GET /templates/{id}/thumbnail`, `GET /templates/{id}/file`, `DELETE /templates/{id}`.
+
+4. **Deterministic Settings & Fingerprint Invalidation (`render/vertical.py`, `generation.py`, `pipeline/shorts.py`)**:
+   - `RenderConfig` captures template path, media type, alpha state, and window coordinates `(x, y, w, h)`.
+   - Included in `RenderConfig.fingerprint()`, ensuring that any changes to templates or window placement immediately invalidate cached renders and trigger deterministic re-renders, while unchanged templates cleanly reuse artifacts.
+
+5. **Creator Web UI (`apps/web/src/components/generate-config.tsx`)**:
+   - Integrated `🎨 Custom Frame Template` into layout selection with an interactive visual preview showing real-time window cutout scaling and placement.
+   - 1-click drag-and-drop template uploader, gallery card selector with alpha badges, and real-time interactive sliders with quick presets (Centered 16:9, Top Half, Bottom Half, Square Center).
+
+## ADR-046 — Universal Autopilot Review Routing & Centralized Release Workflow
+Status: Accepted (2026-10-13)
+
+1. **Context & Motivation**:
+   - Previously, shorts created inside project wizards or batches had fragmented review workflows:
+     - The project wizard had an isolated internal checklist (Step 7) that marked shorts as approved without binding them to the YouTube publishing scheduler.
+     - Shorts could become lost or require navigating project by project to locate.
+   - Creator requirement: Every short created throughout the project, as soon as it finishes rendering, must automatically route to the central Autopilot "Needs Review" screen (`/autopilot`), where the creator can review video previews, adjust metadata, approve & schedule into the daily 3-per-day release queue, or reject with a reason.
+
+2. **Backend Review Queue Inclusion & Rejection Lifecycle (`api/autopilot_routes.py`)**:
+   - `get_review_queue()`:
+     - Single-query SQLite filter retrieving `s.status = 'completed'` AND `s.output_path IS NOT NULL`, excluding shorts with active/published schedules (`youtube_schedule.state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')`) or completed uploads (`youtube_upload.status IN ('uploaded', 'published')`).
+     - Excludes explicitly rejected shorts (`meta.review.status == 'rejected'`).
+     - Verifies physical file existence on disk (`Path(output_path).is_file()`).
+   - `reject_short()`:
+     - Updates `meta.review.status = 'rejected'`, records `meta.review.reason` and timestamp, removing the short from the review queue while preserving local media until storage reclamation or manual deletion.
+   - `approve_and_schedule_short()`:
+     - Validates and enriches SEO metadata, marks review status as `approved`, finds the next available slot based on creator cadence (default: 3/day at 9:30, 14:30, 19:30), and registers in `youtube_schedule`.
+
+3. **Frontend Seamless Routing (`apps/web/src/components/wizard.tsx`, `apps/web/src/app/autopilot/client.tsx`)**:
+   - **Project Wizard**:
+     - When all shorts in `phase === 'generate'` finish, immediately navigates to `/autopilot` via `router.push('/autopilot')`.
+     - Step 6 displays `"🚀 Review in Autopilot Hub ({count} ready) →"`.
+     - Step 7 displays a prominent banner explaining the centralized hub and provides a direct `"🚀 Review & Schedule in Autopilot →"` action.
+     - Project overview table displays `"Review in Autopilot →"` for completed unreviewed shorts.
+   - **Shorts & Batches Pages**:
+     - The "Awaiting review" toolbar in `/shorts` links directly to `/autopilot`.
+     - Completed batches in `/batches/[id]` provide a 1-click `"🚀 Review in Autopilot →"` button.
+   - **Autopilot Hub**:
+     - Card preview player, metadata editing modal, 1-click "Download ⤓", 1-click "Approve & Schedule", and "✕ Reject" with reason prompt modal.
+
+
+

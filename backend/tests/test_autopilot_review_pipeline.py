@@ -236,3 +236,106 @@ def test_autopilot_cadence_config(test_setup: tuple[TestClient, Settings]) -> No
     ov = ov_res.json()
     assert ov["daily_target"] == 4
     assert ov["timezone"] == "UTC"
+
+
+def test_autopilot_review_rejection_flow(test_setup: tuple[TestClient, Settings], tmp_path: Path) -> None:
+    client, settings = test_setup
+    from shorts_factory.db.database import Database
+    db = Database(settings.db_path)
+    proj_repo = ProjectRepository(db)
+    p_dir = tmp_path / "media" / "projects" / "p_reject"
+    p_dir.mkdir(parents=True, exist_ok=True)
+    p = proj_repo.create("Rejection Test Series", str(p_dir), settings={"autopilot": 1})
+
+    src_repo = SourceVideoRepository(db)
+    dummy_source_file = tmp_path / "Episode_Reject.mp4"
+    dummy_source_file.write_bytes(b"dummy")
+    src = src_repo.register(
+        project_id=p.id,
+        filename="Episode_Reject.mp4",
+        storage_path=str(dummy_source_file),
+        media_info={"duration_s": 600.0},
+    )
+
+    renders_dir = tmp_path / "media" / "projects" / p.id / "renders"
+    renders_dir.mkdir(parents=True, exist_ok=True)
+    out_file = renders_dir / "short_reject_01.mp4"
+    out_file.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42" + b"\x00" * 2000)
+
+    from datetime import UTC, datetime
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.db.repos import CandidateRepository, CandidateRunRepository
+
+    run = CandidateRunRepository(db).create(
+        project_id=p.id,
+        source_id=src.id,
+        source_sha256="b" * 64,
+        requirements={"count": 1},
+        requirements_fingerprint="req_fp_reject",
+    )
+    cand = Candidate(
+        candidate_id="cand_rej_01",
+        run_id=run["id"],
+        project_id=p.id,
+        source_id=src.id,
+        source_sha256="b" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_rej"],
+        text="Sample candidate text",
+        generation_method="transcript_window",
+        generation_config={},
+        source_analysis_version={},
+        created_at=datetime(2024, 1, 1, tzinfo=UTC),
+        status="selected",
+        final_score=0.9,
+        rank=1,
+    )
+    CandidateRepository(db).insert_many([cand])
+
+    short_repo = ShortRepository(db)
+    short = short_repo.create(
+        project_id=p.id,
+        source_id=src.id,
+        candidate_id=cand.candidate_id,
+        run_id=run["id"],
+        requirements={"title": "Short To Reject", "short_type": "highlight", "language": "en"},
+    )
+    short_id = short["id"]
+    with db.connect() as conn:
+        conn.execute("UPDATE shorts SET status = 'completed' WHERE id = ?", (short_id,))
+    short_repo.set_stage_output(
+        short_id,
+        output_path=str(out_file),
+        meta={"title": "Short To Reject", "review": {"status": "ready_for_review"}},
+    )
+
+    # 1. Short is in review queue
+    q_res = client.get("/autopilot/review-queue")
+    assert q_res.status_code == 200
+    items = q_res.json()
+    assert any(it["id"] == short_id for it in items)
+
+    # 2. Reject short with custom reason
+    rej_res = client.post(
+        f"/autopilot/review-queue/{short_id}/reject",
+        json={"reason": "Audio desync in climax"},
+    )
+    assert rej_res.status_code == 200
+    rej_data = rej_res.json()
+    assert rej_data["ok"] is True
+    assert rej_data["review_status"] == "rejected"
+    assert rej_data["reason"] == "Audio desync in climax"
+
+    # 3. Short is now removed from review queue
+    q_res_after = client.get("/autopilot/review-queue")
+    assert q_res_after.status_code == 200
+    assert not any(it["id"] == short_id for it in q_res_after.json())
+
+    # 4. Verified in DB: meta contains review.status = 'rejected'
+    db_short = short_repo.get(short_id)
+    assert db_short is not None
+    assert db_short["meta"]["review"]["status"] == "rejected"
+    assert db_short["meta"]["review"]["reason"] == "Audio desync in climax"
+

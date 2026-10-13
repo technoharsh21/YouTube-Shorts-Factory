@@ -306,6 +306,21 @@ class ScheduleRepository:
         return [s for r in rows
                 if (s := self.get(r["id"])) is not None]
 
+    def recover_stale_processing(
+        self, now: datetime.datetime, *, stale_after_s: float = 60.0
+    ) -> int:
+        """Recover schedules left in 'processing' by an unclean shutdown or crash.
+
+        Transitions them to 'retry_wait' so due_for_upload can re-arm them."""
+        cutoff = utc_iso(now - datetime.timedelta(seconds=stale_after_s))
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE youtube_schedule SET state = 'retry_wait', updated_at = ?"
+                " WHERE state = 'processing' AND updated_at <= ?",
+                (utc_iso(now), cutoff),
+            )
+            return cur.rowcount
+
     def due_for_upload(
         self, now: datetime.datetime, lead_s: int, *,
         retry_throttle_s: float = 60.0, limit: int = 20,
@@ -346,7 +361,7 @@ class ScheduleRepository:
                 "SELECT id FROM youtube_schedule"
                 " WHERE state = 'awaiting_publish'"
                 " AND verify_attempts < ?"
-                " AND scheduled_at_utc <= ? AND updated_at <= ?"
+                " AND scheduled_at_utc <= ? AND (verify_attempts = 0 OR updated_at <= ?)"
                 " ORDER BY scheduled_at_utc, id LIMIT ?",
                 (max_attempts, utc_iso(now), floor_iso, limit),
             ).fetchall()

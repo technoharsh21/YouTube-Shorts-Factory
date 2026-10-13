@@ -487,6 +487,11 @@ def generation_config_options() -> dict[str, Any]:
             "narration_audio_volume": s.narration_audio_volume,
             "ai_director_enabled": s.ai_director_enabled,
             "output_language": "en",
+            "bg_template_id": s.bg_template_id or "",
+            "bg_window_x": s.bg_window_x if s.bg_window_x is not None else 0,
+            "bg_window_y": s.bg_window_y if s.bg_window_y is not None else 656,
+            "bg_window_w": s.bg_window_w if s.bg_window_w is not None else 1080,
+            "bg_window_h": s.bg_window_h if s.bg_window_h is not None else 608,
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }

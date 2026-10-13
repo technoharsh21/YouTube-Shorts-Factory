@@ -147,6 +147,15 @@ class ShortDeps:
     # Optional handle for the batch-progress sync (ShortRunner._sync_batch).
     # Tests that never touch batches may omit it.
     db: Any = None
+    templates: Any = None
+
+    def get_templates(self) -> Any | None:
+        if self.templates is not None:
+            return self.templates
+        if self.db is not None:
+            from ..db.repos import BackgroundTemplateRepository
+            return BackgroundTemplateRepository(self.db)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -238,7 +247,7 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
 def _get_effective_recap_duration(
     short: dict[str, Any], candidate: Candidate, deps: ShortDeps
 ) -> float:
-    """Adapt the Short duration to the real narration audio + 1.8s buffer when narration exists.
+    """Adapt the Short duration to the real narration audio + 0.4s buffer when narration exists.
 
     Eliminates non-voice silent video tails when narration completes early.
     For un-narrated shorts (original audio only or no TTS), returns the full candidate duration.
@@ -257,7 +266,7 @@ def _get_effective_recap_duration(
                 tts_dur_s = None
 
     if tts_dur_s is not None and tts_dur_s > 0:
-        return min(candidate.duration_s, round(tts_dur_s + 1.8, 3))
+        return min(candidate.duration_s, round(tts_dur_s + 0.4, 3))
     return candidate.duration_s
 
 
@@ -1391,10 +1400,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "top_bottom": LayoutName.TOP_BOTTOM,
                 "presentation": LayoutName.PRESENTATION,
                 "card": LayoutName.CARD,
+                "custom_template": LayoutName.CUSTOM_TEMPLATE,
             }
 
             def _resolve_shot_layout(crop_val: str, prof_l: LayoutName) -> LayoutName:
-                if prof_l in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND):
+                if prof_l in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND, LayoutName.CUSTOM_TEMPLATE):
                     return prof_l
                 if prof_l is LayoutName.SMART or crop_val == "smart":
                     return LayoutName.SMART
@@ -1447,6 +1457,46 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     framing_meta: dict[str, Any] = {}
     if wants_smart:
         plan, framing_meta = _smart_plan(job, short, candidate, source, deps)
+
+    # Custom background framing template (opt-in)
+    layout_to_render = profile.layout
+    short_meta = short.get("meta") or {}
+    gen_cfg = short_meta.get("generation_config") or {}
+    template_id = getattr(deps.settings, "bg_template_id", None) or gen_cfg.get("bg_template_id")
+    template_repo = deps.get_templates()
+
+    if (profile.layout is LayoutName.CUSTOM_TEMPLATE or template_id) and template_repo and template_id:
+        tmpl = template_repo.get(template_id)
+        if tmpl and tmpl.storage_path and Path(tmpl.storage_path).is_file():
+            win_x = getattr(deps.settings, "bg_window_x", None)
+            if win_x is None:
+                win_x = gen_cfg.get("bg_window_x", tmpl.window_x)
+            win_y = getattr(deps.settings, "bg_window_y", None)
+            if win_y is None:
+                win_y = gen_cfg.get("bg_window_y", tmpl.window_y)
+            win_w = getattr(deps.settings, "bg_window_w", None)
+            if win_w is None:
+                win_w = gen_cfg.get("bg_window_w", tmpl.window_w)
+            win_h = getattr(deps.settings, "bg_window_h", None)
+            if win_h is None:
+                win_h = gen_cfg.get("bg_window_h", tmpl.window_h)
+
+            render_cfg = dataclasses.replace(
+                render_cfg,
+                bg_template_path=Path(tmpl.storage_path),
+                bg_template_media_type=tmpl.media_type,
+                bg_template_has_alpha=bool(tmpl.has_alpha),
+                bg_window_x=int(win_x),
+                bg_window_y=int(win_y),
+                bg_window_w=int(win_w),
+                bg_window_h=int(win_h),
+            )
+            layout_to_render = LayoutName.CUSTOM_TEMPLATE
+            framing_meta["framing"] = "custom_template"
+            framing_meta["bg_template_id"] = template_id
+        else:
+            log.warning("template %s not found or missing file, falling back to centered", template_id)
+            layout_to_render = LayoutName.CENTERED
 
     # Phase 6: burned captions (opt-in). When enabled the ASS sidecar MUST
     # exist — rendering uncaptioned under captions_enabled=true would
@@ -1540,7 +1590,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             plan=plan,
             subtitle_ass_path=caption_ass,
             subtitle_font_dir=deps.settings.caption_font_dir or None,
-            layout=profile.layout,
+            layout=layout_to_render,
             shots=director_shots,
         )
     except RenderError as exc:

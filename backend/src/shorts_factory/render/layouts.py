@@ -74,6 +74,27 @@ def build_filter_graph(
             f"[bgblur][fgs]overlay=(W-w)/2:0{tail}"
         )
 
+    if layout is LayoutName.CUSTOM_TEMPLATE:
+        win_x = cfg.bg_window_x
+        win_y = cfg.bg_window_y
+        win_w = cfg.bg_window_w or w
+        win_h = cfg.bg_window_h or int(win_w * 9 / 16)
+        if cfg.bg_template_has_alpha:
+            # Alpha cutout frame: foreground video placed onto base, template overlayed on top
+            return (
+                f"color=c=black:s={w}x{h}[base];"
+                f"[0:v]{pre}scale={win_w}:{win_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={win_w}:{win_h}[fg];"
+                f"[1:v]scale={w}:{h}:flags=lanczos[frame];"
+                f"[base][fg]overlay={win_x}:{win_y}:shortest=1[mid];"
+                f"[mid][frame]overlay=0:0{tail}"
+            )
+        # Solid image / video / gif background: template scaled to canvas, video overlaid in window
+        return (
+            f"[1:v]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}[bg];"
+            f"[0:v]{pre}scale={win_w}:{win_h}:force_original_aspect_ratio=increase:flags=lanczos,crop={win_w}:{win_h}[fg];"
+            f"[bg][fg]overlay={win_x}:{win_y}:shortest=1{tail}"
+        )
+
     raise ValueError(f"unsupported layout: {layout!r}")
 
 
