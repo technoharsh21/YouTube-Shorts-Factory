@@ -1615,21 +1615,24 @@ def _metadata_response(short: dict[str, Any]) -> MetadataResponse:
     prov = meta.get("metadata") or {}
     state = str(prov.get("state")
                 or ("manual" if meta.get("title") else "none"))
+    error_msg = prov.get("error")
     job_state: str | None = None
     if prov.get("job_id"):
         job = _queue.get_job(str(prov["job_id"]))
         if job is not None:
             job_state = job.status.value.lower()
-            if state == "queued" and job_state == "failed":
-                # Stale queued-marker (worker died mid-job): say so.
-                state = "error"
+            if job_state == "failed":
+                if state == "queued":
+                    state = "error"
+                if not error_msg:
+                    error_msg = job.error
     return MetadataResponse(
         title=meta.get("title"),
         description=meta.get("description"),
         tags=list(meta.get("tags") or []),
         pinned_comment=meta.get("pinned_comment"),
         state=state,
-        error=prov.get("error"),
+        error=error_msg,
         provider=prov.get("provider"),
         model=prov.get("model"),
         prompt_id=prov.get("prompt_id"),

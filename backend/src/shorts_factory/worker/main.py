@@ -59,7 +59,7 @@ from ..youtube import (
 )
 from ..youtube.fake import make_youtube_client
 from ..youtube.keystore import TokenKeyStore
-from ..youtube.schedule import now_utc
+from ..youtube.schedule import now_utc, parse_utc
 
 log = get_logger("worker.main")
 
@@ -67,7 +67,7 @@ log = get_logger("worker.main")
 def poll_schedules_once(
     service: YouTubeUploadService, settings: Settings
 ) -> int:
-    """One scheduler tick: enqueue jobs for schedules that are due.
+    """One scheduler tick: enqueue jobs for schedules and direct uploads that are due or pending.
 
     The persistent job queue has NO notion of delayed jobs — enqueueing
     here is what keeps it the ONLY queue/scheduler (ADR-021: worker-side
@@ -92,22 +92,75 @@ def poll_schedules_once(
         except ValueError:
             pass  # an active job already exists for this key
 
-    # Recover any schedules orphaned in 'processing' by an unclean shutdown
+    # 1. Check YouTube channel connection status
+    conn = service.conn_repo.get()
+    is_connected = bool(conn and conn.get("status") == "connected")
+
+    # 2. Recover any schedules orphaned in 'processing' by an unclean shutdown
     recovered = repo.recover_stale_processing(
         now, stale_after_s=settings.yt_schedule_poll_interval_s)
     if recovered:
         log.info("recovered %d stale processing schedule(s) to retry_wait", recovered)
 
-    # Upload window open (scheduled_at - lead reached): upload private +
+    # 3. Recover any schedules that failed due to transient offline / network / connection errors
+    recovered_transient = repo.recover_transient_failures(now, connection_active=is_connected)
+    if recovered_transient:
+        log.info(
+            "recovered %d transient offline / pending schedule(s) to retry_wait/awaiting_publish",
+            recovered_transient,
+        )
+
+    # 4. If connected, reset any overdue awaiting_publish schedules that
+    # exhausted verify attempts while offline
+    if is_connected and hasattr(repo, "reset_exhausted_overdue_verifications"):
+        reset_verifies = repo.reset_exhausted_overdue_verifications(
+            now, settings.yt_schedule_verify_max_attempts
+        )
+        if reset_verifies:
+            log.info(
+                "reset verify attempts for %d overdue awaiting_publish schedule(s)",
+                reset_verifies,
+            )
+
+    # 5. Check for any direct uploads stalled in pending/uploading without an active queue job
+    if is_connected and hasattr(service.upload_repo, "list_pending_stale"):
+        for stale_upload in service.upload_repo.list_pending_stale():
+            if stale_upload.get("status") == "uploading":
+                with contextlib.suppress(Exception):
+                    service.upload_repo.set_status(stale_upload["id"], "pending")
+            try:
+                service.queue.enqueue(
+                    "youtube.upload",
+                    {"upload_id": stale_upload["id"]},
+                    idempotency_key=f"youtube:upload:{stale_upload['id']}",
+                    max_attempts=settings.yt_upload_max_attempts,
+                )
+                enqueued += 1
+                log.info(
+                    "re-enqueued pending direct upload %s for short %s",
+                    stale_upload["id"],
+                    stale_upload.get("short_id"),
+                )
+            except ValueError:
+                pass
+
+    # 6. Upload window open (scheduled_at - lead reached): upload private +
     # publishAt. Retry_wait rows re-enter after the poll-interval throttle.
     for schedule in repo.due_for_upload(
         now, settings.yt_schedule_lead_s,
         retry_throttle_s=settings.yt_schedule_poll_interval_s,
     ):
+        scheduled_dt = parse_utc(schedule["scheduled_at_utc"])
+        if now >= scheduled_dt:
+            log.info(
+                "enqueuing overdue pending upload for schedule %s (was scheduled at %s)",
+                schedule["id"],
+                schedule["scheduled_at_utc"],
+            )
         _enqueue("youtube.schedule_upload", str(schedule["id"]),
                  f"schedule:{schedule['id']}:upload", 3)
 
-    # Verification due (scheduled instant passed, interval throttled,
+    # 7. Verification due (scheduled instant passed, interval throttled,
     # attempt budget not exhausted): one 1-unit videos.list per tick.
     for schedule in repo.due_for_verify(
         now, settings.yt_schedule_verify_interval_s,

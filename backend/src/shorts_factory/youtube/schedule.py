@@ -75,7 +75,7 @@ TERMINAL_SCHEDULE_STATES: frozenset[ScheduleState] = frozenset(
 SCHEDULE_TRANSITIONS: dict[ScheduleState, frozenset[ScheduleState]] = {
     "scheduled": frozenset({"processing", "cancelled", "failed"}),
     "processing": frozenset(
-        {"awaiting_publish", "retry_wait", "failed", "cancelled"}),
+        {"awaiting_publish", "published", "retry_wait", "failed", "cancelled"}),
     "retry_wait": frozenset({"processing", "cancelled", "failed"}),
     "awaiting_publish": frozenset(
         {"published", "cancelled", "failed", "awaiting_publish"}),
@@ -318,6 +318,84 @@ class ScheduleRepository:
                 "UPDATE youtube_schedule SET state = 'retry_wait', updated_at = ?"
                 " WHERE state = 'processing' AND updated_at <= ?",
                 (utc_iso(now), cutoff),
+            )
+            return cur.rowcount
+
+    def recover_transient_failures(
+        self, now: datetime.datetime, *, connection_active: bool = False
+    ) -> int:
+        """Recover schedules that failed due to transient offline or network errors.
+
+        Transitions them to 'retry_wait' (or 'awaiting_publish' if already uploaded)
+        so due_for_upload or due_for_verify can re-arm them once network connectivity
+        and YouTube authentication are restored."""
+        with self._db.connect() as conn:
+            if connection_active:
+                cur1 = conn.execute(
+                    "UPDATE youtube_schedule SET state = 'awaiting_publish',"
+                    " verify_attempts = 0, updated_at = ?"
+                    " WHERE state = 'failed' AND youtube_video_id IS NOT NULL"
+                    "   AND (error_kind IN ('network', 'youtube_server', 'auth')"
+                    "        OR failure_reason LIKE '%unreachable%'"
+                    "        OR failure_reason LIKE '%URLError%'"
+                    "        OR failure_reason LIKE '%Temporary failure in name resolution%'"
+                    "        OR failure_reason LIKE '%not connected%')"
+                    "   AND NOT EXISTS ("
+                    "       SELECT 1 FROM youtube_schedule ys2"
+                    "       WHERE ys2.short_id = youtube_schedule.short_id"
+                    "         AND ys2.version_number = youtube_schedule.version_number"
+                    "         AND ys2.state IN ('scheduled', 'processing', 'retry_wait',"
+                    "                           'awaiting_publish')"
+                    "   )",
+                    (utc_iso(now),),
+                )
+                cur2 = conn.execute(
+                    "UPDATE youtube_schedule SET state = 'retry_wait', updated_at = ?"
+                    " WHERE state = 'failed'"
+                    "   AND (youtube_video_id IS NULL OR youtube_video_id = '')"
+                    "   AND (error_kind IN ('network', 'youtube_server', 'auth')"
+                    "        OR failure_reason LIKE '%unreachable%'"
+                    "        OR failure_reason LIKE '%URLError%'"
+                    "        OR failure_reason LIKE '%Temporary failure in name resolution%'"
+                    "        OR failure_reason LIKE '%not connected%')"
+                    "   AND NOT EXISTS ("
+                    "       SELECT 1 FROM youtube_schedule ys2"
+                    "       WHERE ys2.short_id = youtube_schedule.short_id"
+                    "         AND ys2.version_number = youtube_schedule.version_number"
+                    "         AND ys2.state IN ('scheduled', 'processing', 'retry_wait',"
+                    "                           'awaiting_publish')"
+                    "   )",
+                    (utc_iso(now),),
+                )
+                return cur1.rowcount + cur2.rowcount
+            else:
+                cur = conn.execute(
+                    "UPDATE youtube_schedule SET state = 'retry_wait', updated_at = ?"
+                    " WHERE state = 'failed' AND (error_kind IN ('network', 'youtube_server')"
+                    "        OR failure_reason LIKE '%unreachable%'"
+                    "        OR failure_reason LIKE '%URLError%'"
+                    "        OR failure_reason LIKE '%Temporary failure in name resolution%')"
+                    "   AND NOT EXISTS ("
+                    "       SELECT 1 FROM youtube_schedule ys2"
+                    "       WHERE ys2.short_id = youtube_schedule.short_id"
+                    "         AND ys2.version_number = youtube_schedule.version_number"
+                    "         AND ys2.state IN ('scheduled', 'processing', 'retry_wait',"
+                    "                           'awaiting_publish')"
+                    "   )",
+                    (utc_iso(now),),
+                )
+                return cur.rowcount
+
+    def reset_exhausted_overdue_verifications(
+        self, now: datetime.datetime, max_attempts: int
+    ) -> int:
+        """Reset verify_attempts for awaiting_publish schedules whose scheduled time has passed."""
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE youtube_schedule SET verify_attempts = 0, updated_at = ?"
+                " WHERE state = 'awaiting_publish' AND scheduled_at_utc <= ?"
+                "   AND verify_attempts >= ?",
+                (utc_iso(now), utc_iso(now), max_attempts),
             )
             return cur.rowcount
 

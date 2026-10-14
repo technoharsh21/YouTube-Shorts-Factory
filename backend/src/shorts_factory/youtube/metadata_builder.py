@@ -248,13 +248,15 @@ def is_placeholder_title(title: str | None) -> bool:
         "Short", "short 123", "Short #1", "Short #00d343", "Short #d11575e5"
         "Avengers Assemble S01E16 #00d343" (contains raw hex hash suffix)
         "Episode 00d343"
-        "Untitled", "Draft", "Highlight"
+        "Untitled", "Draft", "Highlight", "Video", "Clip", "Scene"
+        "Rick and Morty S01E01 Pilot Clip", "Rick and Morty Clip", "Pilot Clip"
+        "Popular Dialogue #2", "Action Scene #1", "Comedy Moment #3"
     """
     if not title or not title.strip():
         return True
     t = title.strip()
     low = t.lower()
-    if low in ("short", "untitled", "draft", "episode", "highlight", "video"):
+    if low in ("short", "untitled", "draft", "episode", "highlight", "video", "clip", "scene"):
         return True
     if re.match(r"^short([\s_#-]*\d+)?$", low):
         return True
@@ -262,10 +264,36 @@ def is_placeholder_title(title: str | None) -> bool:
         return True
     if re.match(r"^episode\s*[a-f0-9]{4,12}$", low):
         return True
+    # Slot/recipe generic titles like "Popular Dialogue #2", "Action Scene #1", "Funny Moment 3"
+    if re.match(r"^(popular dialogue|dialogue|action scene|comedy clip|comedy scene|viral hook|moment|scene|clip)\s*#?\d*$", low):
+        return True
+    # Generic show + clip/scene pattern, e.g. "Rick and Morty S01E01 Pilot Clip"
+    if re.search(r"\b(s\d{1,2}e\d{1,2}(\s+pilot)?\s+(clip|scene)|pilot\s+(clip|scene)|(episode\s+)?clip\s*#?\d*|(episode\s+)?scene\s*#?\d*)$", low):
+        if ":" not in t and "|" not in t and "!" not in t and "?" not in t:
+            return True
+    if low.endswith(" clip") or low.endswith(" scene"):
+        if ":" not in t and "|" not in t and "!" not in t and "?" not in t:
+            return True
     # Ends with raw hex ID like " #00d343" or " #d11575e5"
     if re.search(r"#[a-f0-9]{6,8}$", t, flags=re.IGNORECASE):
         return True
     return False
+
+
+def is_placeholder_description(text: str | None) -> bool:
+    """Return True if description is a robotic, generic template snippet."""
+    if not text or not text.strip():
+        return True
+    low = text.strip().lower()
+    robotic_phrases = (
+        "watch a moment from the",
+        "watch a dramatic moment from",
+        "this short video features a scene from the pilot",
+        "this short video features a brief excerpt",
+        "features a scene directly from the series premiere",
+        "features a scene directly from the pilot",
+    )
+    return any(p in low for p in robotic_phrases)
 
 
 def clean_headline_snippet(text: str, max_len: int = 50) -> str:
@@ -465,12 +493,14 @@ def build_youtube_upload_metadata(
         ai_meta.get("description")
         and str(ai_meta["description"]).strip()
         and not contains_non_latin(str(ai_meta["description"]))
+        and not is_placeholder_description(str(ai_meta["description"]))
     ):
         final_description = str(ai_meta["description"])
     elif (
         meta.get("description") is not None
         and str(meta.get("description")) != ""
         and not contains_non_latin(str(meta.get("description")))
+        and not is_placeholder_description(str(meta.get("description")))
     ):
         final_description = str(meta["description"])
     else:
@@ -676,8 +706,24 @@ def enrich_short_metadata(
         if settings and getattr(settings, "ai_provider", "none") not in ("none", ""):
             narration = meta.get("narration") or {}
             narration_text = str(narration.get("full_text") or meta.get("script") or "").strip()
+            cand_text = ""
+            if short.get("candidate_id") and db:
+                try:
+                    cand = CandidateRepository(db).get(short["candidate_id"])
+                    if cand and cand.text:
+                        cand_text = str(cand.text).strip()
+                except Exception:
+                    pass
+
             if not narration_text:
-                narration_text = f"Series: {series_name}. Hook: {hook}. Story: {story_arc}. Payoff: {payoff}. Ending: {ending}."
+                if cand_text:
+                    narration_text = f"Series: {series_name}\nSpoken Dialogue:\n{cand_text}"
+                elif hook or story_arc or payoff:
+                    narration_text = f"Series: {series_name}. Hook: {hook}. Story: {story_arc}. Payoff: {payoff}. Ending: {ending}."
+                else:
+                    narration_text = f"Series: {series_name}. Episode Highlight."
+
+            transcript_text = cand_text or f"Series: {series_name}\n{hook}"
 
             if narration_text.strip():
                 try:
@@ -697,12 +743,12 @@ def enrich_short_metadata(
                         tone="dramatic",
                         duration_s=duration_s,
                         narration_text=narration_text,
-                        transcript_text=f"Series: {series_name}\n{hook}",
+                        transcript_text=transcript_text,
                         max_retries=1,
                     )
                     if not title or is_placeholder_title(title):
                         title = draft.title
-                    if not description or contains_non_latin(description):
+                    if not description or contains_non_latin(description) or is_placeholder_description(description):
                         description = draft.description
                     if not tags:
                         tags = list(draft.tags)
@@ -728,7 +774,7 @@ def enrich_short_metadata(
                 story_arc=story_arc,
             )
 
-    if not description or contains_non_latin(description):
+    if not description or contains_non_latin(description) or is_placeholder_description(description):
         description = generate_youtube_description(
             title=title,
             series_title=series_name,

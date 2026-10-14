@@ -276,8 +276,11 @@ class YouTubeUploadService:
             except YouTubeApiError as exc:
                 if exc.kind in ("auth", "token_refresh"):
                     self.conn_repo.set_disconnected()
+                    raise YouTubeApiError(
+                        f"token refresh failed: {exc}", kind="token_refresh") from exc
+                # For network or server errors, preserve the original kind so it remains retryable
                 raise YouTubeApiError(
-                    f"token refresh failed: {exc}", kind="token_refresh") from exc
+                    f"token refresh failed: {exc}", kind=exc.kind) from exc
             expires_at = _iso_offset(seconds=tokens.expires_in)
             new_cred = {
                 "access_token": tokens.access_token,
@@ -1002,6 +1005,20 @@ class YouTubeUploadService:
 
         token = self.get_access_token()
 
+        now_dt = now_utc()
+        scheduled_dt = parse_utc(schedule["scheduled_at_utc"])
+        is_past_due = now_dt >= scheduled_dt
+
+        # If schedule is in the future, upload as private with publishAt set.
+        # If schedule is overdue (e.g. system was powered off during scheduled time),
+        # upload with target privacy status and NO publishAt (YouTube rejects past publishAt).
+        if is_past_due:
+            upload_publish_at = None
+            upload_privacy = schedule.get("privacy_status") or "public"
+        else:
+            upload_publish_at = schedule["scheduled_at_utc"]
+            upload_privacy = "private"
+
         # ---- create-or-reuse upload record (idempotent per schedule) ----
         upload_record = self.upload_repo.get_by_fingerprint(
             self._schedule_upload_fingerprint(schedule))
@@ -1018,7 +1035,7 @@ class YouTubeUploadService:
                 description=schedule["description"],
                 tags=list(schedule["tags"]) if schedule["tags"] else [],
                 category_id=schedule["category_id"],
-                privacy_status="private",  # always private; publishAt flips later
+                privacy_status=upload_privacy,
                 self_declared_made_for_kids=schedule.get(
                     "self_declared_made_for_kids"),
                 video_checksum_sha256=current_checksum,
@@ -1033,7 +1050,7 @@ class YouTubeUploadService:
             job=job,
             queue=queue,
             video_path=video_path,
-            publish_at=schedule["scheduled_at_utc"],
+            publish_at=upload_publish_at,
         )
 
         # ---- commit ----
@@ -1181,9 +1198,16 @@ class YouTubeUploadService:
         video_id = upload_record.get("youtube_video_id")
         if video_id:
             self.schedule_repo.set_video_id(schedule["id"], str(video_id))
-        self.schedule_repo.set_state(
-            schedule["id"], "awaiting_publish",
-            failure_reason=None, error_kind=None)
+
+        now_dt = now_utc()
+        scheduled_dt = parse_utc(schedule["scheduled_at_utc"])
+        if now_dt >= scheduled_dt:
+            # Overdue catch-up upload: was uploaded directly as public, mark published
+            self.schedule_repo.set_published(schedule["id"])
+        else:
+            self.schedule_repo.set_state(
+                schedule["id"], "awaiting_publish",
+                failure_reason=None, error_kind=None)
         self._enqueue_thumbnail(str(upload_record["id"]))
 
     def _bind_schedule_to_upload(

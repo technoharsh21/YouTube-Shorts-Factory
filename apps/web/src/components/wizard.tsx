@@ -195,6 +195,80 @@ function Stepper({ phase, hasSource, flags, onJump }: {
   );
 }
 
+export type WizardStyleOption = {
+  id: string;
+  mode: 'highlights' | 'recap' | 'pack';
+  renderProfile: string;
+  defaultTone: string;
+  title: string;
+  badge: string;
+  description: string;
+  tags: string[];
+};
+
+export const WIZARD_STYLES: WizardStyleOption[] = [
+  {
+    id: 'recap',
+    mode: 'recap',
+    renderProfile: 'episode_recap',
+    defaultTone: 'anime_recap',
+    title: '📖 Full Episode Story Recap',
+    badge: '1 Complete Story Short',
+    description: 'Synthesizes the entire episode storyline into one continuous narrated Short. Show audio is muted so the voiceover & background music lead.',
+    tags: ['Full Plot Arc', 'Muted Show Audio', 'Presentation Layout', 'Karaoke Subtitles'],
+  },
+  {
+    id: 'viral_hook',
+    mode: 'highlights',
+    renderProfile: 'viral_hook',
+    defaultTone: 'viral_hook',
+    title: '🚀 Viral Hook Moments',
+    badge: 'High Retention Moments',
+    description: 'AI ranks best ~30s clips with 1.25x punch-in zooms, curiosity hook headline, and dynamic audio ducking.',
+    tags: ['1.25x Camera Zoom', 'Hook Headline', 'Looping Pacing', 'AI Moments'],
+  },
+  {
+    id: 'story_drama',
+    mode: 'highlights',
+    renderProfile: 'story_drama',
+    defaultTone: 'suspense_mystery',
+    title: '🎭 Dramatic Cinema Moments',
+    badge: 'Cinematic Pacing',
+    description: '24fps cinematic aesthetic, deep audio ducking, suspenseful arc progression, and beat-director pacing.',
+    tags: ['24fps Cinema', 'Deep Ducking', 'Mystery Arc', 'AI Moments'],
+  },
+  {
+    id: 'anime_recap',
+    mode: 'highlights',
+    renderProfile: 'anime_recap',
+    defaultTone: 'anime_recap',
+    title: '⚡ Anime Explainer Moments',
+    badge: 'Hyper-Speed Explainer',
+    description: 'Rapid 260 WPM commentary with 2.0s fast scene cuts, hyper-focused recap tone, and punchy narration.',
+    tags: ['260 WPM', '2.0s Fast Cuts', 'Hype Commentary', 'AI Moments'],
+  },
+  {
+    id: 'pack',
+    mode: 'pack',
+    renderProfile: '',
+    defaultTone: '',
+    title: '📦 1-Click Omni-Production Pack',
+    badge: 'Multi-Short Batch Engine',
+    description: 'Generate Hindi moments, English moments, story recaps, dialogue punchlines, and promo teasers all at once.',
+    tags: ['Multi-Language', 'Recaps + Moments', 'Punchlines', '1-Click Batch'],
+  },
+  {
+    id: 'custom',
+    mode: 'highlights',
+    renderProfile: '',
+    defaultTone: '',
+    title: '🛠️ Custom / Classic Highlights',
+    badge: 'Manual Control',
+    description: 'Standard AI highlight moment discovery with complete manual control over framing, audio ducking, and tone.',
+    tags: ['Custom Framing', 'Custom Audio', 'Manual Director', 'AI Moments'],
+  },
+];
+
 /* ── Main component ───────────────────────────────────────────────────────── */
 
 export default function Wizard({ projectId }: { projectId: string }) {
@@ -260,7 +334,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
   const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
   const [source, setSource] = useState<Source | null>(null);
-  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack'>('highlights');
+  const [selectedStyleId, setSelectedStyleId] = useState<string>('recap');
+  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack'>('recap');
   const [recapS, setRecapS] = useState(75);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
@@ -329,6 +404,17 @@ export default function Wizard({ projectId }: { projectId: string }) {
   }, [sub.data, subSynced]);
 
   const gen = useGenerateConfigForm();
+
+  const handleSelectStyle = (st: WizardStyleOption) => {
+    setSelectedStyleId(st.id);
+    setMode(st.mode);
+    const nextForm = { ...gen.form };
+    nextForm.render_profile = st.renderProfile;
+    if (st.defaultTone) {
+      nextForm.tone = st.defaultTone;
+    }
+    gen.setForm(nextForm);
+  };
 
   /* ── Short-status polling (list of ids, not one path) ──────────────────── */
   const idsKey = shortIds.join(',');
@@ -608,7 +694,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     setPicked(null);
     setSubSynced(false);
-    setMode('highlights');
+    setSelectedStyleId('recap');
+    setMode('recap');
     setPhase('upload');
   }
 
@@ -1253,43 +1340,263 @@ export default function Wizard({ projectId }: { projectId: string }) {
               {subtitleStep(sub.data)}
             </fieldset>
 
+            {/* ── 1. Production Style & Format Matrix ─────────────────────── */}
             <fieldset className="gen-config-group">
-              <legend>What kind of Short?</legend>
-              <label className="field">
-                <input type="radio" name="wizard-mode"
-                  checked={mode === 'highlights'}
-                  onChange={() => setMode('highlights')} />
-                {' '}Find the best ~30s highlight moments — AI ranks candidates
-                and you pick the winners (any number).
-              </label>
-              <label className="field">
-                <input type="radio" name="wizard-mode"
-                  checked={mode === 'recap'}
-                  onChange={() => setMode('recap')} />
-                {' '}Full episode story recap — one narrated story short from
-                the whole episode.
-              </label>
-              <label className="field">
-                <input type="radio" name="wizard-mode"
-                  checked={mode === 'pack'}
-                  onChange={() => setMode('pack')} />
-                {' '}<strong>📦 1-Click Omni-Production Pack ({packTotalCount} Shorts)</strong> — Generate Hindi moments, English moments, story recaps, dialogue punchlines, and promo teasers all at once.
-              </label>
+              <legend>Production Style & Format</legend>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                  gap: 10,
+                  marginBottom: 14,
+                }}
+              >
+                {WIZARD_STYLES.map((st) => {
+                  const isSelected = selectedStyleId === st.id;
+                  return (
+                    <div
+                      key={st.id}
+                      onClick={() => handleSelectStyle(st)}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 8,
+                        cursor: 'pointer',
+                        border: isSelected
+                          ? '2px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        background: isSelected
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-2)',
+                        boxShadow: isSelected
+                          ? '0 0 0 1px var(--accent)'
+                          : 'none',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginBottom: 4,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontWeight: 700,
+                              fontSize: 13,
+                              color: isSelected ? 'var(--accent)' : 'inherit',
+                            }}
+                          >
+                            {st.title}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              padding: '2px 6px',
+                              borderRadius: 4,
+                              background: isSelected
+                                ? 'var(--accent)'
+                                : 'rgba(255, 255, 255, 0.08)',
+                              color: isSelected ? '#ffffff' : 'var(--muted)',
+                            }}
+                          >
+                            {isSelected ? '✓ Selected' : st.badge}
+                          </span>
+                        </div>
+                        <p
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--muted)',
+                            margin: '0 0 6px',
+                            lineHeight: 1.4,
+                          }}
+                        >
+                          {st.description}
+                        </p>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {st.tags.map((tg) => (
+                          <span
+                            key={tg}
+                            style={{
+                              fontSize: 9.5,
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: 'rgba(255,255,255,0.06)',
+                              color: 'var(--muted)',
+                            }}
+                          >
+                            {tg}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
-              {mode === 'pack' && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginBottom: 12 }}>
+              {/* Contextual Options for Story Recap */}
+              {selectedStyleId === 'recap' && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      marginBottom: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span>📖 Full Episode Story Recap Settings</span>
+                  </div>
+                  <div className="grid cols-3" style={{ maxWidth: 650 }}>
+                    <div className="field">
+                      <label htmlFor="wz-recap">Recap duration (s)</label>
+                      <input
+                        id="wz-recap"
+                        type="number"
+                        min={30}
+                        max={180}
+                        step={5}
+                        value={recapS}
+                        onChange={(e) => setRecapS(Number(e.target.value))}
+                      />
+                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                        {[45, 60, 75, 90].map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            className={`chip ${recapS === s ? 'active' : 'ghost'}`}
+                            style={{ padding: '1px 5px', fontSize: 10 }}
+                            onClick={() => setRecapS(s)}
+                          >
+                            {s}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-intro">Skip intro / opening (s)</label>
+                      <input
+                        id="wz-intro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={introSkipS}
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">Skip opening theme & titles</div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-outro">Skip outro / credits (s)</label>
+                      <input
+                        id="wz-outro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={outroSkipS}
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">Skip ending credits & preview</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Contextual Options for Production Pack */}
+              {selectedStyleId === 'pack' && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      marginBottom: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span>📦 1-Click Omni-Production Pack Components</span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                      gap: 8,
+                      marginBottom: 10,
+                    }}
+                  >
                     {/* Hindi Moments */}
-                    <div style={{ padding: '8px 10px', border: includeHindiMoments ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeHindiMoments ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input type="checkbox" checked={includeHindiMoments} onChange={(e) => setIncludeHindiMoments(e.target.checked)} />
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeHindiMoments
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeHindiMoments
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <label
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 11.5,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={includeHindiMoments}
+                            onChange={(e) => setIncludeHindiMoments(e.target.checked)}
+                          />
                           🇮🇳 Hindi Moments
                         </label>
                         {includeHindiMoments && (
                           <div style={{ display: 'flex', gap: 3 }}>
                             {[3, 5, 8].map((n) => (
-                              <button key={n} type="button" className={`chip ${hindiMomentsCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setHindiMomentsCount(n)}>
+                              <button
+                                key={n}
+                                type="button"
+                                className={`chip ${hindiMomentsCount === n ? 'active' : 'ghost'}`}
+                                style={{ padding: '1px 5px', fontSize: 10 }}
+                                onClick={() => setHindiMomentsCount(n)}
+                              >
                                 {n}
                               </button>
                             ))}
@@ -1299,16 +1606,52 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     </div>
 
                     {/* English Moments */}
-                    <div style={{ padding: '8px 10px', border: includeEnglishMoments ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeEnglishMoments ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input type="checkbox" checked={includeEnglishMoments} onChange={(e) => setIncludeEnglishMoments(e.target.checked)} />
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeEnglishMoments
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeEnglishMoments
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <label
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 11.5,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={includeEnglishMoments}
+                            onChange={(e) => setIncludeEnglishMoments(e.target.checked)}
+                          />
                           🇬🇧 English Moments
                         </label>
                         {includeEnglishMoments && (
                           <div style={{ display: 'flex', gap: 3 }}>
                             {[3, 5, 8].map((n) => (
-                              <button key={n} type="button" className={`chip ${englishMomentsCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setEnglishMomentsCount(n)}>
+                              <button
+                                key={n}
+                                type="button"
+                                className={`chip ${englishMomentsCount === n ? 'active' : 'ghost'}`}
+                                style={{ padding: '1px 5px', fontSize: 10 }}
+                                onClick={() => setEnglishMomentsCount(n)}
+                              >
                                 {n}
                               </button>
                             ))}
@@ -1318,32 +1661,116 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     </div>
 
                     {/* Hindi Recap */}
-                    <div style={{ padding: '8px 10px', border: includeHindiRecap ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeHindiRecap ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <input type="checkbox" checked={includeHindiRecap} onChange={(e) => setIncludeHindiRecap(e.target.checked)} />
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeHindiRecap
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeHindiRecap
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <label
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 11.5,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={includeHindiRecap}
+                          onChange={(e) => setIncludeHindiRecap(e.target.checked)}
+                        />
                         🇮🇳 Hindi Recap (1x)
                       </label>
                     </div>
 
                     {/* English Recap */}
-                    <div style={{ padding: '8px 10px', border: includeEnglishRecap ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeEnglishRecap ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <input type="checkbox" checked={includeEnglishRecap} onChange={(e) => setIncludeEnglishRecap(e.target.checked)} />
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeEnglishRecap
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeEnglishRecap
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <label
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 11.5,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={includeEnglishRecap}
+                          onChange={(e) => setIncludeEnglishRecap(e.target.checked)}
+                        />
                         🇬🇧 English Recap (1x)
                       </label>
                     </div>
 
                     {/* Dialogues */}
-                    <div style={{ padding: '8px 10px', border: includeDialogues ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeDialogues ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input type="checkbox" checked={includeDialogues} onChange={(e) => setIncludeDialogues(e.target.checked)} />
-                          💬 Dialogue Punchlines
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeDialogues
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeDialogues
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <label
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 11.5,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={includeDialogues}
+                            onChange={(e) => setIncludeDialogues(e.target.checked)}
+                          />
+                          💬 Dialogues
                         </label>
                         {includeDialogues && (
                           <div style={{ display: 'flex', gap: 3 }}>
                             {[1, 2, 3].map((n) => (
-                              <button key={n} type="button" className={`chip ${dialoguesCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setDialoguesCount(n)}>
+                              <button
+                                key={n}
+                                type="button"
+                                className={`chip ${dialoguesCount === n ? 'active' : 'ghost'}`}
+                                style={{ padding: '1px 5px', fontSize: 10 }}
+                                onClick={() => setDialoguesCount(n)}
+                              >
                                 {n}
                               </button>
                             ))}
@@ -1353,16 +1780,52 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     </div>
 
                     {/* Promo Teasers */}
-                    <div style={{ padding: '8px 10px', border: includeTeasers ? '1px solid var(--accent)' : '1px solid var(--border)', borderRadius: 6, background: includeTeasers ? 'rgba(99, 102, 241, 0.08)' : 'var(--panel-2)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <label style={{ fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <input type="checkbox" checked={includeTeasers} onChange={(e) => setIncludeTeasers(e.target.checked)} />
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        border: includeTeasers
+                          ? '1px solid var(--accent)'
+                          : '1px solid var(--border)',
+                        borderRadius: 6,
+                        background: includeTeasers
+                          ? 'rgba(99, 102, 241, 0.08)'
+                          : 'var(--panel-1)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <label
+                          style={{
+                            fontWeight: 600,
+                            fontSize: 11.5,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={includeTeasers}
+                            onChange={(e) => setIncludeTeasers(e.target.checked)}
+                          />
                           🎬 Promo Teasers
                         </label>
                         {includeTeasers && (
                           <div style={{ display: 'flex', gap: 3 }}>
                             {[1, 2, 3].map((n) => (
-                              <button key={n} type="button" className={`chip ${teasersCount === n ? 'active' : 'ghost'}`} style={{ padding: '1px 5px', fontSize: 11 }} onClick={() => setTeasersCount(n)}>
+                              <button
+                                key={n}
+                                type="button"
+                                className={`chip ${teasersCount === n ? 'active' : 'ghost'}`}
+                                style={{ padding: '1px 5px', fontSize: 10 }}
+                                onClick={() => setTeasersCount(n)}
+                              >
                                 {n}
                               </button>
                             ))}
@@ -1375,21 +1838,39 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   <div className="grid cols-3" style={{ marginTop: 8, maxWidth: 650 }}>
                     <div className="field">
                       <label htmlFor="wz-recap">Recap duration (s)</label>
-                      <input id="wz-recap" type="number" min={30} max={180} step={5}
+                      <input
+                        id="wz-recap"
+                        type="number"
+                        min={30}
+                        max={180}
+                        step={5}
                         value={recapS}
-                        onChange={(e) => setRecapS(Number(e.target.value))} />
+                        onChange={(e) => setRecapS(Number(e.target.value))}
+                      />
                     </div>
                     <div className="field">
                       <label htmlFor="wz-intro">Skip intro (s)</label>
-                      <input id="wz-intro" type="number" min={0} max={600} step={5}
+                      <input
+                        id="wz-intro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
                         value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))} />
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
+                      />
                     </div>
                     <div className="field">
                       <label htmlFor="wz-outro">Skip outro (s)</label>
-                      <input id="wz-outro" type="number" min={0} max={600} step={5}
+                      <input
+                        id="wz-outro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
                         value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))} />
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
+                      />
                     </div>
                   </div>
 
@@ -1432,76 +1913,111 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
               )}
 
-              {mode === 'recap' && (
-                <div className="grid cols-3" style={{ marginTop: 6, maxWidth: 600 }}>
-                  <div className="field">
-                    <label htmlFor="wz-recap">Recap duration (s)</label>
-                    <input id="wz-recap" type="number" min={30} max={180} step={5}
-                      value={recapS}
-                      onChange={(e) => setRecapS(Number(e.target.value))} />
+              {/* Contextual Options for Moments / Highlights Styles */}
+              {(selectedStyleId === 'viral_hook' ||
+                selectedStyleId === 'story_drama' ||
+                selectedStyleId === 'anime_recap' ||
+                selectedStyleId === 'custom') && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      marginBottom: 8,
+                    }}
+                  >
+                    ✨ Moments Discovery Bounds
                   </div>
-                  <div className="field">
-                    <label htmlFor="wz-intro">Skip intro (s)</label>
-                    <input id="wz-intro" type="number" min={0} max={600} step={5}
-                      value={introSkipS}
-                      onChange={(e) => setIntroSkipS(Number(e.target.value))} />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="wz-outro">Skip outro (s)</label>
-                    <input id="wz-outro" type="number" min={0} max={600} step={5}
-                      value={outroSkipS}
-                      onChange={(e) => setOutroSkipS(Number(e.target.value))} />
-                  </div>
-                </div>
-              )}
-              {mode === 'highlights' && (
-                <div style={{ marginTop: 6 }}>
                   <div className="grid cols-3">
                     <div className="field">
                       <label htmlFor="wz-count">Candidates to find</label>
-                      <input id="wz-count" type="number" min={1} max={50}
+                      <input
+                        id="wz-count"
+                        type="number"
+                        min={1}
+                        max={50}
                         value={count}
-                        onChange={(e) => setCount(Number(e.target.value))} />
+                        onChange={(e) => setCount(Number(e.target.value))}
+                      />
                     </div>
                     <div className="field">
                       <label htmlFor="wz-min">Min length (s)</label>
-                      <input id="wz-min" type="number" min={1} max={179}
+                      <input
+                        id="wz-min"
+                        type="number"
+                        min={1}
+                        max={179}
                         value={minS}
-                        onChange={(e) => setMinS(Number(e.target.value))} />
+                        onChange={(e) => setMinS(Number(e.target.value))}
+                      />
                     </div>
                     <div className="field">
                       <label htmlFor="wz-max">Max length (s)</label>
-                      <input id="wz-max" type="number" min={2} max={180}
+                      <input
+                        id="wz-max"
+                        type="number"
+                        min={2}
+                        max={180}
                         value={maxS}
-                        onChange={(e) => setMaxS(Number(e.target.value))} />
+                        onChange={(e) => setMaxS(Number(e.target.value))}
+                      />
                     </div>
                   </div>
                   <div className="grid cols-2" style={{ marginTop: 8 }}>
                     <div className="field">
                       <label htmlFor="wz-intro">Skip intro / opening (s)</label>
-                      <input id="wz-intro" type="number" min={0} max={600} step={5}
+                      <input
+                        id="wz-intro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
                         value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))} />
-                      <div className="hint">Skip opening theme & credits from moment discovery.</div>
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">
+                        Skip opening theme & credits from moment discovery.
+                      </div>
                     </div>
                     <div className="field">
                       <label htmlFor="wz-outro">Skip outro / credits (s)</label>
-                      <input id="wz-outro" type="number" min={0} max={600} step={5}
+                      <input
+                        id="wz-outro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
                         value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))} />
-                      <div className="hint">Skip ending credits & preview from moment discovery.</div>
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">
+                        Skip ending credits & preview from moment discovery.
+                      </div>
                     </div>
                   </div>
                 </div>
               )}
             </fieldset>
 
+            {/* ── 2. Framing, Voice & Audio Settings ─────────────────────── */}
             <fieldset className="gen-config-group">
-              <legend>Generation settings</legend>
+              <legend>Framing, Voice & Audio Settings</legend>
               {gen.optionsLoading && <p className="hint">Loading options…</p>}
-              <GenerateConfigFields form={gen.form} onChange={gen.setForm}
-                options={gen.options} showDuration={false}
-                durationHint="Length limits come from the moment settings above." />
+              <GenerateConfigFields
+                form={gen.form}
+                onChange={gen.setForm}
+                options={gen.options}
+                showDuration={false}
+                showProductionStyle={false}
+                durationHint="Length and skip boundaries are configured in the style settings above."
+              />
             </fieldset>
 
             {gen.error && (
@@ -1513,7 +2029,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 disabled={busy || gen.error != null || (mode === 'highlights' && minS >= maxS) || (mode === 'pack' && packTotalCount <= 0)}>
                 {busy ? 'Starting…'
                   : mode === 'pack' ? `🚀 Generate Production Pack (${packTotalCount} Shorts)`
-                  : mode === 'recap' ? 'Generate recap' : 'Find my moments'}
+                  : mode === 'recap' ? '📖 Generate Episode Recap' : '✨ Find Highlight Moments'}
               </button>
               <button className="ghost" onClick={() => setPhase('home')}
                 disabled={busy}>

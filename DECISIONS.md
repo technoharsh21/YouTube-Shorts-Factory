@@ -550,5 +550,69 @@ Status: Accepted (2026-10-13)
    - **Autopilot Hub**:
      - Card preview player, metadata editing modal, 1-click "Download ⤓", 1-click "Approve & Schedule", and "✕ Reject" with reason prompt modal.
 
+## ADR-047 — Unified Production Style Selector & Deduplication Refactor
+Status: Accepted (2026-10-13)
+
+1. **Context & Motivation**:
+   - In Step 2 ("Configure") of the project wizard, users encountered duplicate choices:
+     - Top fieldset "What kind of Short?" offered "Full episode story recap".
+     - Lower fieldset "Production Style" offered "Episode Recap (Full story montage, muted source audio)".
+     - Both sections asked for overlapping inputs (e.g. skip intro/outro), causing user confusion over whether they were selecting the same thing twice.
+2. **Decision**:
+   - Merge the format selection and production style into a single top-level interactive **Style Card Matrix**:
+     - 📖 **Full Episode Story Recap** (`episode_recap` layout, full narrative arc, muted source audio, karaoke captions)
+     - 🚀 **Viral Hook Moments** (1.25x punch-in zooms, curiosity hook headline, dynamic ducking)
+     - 🎭 **Dramatic Cinema Moments** (24fps cinema feel, deep ducking, suspense/mystery pacing)
+     - ⚡ **Anime Explainer Moments** (hyper-speed 260 WPM, 2.0s fast scene cuts)
+     - 📦 **1-Click Omni-Production Pack** (multi-lingual batch generator)
+     - 🛠️ **Custom / Classic Highlights** (manual framing and audio control)
+   - Disclose configuration fields contextually based on the active style:
+     - When **Full Episode Story Recap** is selected, display only Target Duration (s) with quick chips (`45s`, `60s`, `75s`, `90s`), Skip Intro (s), and Skip Outro (s). Hide irrelevant candidate counts and min/max duration.
+     - When **Highlight Moments** styles are selected, display Candidate Count, Min/Max Duration, and Skip Intro/Outro.
+     - When **Omni-Pack** is selected, display the batch matrix toggles, duration, skip intro/outro, and dual Hindi/English voice selectors.
+   - Hide the redundant "Production Style" dropdown inside `GenerateConfigFields` on the wizard configure step (`showProductionStyle={false}`) while maintaining backward compatibility for batch creation pages.
+3. **Consequences**:
+   - Single-click selection automatically synchronizes backend rendering preset (`render_profile`) and narration tone (`tone`).
+   - Zero duplicate recap options and zero duplicate skip intro/outro inputs.
+
+## ADR-048 — Offline Schedule Catch-Up & High-CTR Viral Metadata Generation
+Status: Accepted (2026-10-14)
+
+1. **Context & Motivation**:
+   - Scheduled shorts missed their publication time when the user's PC was shut down or restarted.
+   - When the PC started up, temporary DNS/network resolution delay caused OAuth token refresh to raise `URLError`, which `service.py` erroneously converted into `kind="token_refresh"`, marking the schedule permanently as `failed` and disconnecting the YouTube account.
+   - For overdue schedules where the scheduled instant had passed, YouTube Data API rejected `publishAt` because the API requires `publishAt` to be strictly in the future.
+   - The "Generate with AI" button produced robotic, generic titles (e.g. `"Rick and Morty S01E01 Pilot Clip"`) because `_handle_metadata_job` threw errors on original-audio shorts without narration scripts, and the prompt instructed the LLM to "stay general rather than guess".
+2. **Decision**:
+   - Preserve `kind="network"` when OAuth token refresh encounters connectivity failures, keeping them retryable (`retryable=True`) and preventing false-positive disconnects.
+   - Handle overdue uploads: if `now >= scheduled_at_utc`, upload directly with target privacy status (`public`) and `publish_at=None` (preventing YouTube 400 Bad Request) and mark the schedule as `published`.
+   - Add `recover_transient_failures()` to `ScheduleRepository` and invoke it in worker poller cycles to automatically re-arm schedules marked failed by network drops.
+   - Support candidate spoken dialogue in `_handle_metadata_job` and `metadata_builder.py` so original audio shorts can generate rich AI metadata.
+   - Upgrade `youtube-metadata/generate-v1.md` with viral Shorts hook instructions, explicit bans on placeholder titles (`"... Clip"`), and structured 4-part descriptions.
+   - Broaden `is_placeholder_title()` and add `is_placeholder_description()` to detect generic clip titles and replace them with high-CTR entertainment titles.
+3. **Consequences**:
+   - Offline PCs booting up after a scheduled upload time gracefully catch up and publish immediately without errors.
+   - AI metadata produces engaging, CTR-optimized YouTube Shorts titles and descriptions ending in `#shorts`.
+
+## ADR-049 — Pending Uploads Auto-Recovery & Cron Job Integration
+Status: Accepted (2026-10-14)
+
+1. **Context & Motivation**:
+   - Shorts scheduled during offline hours or before YouTube account authorization previously entered `failed` state and remained unrecovered.
+   - Users who power on their PC or reconnect YouTube expect any past-due pending shorts to automatically upload immediately without manual triage.
+   - Direct uploads interrupted while in `pending` or `uploading` lacked automated re-enqueueing if the worker process restarted.
+2. **Decision**:
+   - Upgrade `ScheduleRepository.recover_transient_failures()` with `connection_active=True`. When YouTube is connected, any schedules that failed due to `"not connected"`, auth errors, or network outages are automatically recovered:
+     - Rows with `youtube_video_id` return to `awaiting_publish` with `verify_attempts = 0` for immediate verification.
+     - Rows without `youtube_video_id` return to `retry_wait` for immediate upload.
+     - Active schedule collision is prevented via `NOT EXISTS` checks against the same `(short_id, version_number)`.
+   - Add `reset_exhausted_overdue_verifications()` to grant fresh verification attempts to overdue awaiting-publish shorts once network connectivity is re-established.
+   - Add `YouTubeUploadRepository.list_pending_stale()` to detect and re-enqueue stalled direct uploads.
+   - Wire all checks into `poll_schedules_once()`, executing every 60 seconds within `schedule_poller_loop` on the worker daemon.
+   - Provide standalone CLI command `ssf-check-pending` (`shorts_factory.worker.check_pending`), shell script `scripts/check-pending-uploads.sh`, and npm script `pnpm check:pending` for direct execution or standard Linux `crontab` integration.
+3. **Consequences**:
+   - The worker autonomously identifies overdue or pending uploads every minute and publishes them immediately.
+   - Full support for both worker-internal cron poller and OS-level system crontab.
+
 
 

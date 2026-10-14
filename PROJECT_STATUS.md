@@ -1,10 +1,36 @@
 # Project Status
 
 ## Current Phase
-Universal Autopilot Review Routing & Centralized Release Workflow — COMPLETE
+Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement — COMPLETE
 
 ## Current Task
-Universal Autopilot Review Routing & Centralized Release Workflow — COMPLETE:
+Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement — COMPLETE:
+1. **Network Error Classification & Re-Arming (`youtube/service.py`, `youtube/schedule.py`)**:
+   - Fixed bug where `urllib.error.URLError` (network not yet connected during PC startup) was caught during token refresh and converted from `kind="network"` to `kind="token_refresh"`.
+   - Prevented false-positive account disconnections and permanent schedule failure states on transient startup disconnects.
+   - Added `recover_transient_failures()` to `ScheduleRepository` and integrated into `worker/main.py` poller cycle to smoothly re-arm any offline-failed schedules into `retry_wait`.
+2. **Overdue Schedule Catch-Up & Future Bound Protection (`youtube/service.py`)**:
+   - Overdue schedules (whose scheduled time elapsed while PC was off) are uploaded with target privacy (`public`) and `publish_at=None`, preventing YouTube Data API 400 Bad Request error (which requires `publishAt` to be strictly in the future).
+   - Once upload completes, overdue schedules are marked directly as `published`.
+3. **High-CTR AI Metadata Generation (`ai/prompts/youtube-metadata/generate-v1.md`, `pipeline/shorts.py`, `youtube/metadata_builder.py`)**:
+   - Upgraded prompt to generate viral, scroll-stopping YouTube Shorts titles (ending in `#shorts`) and 4-part structured descriptions (The Hook, The Story / Breakdown, Community Debate & CTA question, and Trending Hashtags).
+   - Fixed `_handle_metadata_job` failing for original-audio shorts by falling back to candidate spoken dialogue.
+   - Broadened `is_placeholder_title()` and added `is_placeholder_description()` to catch generic patterns like `"Rick and Morty S01E01 Pilot Clip"` and replace them with high-CTR titles.
+4. **Pending Uploads Auto-Recovery & Cron Job Integration (`worker/main.py`, `youtube/schedule.py`, `worker/check_pending.py`, `scripts/check-pending-uploads.sh`)**:
+   - `ScheduleRepository.recover_transient_failures()` upgraded with `connection_active=True`. When YouTube connects, schedules failed due to offline/disconnected states automatically re-arm to `awaiting_publish` (if video already uploaded) or `retry_wait` (for upload).
+   - `ScheduleRepository.reset_exhausted_overdue_verifications()` restores verification attempts for overdue items that failed during offline boot.
+   - `YouTubeUploadRepository.list_pending_stale()` automatically finds and re-enqueues direct uploads stalled in `pending`/`uploading`.
+   - Standalone CLI command `ssf-check-pending` (`shorts_factory.worker.check_pending`), shell script `scripts/check-pending-uploads.sh`, and npm script `pnpm check:pending` added for manual and Linux crontab execution.
+   - Live verified: Overdue shorts automatically published:
+     - Short `92e7d93a`: *"Rick Wants to Blow Up the Earth Just for Morty's Love Life?! 🤯 #shorts"* ([https://youtube.com/shorts/BU7CPE7h2T0](https://youtube.com/shorts/BU7CPE7h2T0))
+     - Short `09d47ac8`: *"Rick and Morty S01E01 Pilot Moment"* ([https://youtube.com/shorts/uDA5CZ6MyyE](https://youtube.com/shorts/uDA5CZ6MyyE))
+5. **Autopilot API & Daemon Alignment (`api/autopilot_routes.py`)**:
+   - Fixed `NameError: name 'meta' is not defined` in `get_autopilot_status` by ensuring `meta` and `req` dictionaries are extracted cleanly per short item.
+   - Enforced daemon working directory to repository root so SQLite connection resolves to the live database (`storage/shorts_factory.db`).
+6. **Verification**:
+   - 104 backend unit tests passing across metadata, scheduling, and publishing pipelines.
+   - Channel connection confirmed live: **Harsh Gaming** (`UCXOES5RakFJfs87nAKIn3Iw`).
+   - Daemons restarted and verified healthy: `ssf-api` (task-1318), `ssf-worker` (task-1495), Next.js web (task-721).
 1. **Backend Global Review Queue Inclusion & Rejection Lifecycle (`api/autopilot_routes.py`)**:
    - Upgraded `get_review_queue()` with a single-query SQLite filter retrieving `s.status = 'completed'` AND `s.output_path IS NOT NULL`, excluding shorts with active/published schedules (`youtube_schedule.state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')`) or completed uploads (`youtube_upload.status IN ('uploaded', 'published')`).
    - Excludes explicitly rejected shorts (`meta.review.status == 'rejected'`).

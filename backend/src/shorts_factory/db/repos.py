@@ -1228,6 +1228,22 @@ class YouTubeUploadRepository:
             ).fetchall()
         return [u for r in rows if (u := self.get(r["id"])) is not None]
 
+    def list_pending_stale(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Find uploads in 'pending' or 'uploading' that do not have an active job in the queue."""
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT u.id FROM youtube_upload u"
+                " WHERE u.status IN ('pending', 'uploading')"
+                "   AND NOT EXISTS ("
+                "       SELECT 1 FROM jobs j"
+                "       WHERE j.idempotency_key = 'youtube:upload:' || u.id"
+                "         AND j.status IN ('PENDING', 'RUNNING', 'RETRYING')"
+                "   )"
+                " ORDER BY u.created_at ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [u for r in rows if (u := self.get(r["id"])) is not None]
+
     def set_status(
         self,
         upload_id: str,

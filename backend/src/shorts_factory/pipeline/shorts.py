@@ -1723,9 +1723,45 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                             "runs only after approval")
         return
 
-    narration = short.get("narration") or {}
-    narration_text = str(narration.get("full_text") or "")
-    if not narration_text.strip():
+    meta = short.get("meta") or {}
+    stage_outputs = short.get("stage_outputs") or {}
+    narration = (
+        meta.get("narration")
+        or stage_outputs.get("narrate")
+        or short.get("narration")
+        or {}
+    )
+    narration_text = str(
+        narration.get("full_text")
+        or meta.get("script")
+        or ""
+    ).strip()
+
+    candidate = _candidate(short["candidate_id"], deps)
+    transcript_text = str(candidate.text or "").strip()
+
+    # For original audio shorts (Dialogue, Hooks, Action, Comedy) where synthetic narration voiceover is not used,
+    # the candidate transcript is the spoken audio!
+    req = short.get("requirements") or {}
+    is_original_audio = (
+        req.get("narration_preference") == "original_audio"
+        or req.get("audio_mode") == "original"
+        or bool(narration.get("narration_disabled"))
+        or str(req.get("category") or "").lower() in ("popular_dialogue", "dialogue", "action", "comedy", "punchline")
+    )
+
+    if not narration_text:
+        if is_original_audio and transcript_text:
+            narration_text = f"Spoken Dialogue / Scene Audio:\n{transcript_text}"
+        elif is_original_audio:
+            dir_plan = meta.get("director_plan") or {}
+            hook = str(dir_plan.get("hook") or meta.get("hook") or req.get("hook") or "")
+            story = str(dir_plan.get("story_arc") or meta.get("story_arc") or "")
+            payoff = str(dir_plan.get("payoff") or meta.get("payoff") or req.get("payoff") or "")
+            if hook or story or payoff:
+                narration_text = f"Hook: {hook}\nStory: {story}\nPayoff: {payoff}"
+
+    if not narration_text:
         queue.fail(job.id,
                    "short has no narration text to base metadata on")
         return
@@ -1741,16 +1777,22 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         queue.fail(job.id, f"AI provider {s.ai_provider!r} unavailable")
         return
 
-    candidate = _candidate(short["candidate_id"], deps)
+    tone = str(
+        narration.get("tone")
+        or (req.get("generation") or {}).get("tone")
+        or req.get("tone")
+        or meta.get("tone")
+        or "energetic"
+    )
     try:
         draft = generate_metadata(
             provider,
             provider_model=s.ai_model,
             language="en",
-            tone=str(narration.get("tone") or ""),
+            tone=tone,
             duration_s=float(candidate.duration_s),
             narration_text=narration_text,
-            transcript_text=candidate.text or "",
+            transcript_text=transcript_text,
             max_retries=s.ai_max_retries,
         )
     except MetadataGenerationError as exc:

@@ -91,7 +91,7 @@ type ConfigOptions = {
 };
 
 /** High-value production styles offered in the creator configuration. */
-const PRODUCTION_STYLES: { id: string; label: string }[] = [
+export const PRODUCTION_STYLES: { id: string; label: string }[] = [
   { id: 'viral_hook', label: '🚀 Viral Hook (1.25x zoom, sticky top hook, seamless loop)' },
   { id: 'story_drama', label: '🎭 Dramatic Story (24fps cinema, aggressive ducking, beat director)' },
   { id: 'anime_recap', label: '⚡ Anime Explainer (Hyper-speed 260 WPM, 2.0s fast cuts)' },
@@ -959,6 +959,8 @@ type PanelProps = {
   /** False when the host form owns tone / custom instruction itself
    *  (the batches page has these as batch requirements fields). */
   showScriptFields?: boolean;
+  /** When false, production style preset selector is omitted (e.g. when selected at the top level). */
+  showProductionStyle?: boolean;
 };
 
 /** The configuration form fields, grouped like the brief asks:
@@ -970,6 +972,7 @@ export function GenerateConfigFields({
   showDuration = true,
   durationHint,
   showScriptFields = true,
+  showProductionStyle = true,
 }: PanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
@@ -1022,21 +1025,23 @@ export function GenerateConfigFields({
 
       <fieldset className="gen-config-group">
         <legend>Video style & Framing</legend>
-        <div className="field">
-          <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
-          <select id="gc-profile" value={form.render_profile}
-            onChange={(e) => set('render_profile', e.target.value)}>
-            <option value="">Custom / Default Style (Configured by framing & audio below)</option>
-            {PRODUCTION_STYLES.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-          <div className="hint">
-            Production styles automatically configure camera zoom punch-ins, audio ducking ratios, and pacing. Framing and captions can still be tailored below.
+        {showProductionStyle && (
+          <div className="field">
+            <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
+            <select id="gc-profile" value={form.render_profile}
+              onChange={(e) => set('render_profile', e.target.value)}>
+              <option value="">Custom / Default Style (Configured by framing & audio below)</option>
+              {PRODUCTION_STYLES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+            <div className="hint">
+              Production styles automatically configure camera zoom punch-ins, audio ducking ratios, and pacing. Framing and captions can still be tailored below.
+            </div>
           </div>
-        </div>
+        )}
         <div className="field">
           <label htmlFor="gc-captions">
             <input id="gc-captions" type="checkbox"

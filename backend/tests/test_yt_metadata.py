@@ -615,3 +615,71 @@ def test_real_client_network_failure_kind(
     with pytest.raises(YouTubeApiError) as excinfo:
         client.exchange_code("code", "http://localhost/callback")
     assert excinfo.value.kind == "network"
+
+
+def test_service_get_access_token_preserves_network_error(
+    world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Network failure during token refresh must stay kind='network' (retryable)."""
+    from shorts_factory.db.repos import YouTubeConnectionRepository, YouTubeUploadRepository
+    from shorts_factory.jobs.queue import JobQueue
+    from shorts_factory.youtube.keystore import TokenKeyStore
+    from shorts_factory.youtube.service import YouTubeUploadService
+
+    db = world["db"]
+    s = world["settings"]
+    svc = YouTubeUploadService(
+        db=db,
+        queue=JobQueue(db, s),
+        settings=s,
+        client=world.get("client") or MagicMock(),
+        upload_repo=YouTubeUploadRepository(db),
+        conn_repo=YouTubeConnectionRepository(db),
+        keystore=TokenKeyStore(s, tmp_path),
+    )
+    # Store expired connection
+    cred_blob = svc.keystore.encrypt({"access_token": "expired", "refresh_token": "refr"})
+    svc.conn_repo.set_connected(
+        credential_blob=cred_blob,
+        key_source="keyfile",
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+        access_token_expires_at="2020-01-01T00:00:00Z",
+        channel_id="c1",
+        channel_title="Chan",
+        channel_thumbnail_url="",
+    )
+
+    def mock_refresh(refr):  # noqa: ANN001
+        raise YouTubeApiError("unreachable", kind="network")
+
+    monkeypatch.setattr(svc.client, "refresh", mock_refresh)
+    with pytest.raises(YouTubeApiError) as exc:
+        svc.get_access_token()
+    assert exc.value.kind == "network"
+    assert exc.value.retryable is True
+
+
+def test_handler_supports_original_audio_candidate_dialogue(
+    world: dict, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shorts with narration_preference='original_audio' use candidate dialogue for AI metadata."""
+    from shorts_factory.pipeline import shorts as shorts_mod
+
+    short_id = _approve_world(world, narration=False)
+    # Update requirements to original_audio
+    with world["db"].connect() as conn:
+        conn.execute(
+            "UPDATE shorts SET requirements_json = ? WHERE id = ?",
+            (json.dumps({"narration_preference": "original_audio", "category": "popular_dialogue"}),
+             short_id),
+        )
+    monkeypatch.setattr(shorts_mod, "make_provider",
+                        lambda *a, **k: FakeProvider([_gen_payload()]))
+    queue, deps, job = _run_handler(world, short_id)
+    _h_metadata(job, queue, deps)
+    queue.fail.assert_not_called()
+    queue.complete.assert_called_once()
+    stored = world["shorts"].get(short_id)
+    assert stored["meta"]["title"] == "The Moment Everything Changed"
+    assert stored["meta"]["metadata"]["state"] == "generated"
+

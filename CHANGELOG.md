@@ -1,5 +1,64 @@
 # Changelog
 
+## Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement (2026-10-14)
+
+- **Network Failure Kind Preservation (`youtube/service.py`)**:
+  - Fixed bug where `client.refresh()` raising `kind="network"` during token refresh was unconditionally converted into `kind="token_refresh"`.
+  - Preserved `kind="network"` on transient errors so that `exc.retryable` remains `True`, preventing temporary network resolution outages during machine boot from being mistaken for revoked credentials and permanently failing schedules.
+- **Offline & Overdue Schedule Catch-Up (`youtube/service.py`, `youtube/schedule.py`)**:
+  - Implemented overdue upload detection: if a scheduled short is past its scheduled instant (e.g. system was turned off during scheduled publish time), `_do_schedule_upload` avoids passing an invalid, expired `publishAt` timestamp to YouTube Data API (which causes HTTP 400 Bad Request). Instead, it publishes immediately with target `privacy_status` (public) and marks the schedule as `published`.
+  - Added `recover_transient_failures()` to `ScheduleRepository` and wired it into `worker/main.py`: automatically transitions schedules that failed due to temporary network/DNS errors back to `retry_wait` once network connectivity is restored.
+- **High-CTR AI Metadata Generation (`ai/prompts/youtube-metadata/generate-v1.md`)**:
+  - Replaced bland, robotic, anti-clickbait prompt instructions with viral YouTube Shorts generation rules:
+    - Bans generic placeholder titles (`"Rick and Morty S01E01 Pilot Clip"`, `"... Clip"`, `"... Scene"`, `"Episode Highlight"`).
+    - Requires curiosity gaps, emotional hooks, character stakes, and `#shorts` ending.
+    - Generates 4-part structured descriptions: The Hook, The Story / Breakdown, Community Debate & CTA question, and Trending Hashtags.
+- **Original Audio Spoken Dialogue Support (`pipeline/shorts.py`, `youtube/metadata_builder.py`)**:
+  - Fixed `_handle_metadata_job` failing with `"short has no narration text to base metadata on"` for original-audio shorts: now feeds candidate transcript excerpt / spoken dialogue into the prompt so AI metadata can be generated for Dialogue, Punchline, and Hook clips.
+  - Expanded `is_placeholder_title()` and added `is_placeholder_description()` to catch generic series clips and replace them with high-CTR entertainment titles.
+- **Pending Uploads Auto-Recovery & Worker Cron Job (`worker/main.py`, `youtube/schedule.py`, `worker/check_pending.py`, `scripts/check-pending-uploads.sh`)**:
+  - Implemented automatic recovery of pending, overdue, or failed uploads:
+    - `ScheduleRepository.recover_transient_failures()` upgraded with `connection_active=True` support. When YouTube is connected, schedules that failed due to `"not connected"` or offline/network drops are automatically re-armed:
+      - Uploaded videos (with `youtube_video_id`) transition to `awaiting_publish` with `verify_attempts = 0` for immediate verification.
+      - Unuploaded videos transition to `retry_wait` for immediate upload.
+      - Uses `NOT EXISTS` checks against active version schedules to prevent duplicate schedule conflicts.
+    - Added `reset_exhausted_overdue_verifications()` to give past-due awaiting-publish videos fresh verification attempts upon system reconnection.
+    - Added `YouTubeUploadRepository.list_pending_stale()` to re-enqueue direct uploads stalled in `pending` or `uploading` without active queue jobs.
+    - Added standalone CLI tool `ssf-check-pending` (`shorts_factory.worker.check_pending`), shell script `scripts/check-pending-uploads.sh`, and npm script `pnpm check:pending` for direct invocation or standard Linux `crontab` scheduling.
+  - Successfully published overdue shorts to YouTube:
+    - Short `92e7d93a`: *"Rick Wants to Blow Up the Earth Just for Morty's Love Life?! 🤯 #shorts"* ([https://youtube.com/shorts/BU7CPE7h2T0](https://youtube.com/shorts/BU7CPE7h2T0)).
+    - Short `09d47ac8`: *"Rick and Morty S01E01 Pilot Moment"* ([https://youtube.com/shorts/uDA5CZ6MyyE](https://youtube.com/shorts/uDA5CZ6MyyE)).
+- **Autopilot Overview & Status Robustness (`api/autopilot_routes.py`)**:
+  - Fixed `NameError: name 'meta' is not defined` in `get_autopilot_status` by properly extracting `meta` and `req` dictionaries from each short item.
+  - Verified daemon execution root alignment: `ssf-api` correctly runs with repository root as working directory to match the primary SQLite database path `storage/shorts_factory.db`.
+- **Automated Verification**:
+  - 104 backend tests passing across metadata generation, auto-scheduler, and publishing pipelines.
+  - Live AI metadata test verified: generated rich title `"Rick Wants to Blow Up Earth Just So Morty Can Get a Girlfriend?! 💀 #shorts"` with engaging 4-part description and tags.
+  - Channel connection confirmed live: **Harsh Gaming** (`UCXOES5RakFJfs87nAKIn3Iw`).
+
+## Unified Production Style Selector & Deduplication Refactor (2026-10-13)
+
+- **Unified Style Card Matrix (`components/wizard.tsx`)**:
+  - Replaced the disconnected "What kind of Short?" radio selector and separate "Production Style" dropdown with a single, unified interactive Style Card Matrix featuring:
+    - 📖 **Full Episode Story Recap** (`episode_recap` layout, full narrative arc, muted source audio, karaoke captions)
+    - 🚀 **Viral Hook Moments** (1.25x punch-in zooms, curiosity hook headline, dynamic ducking)
+    - 🎭 **Dramatic Cinema Moments** (24fps cinema feel, deep ducking, suspense/mystery pacing)
+    - ⚡ **Anime Explainer Moments** (hyper-speed 260 WPM, 2.0s fast scene cuts)
+    - 📦 **1-Click Omni-Production Pack** (multi-lingual batch generator)
+    - 🛠️ **Custom / Classic Highlights** (manual framing and audio control)
+  - Bound format selection directly to backend presets and narration tones in one click (`render_profile: 'episode_recap'`, `tone: 'anime_recap'`).
+- **Context-Sensitive Option Disclosure (`components/wizard.tsx`)**:
+  - Dynamically renders only relevant configuration fields for the active style:
+    - **Story Recap**: Displays Target Duration (s) with quick chips (45s, 60s, 75s, 90s), Skip Intro (s), and Skip Outro (s). Completely hides irrelevant candidate count and min/max duration fields.
+    - **Highlight Moments**: Displays Candidate Count, Min/Max Duration, and Skip Intro/Outro.
+    - **Omni-Pack**: Displays batch matrix toggles, duration, skip intro/outro, and dual Hindi/English voice selectors.
+- **Redundancy & Duplication Elimination (`components/generate-config.tsx`)**:
+  - Added `showProductionStyle` prop to `PanelProps` and `GenerateConfigFields` (defaulting to `true` for backwards-compatibility with `/batches`).
+  - Wizard Step 2 passes `showProductionStyle={false}`, completely eliminating the duplicate "Episode Recap" dropdown and preventing confusing conflicting options.
+- **Verification**:
+  - Full Next.js production build (`pnpm --filter web build`) passing with zero errors.
+  - Python backend unit tests passing (83 passed).
+
 ## Unified Service Automation & Process Management (2026-10-13)
 
 - **Unified Runner Scripts (`scripts/start-all.sh`, `scripts/stop-all.sh`, `scripts/status.sh`, `scripts/dev.sh`)**:

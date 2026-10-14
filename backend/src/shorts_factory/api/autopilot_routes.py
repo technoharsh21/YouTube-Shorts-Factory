@@ -35,7 +35,12 @@ from ..autopilot.orchestrator import AutopilotOrchestrator
 from ..autopilot.scanner import scan_episodes_directory
 from ..config import Settings
 from ..db.database import Database
-from ..db.repos import ProjectRepository, ShortRepository, SourceVideoRepository, YouTubeConnectionRepository
+from ..db.repos import (
+    ProjectRepository,
+    ShortRepository,
+    SourceVideoRepository,
+    YouTubeConnectionRepository,
+)
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
 from ..storage.layout import StorageLayout
@@ -824,7 +829,7 @@ def get_autopilot_status(
         active_stage = active_s.get("status") if active_s else "rendering"
         current_step = f"🔄 Rendering: {active_title} (Stage: {active_stage})"
     elif episodes_in_progress > 0:
-        active_ep = next((s for s in sources if src.status in ("registered", "analyzing")), None)
+        active_ep = next((s for s in sources if s.status in ("registered", "analyzing")), None)
         ep_name = active_ep.filename if active_ep else "Episode"
         current_step = f"🔄 Analyzing: {ep_name} (faster-whisper transcript & scenes)"
     elif active_jobs_count > 0:
@@ -852,6 +857,8 @@ def get_autopilot_status(
     formatted_shorts: list[dict[str, Any]] = []
     src_map = {src.id: src.filename for src in sources}
     for s in reversed(shorts_list[-50:]):
+        req = s.get("requirements") or {}
+        meta = s.get("meta") or {}
         raw_t = meta.get("title") or req.get("title")
         if not raw_t or is_placeholder_title(str(raw_t)):
             title = generate_clean_entertainment_title(

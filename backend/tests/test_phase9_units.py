@@ -283,3 +283,176 @@ def _seed_project(db) -> None:
             "INSERT INTO projects (id, name, status, storage_path, "
             "settings_json, created_at, updated_at) VALUES "
             "('p1','t','active','/tmp/x','{}',?,?)", (now, now))
+
+
+def test_recover_transient_failures(tmp_path: Path) -> None:
+    import datetime
+
+    from shorts_factory.db.database import Database
+    from shorts_factory.youtube.schedule import ScheduleRepository
+
+    db = Database(tmp_path / "sched.db")
+    db.migrate()
+    repo = ScheduleRepository(db)
+    now = datetime.datetime.now(datetime.UTC)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Insert a failed row due to transient network error
+    with db.connect() as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, fingerprint, state,"
+            " scheduled_at_utc, timezone, privacy_status, title, description, tags_json,"
+            " category_id, video_checksum_sha256, failure_reason, error_kind,"
+            " created_at, updated_at)"
+            " VALUES ('s1', 'sh1', 1, 'fp1', 'failed', ?, 'UTC', 'public', 'T', 'D', '[]',"
+            " '22', 'c1', 'token refresh failed: OAuth endpoint unreachable: URLError',"
+            " 'token_refresh', ?, ?)",
+            (now_iso, now_iso, now_iso),
+        )
+
+    recovered = repo.recover_transient_failures(now)
+    assert recovered == 1
+    row = repo.get("s1")
+    assert row["state"] == "retry_wait"
+
+
+def test_recover_transient_failures_with_connection_active(tmp_path: Path) -> None:
+    import datetime
+
+    from shorts_factory.db.database import Database
+    from shorts_factory.youtube.schedule import ScheduleRepository
+
+    db = Database(tmp_path / "sched2.db")
+    db.migrate()
+    repo = ScheduleRepository(db)
+    now = datetime.datetime.now(datetime.UTC)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with db.connect() as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        # s1: failed without video_id -> should go to retry_wait
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, fingerprint, state,"
+            " scheduled_at_utc, timezone, privacy_status, title, description, tags_json,"
+            " category_id, video_checksum_sha256, failure_reason, error_kind,"
+            " created_at, updated_at)"
+            " VALUES ('s1', 'sh1', 1, 'fp1', 'failed', ?, 'UTC', 'public', 'T', 'D', '[]',"
+            " '22', 'c1', 'not connected', 'auth', ?, ?)",
+            (now_iso, now_iso, now_iso),
+        )
+        # s2: failed with youtube_video_id -> should go to awaiting_publish
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, youtube_video_id,"
+            " fingerprint, state, scheduled_at_utc, timezone, privacy_status, title,"
+            " description, tags_json, category_id, video_checksum_sha256, verify_attempts,"
+            " failure_reason, error_kind, created_at, updated_at)"
+            " VALUES ('s2', 'sh2', 1, 'vid123', 'fp2', 'failed', ?, 'UTC', 'public', 'T', 'D',"
+            " '[]', '22', 'c2', 3, 'not connected', 'auth', ?, ?)",
+            (now_iso, now_iso, now_iso),
+        )
+        # s3: failed but has active competitor s4 for same short_id/version -> should NOT recover
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, fingerprint, state,"
+            " scheduled_at_utc, timezone, privacy_status, title, description, tags_json,"
+            " category_id, video_checksum_sha256, failure_reason, error_kind,"
+            " created_at, updated_at)"
+            " VALUES ('s3', 'sh3', 1, 'fp3', 'failed', ?, 'UTC', 'public', 'T', 'D', '[]',"
+            " '22', 'c3', 'not connected', 'auth', ?, ?)",
+            (now_iso, now_iso, now_iso),
+        )
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, fingerprint, state,"
+            " scheduled_at_utc, timezone, privacy_status, title, description, tags_json,"
+            " category_id, video_checksum_sha256, created_at, updated_at)"
+            " VALUES ('s4', 'sh3', 1, 'fp4', 'scheduled', ?, 'UTC', 'public', 'T', 'D', '[]',"
+            " '22', 'c4', ?, ?)",
+            (now_iso, now_iso, now_iso),
+        )
+
+    recovered = repo.recover_transient_failures(now, connection_active=True)
+    assert recovered == 2
+
+    s1 = repo.get("s1")
+    assert s1["state"] == "retry_wait"
+
+    s2 = repo.get("s2")
+    assert s2["state"] == "awaiting_publish"
+    assert s2["verify_attempts"] == 0
+
+    s3 = repo.get("s3")
+    assert s3["state"] == "failed"  # left alone due to active s4
+
+
+def test_reset_exhausted_overdue_verifications(tmp_path: Path) -> None:
+    import datetime
+
+    from shorts_factory.db.database import Database
+    from shorts_factory.youtube.schedule import ScheduleRepository
+
+    db = Database(tmp_path / "sched3.db")
+    db.migrate()
+    repo = ScheduleRepository(db)
+    now = datetime.datetime.now(datetime.UTC)
+    past_iso = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with db.connect() as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO youtube_schedule (id, short_id, version_number, youtube_video_id,"
+            " fingerprint, state, scheduled_at_utc, timezone, privacy_status, title,"
+            " description, tags_json, category_id, video_checksum_sha256, verify_attempts,"
+            " created_at, updated_at)"
+            " VALUES ('s1', 'sh1', 1, 'vid123', 'fp1', 'awaiting_publish', ?, 'UTC', 'public',"
+            " 'T', 'D', '[]', '22', 'c1', 5, ?, ?)",
+            (past_iso, past_iso, past_iso),
+        )
+
+    reset_count = repo.reset_exhausted_overdue_verifications(now, max_attempts=5)
+    assert reset_count == 1
+    s1 = repo.get("s1")
+    assert s1["verify_attempts"] == 0
+
+
+def test_youtube_upload_list_pending_stale(tmp_path: Path) -> None:
+    import datetime
+
+    from shorts_factory.db.database import Database
+    from shorts_factory.db.repos import YouTubeUploadRepository
+
+    db = Database(tmp_path / "upload.db")
+    db.migrate()
+    repo = YouTubeUploadRepository(db)
+    now_iso = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with db.connect() as conn:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute(
+            "INSERT INTO youtube_upload (id, short_id, fingerprint, status, title, description,"
+            " tags_json, category_id, privacy_status, video_checksum_sha256,"
+            " created_at, updated_at)"
+            " VALUES ('u1', 'sh1', 'fp1', 'pending', 'T1', 'D1', '[]', '22', 'public',"
+            " 'c1', ?, ?)",
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            "INSERT INTO youtube_upload (id, short_id, fingerprint, status, title, description,"
+            " tags_json, category_id, privacy_status, video_checksum_sha256,"
+            " created_at, updated_at)"
+            " VALUES ('u2', 'sh2', 'fp2', 'pending', 'T2', 'D2', '[]', '22', 'public',"
+            " 'c2', ?, ?)",
+            (now_iso, now_iso),
+        )
+        # u2 has an active job in jobs table
+        conn.execute(
+            "INSERT INTO jobs (id, type, status, idempotency_key, input_json, output_json,"
+            " progress, attempt, max_attempts, cancel_requested, created_at, updated_at)"
+            " VALUES ('j2', 'youtube.upload', 'RUNNING', 'youtube:upload:u2', '{}', '{}',"
+            " 0, 1, 3, 0, ?, ?)",
+            (now_iso, now_iso),
+        )
+
+    stale = repo.list_pending_stale()
+    assert len(stale) == 1
+    assert stale[0]["id"] == "u1"
+
