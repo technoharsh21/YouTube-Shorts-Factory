@@ -761,3 +761,56 @@ class TestStableFingerprint:
         d1 = {"a": 1}
         d2 = {"a": 2}
         assert stable_fingerprint(d1) != stable_fingerprint(d2)
+
+
+# ---------------------------------------------------------------------------
+# Narration Segment Roles and Aliases
+# ---------------------------------------------------------------------------
+
+class TestNarrationRoles:
+    def test_escalation_role_valid(self):
+        from shorts_factory.ai.schemas import NarrationResponseSegment
+        seg = NarrationResponseSegment(
+            segment_id="seg1",
+            role="escalation",
+            text="The greed began to show.",
+        )
+        assert seg.role == "escalation"
+
+        domain_seg = NarrationSegment(
+            segment_id="seg1",
+            role="escalation",
+            text="The greed began to show.",
+        )
+        assert domain_seg.role == "escalation"
+
+    def test_role_aliases_normalization(self):
+        from shorts_factory.ai.schemas import NarrationResponseSegment
+        seg = NarrationResponseSegment(
+            segment_id="seg2",
+            role="body",
+            text="They took more than agreed.",
+        )
+        assert seg.role == "commentary"
+
+        seg_clues = NarrationResponseSegment(
+            segment_id="seg3",
+            role="clues",
+            text="Strange details were everywhere.",
+        )
+        assert seg_clues.role == "escalation"
+
+        seg_twist = NarrationResponseSegment(
+            segment_id="seg4",
+            role="twist",
+            text="Then the alarm tripped.",
+        )
+        assert seg_twist.role == "payoff"
+
+        domain_seg = NarrationSegment(
+            segment_id="seg5",
+            role="intro",
+            text="Wait until you see this.",
+        )
+        assert domain_seg.role == "hook"
+

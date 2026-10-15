@@ -103,6 +103,12 @@ class GenerationConfig(BaseModel):
     # ── Generation options ────────────────────────────────────────────────
     #: AI Director editorial planning on/off (default = server setting).
     ai_director_enabled: bool | None = None
+    #: Channel branding watermark burn on/off and opacity override (0.05 - 1.0).
+    watermark_enabled: bool | None = None
+    watermark_opacity: float | None = Field(default=None, ge=0.05, le=1.0)
+    watermark_x: int | None = Field(default=None, ge=0, le=1920)
+    watermark_y: int | None = Field(default=None, ge=0, le=1920)
+    watermark_w: int | None = Field(default=None, ge=20, le=1080)
 
     @model_validator(mode="after")
     def _coherent(self) -> GenerationConfig:
@@ -180,8 +186,10 @@ class GenerationConfig(BaseModel):
             update["render_profile"] = self.render_profile
         if self.render_framing is not None:
             update["render_framing"] = self.render_framing
+            update["render_framing_override"] = self.render_framing
         elif self.bg_template_id is not None:
             update["render_framing"] = "custom_template"
+            update["render_framing_override"] = "custom_template"
         if self.bg_template_id is not None:
             update["bg_template_id"] = self.bg_template_id
         if self.bg_window_x is not None:
@@ -225,6 +233,16 @@ class GenerationConfig(BaseModel):
             update["narration_audio_volume"] = self.narration_audio_volume
         if self.ai_director_enabled is not None:
             update["ai_director_enabled"] = self.ai_director_enabled
+        if self.watermark_enabled is not None:
+            update["watermark_enabled"] = self.watermark_enabled
+        if self.watermark_opacity is not None:
+            update["watermark_opacity"] = self.watermark_opacity
+        if self.watermark_x is not None:
+            update["watermark_x"] = self.watermark_x
+        if self.watermark_y is not None:
+            update["watermark_y"] = self.watermark_y
+        if self.watermark_w is not None:
+            update["watermark_width"] = self.watermark_w
         if not update:
             return settings
         return settings.model_copy(update=update)

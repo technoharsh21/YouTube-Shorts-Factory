@@ -829,3 +829,83 @@ class TestExtractThumbnailRealFFmpeg:
             target_width=640, target_height=480,  # wrong
         )
         assert any("1280" in i for i in issues)
+
+
+def test_split_overlong_word() -> None:
+    from shorts_factory.subtitles.grouping import split_overlong_word
+
+    assert split_overlong_word("short", 16) == ["short"]
+    assert split_overlong_word("hello-world", 8) == ["hello-", "world"]
+    assert split_overlong_word("rickandmortyadventures.com", 16) == [
+        "rickandmortyadv-",
+        "entures.com",
+    ]
+
+
+def test_group_timed_words_handles_overlong_words() -> None:
+    from datetime import UTC, datetime
+    from shorts_factory.subtitles.grouping import group_timed_words
+    from shorts_factory.subtitles.model import (
+        CaptionDocument,
+        CaptionGroupingConfig,
+        CaptionStyle,
+    )
+    from shorts_factory.subtitles.timing import TimedWord
+    from shorts_factory.subtitles.validate import validate_caption_document
+
+    cfg = CaptionGroupingConfig(max_words=3, max_chars=24, line_chars=16)
+    style = CaptionStyle(font_size=68)
+    words = [
+        TimedWord(
+            text="Buckle",
+            start_s=0.0,
+            end_s=0.5,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="up",
+            start_s=0.5,
+            end_s=1.0,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="for",
+            start_s=1.0,
+            end_s=1.5,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+        TimedWord(
+            text="rickandmortyadventures.com",
+            start_s=1.5,
+            end_s=2.5,
+            segment_id="s1",
+            origin="narration-segment-word-split",
+        ),
+    ]
+
+    captions = group_timed_words(words, cfg, source="narration", duration_s=3.0)
+    assert len(captions) >= 2
+    assert all(len(c.text) <= cfg.max_chars for c in captions)
+    assert all(all(len(line) <= cfg.line_chars for line in c.lines) for c in captions)
+
+    doc = CaptionDocument(
+        short_id="test_overlong",
+        candidate_id="c1",
+        caption_source="narration",
+        language="en",
+        duration_s=3.0,
+        timing_fingerprint="fp",
+        grouping_fingerprint=cfg.fingerprint(),
+        style_fingerprint=style.fingerprint(),
+        captions=captions,
+        word_timing_derived=True,
+        created_at=datetime.now(UTC),
+    )
+    issues = validate_caption_document(
+        doc, grouping=cfg, style=style, canvas_width=1080, canvas_height=1920
+    )
+    assert issues == []
+

@@ -232,10 +232,11 @@ def generate_narration(
 
         errors: list[str] = []
         if collected.candidate_id != candidate.candidate_id:
-            errors.append(
-                f"candidate_id mismatch: expected {candidate.candidate_id!r}, "
-                f"got {collected.candidate_id!r}"
+            log.warning(
+                "narration candidate_id mismatch normalized",
+                extra={"expected": candidate.candidate_id, "got": collected.candidate_id},
             )
+            collected = collected.model_copy(update={"candidate_id": candidate.candidate_id})
         if not collected.segments:
             errors.append("no segments in response")
         for seg in collected.segments:

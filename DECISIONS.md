@@ -614,5 +614,52 @@ Status: Accepted (2026-10-14)
    - The worker autonomously identifies overdue or pending uploads every minute and publishes them immediately.
    - Full support for both worker-internal cron poller and OS-level system crontab.
 
+## ADR-050 — Channel Branding Watermark & Safe-Zone Overlay Architecture
+Status: Accepted (2026-10-14)
+
+1. **Context & Motivation**:
+   - Creators need distinct channel branding burned directly into their video renders and thumbnails to establish authentic brand identity and satisfy fair-use transformativeness standards under platform copyright guidelines.
+   - The branding overlay must respect YouTube mobile player safe zones (avoiding sound controls top-right, like/comment rail right, and title/channel/captions bottom).
+   - Overlay composition must be optional, support configurable opacity (e.g. 50-60%) and scaling, and must not break render determinism or invalidate existing cached render fingerprints when disabled.
+2. **Decision**:
+   - Store branding logo files in `storage/branding/` (`storage/branding/logo.png`), accessible via dedicated REST endpoints (`/branding/logo`, `/branding/logo/file`).
+   - Extend `RenderConfig` with typed watermark properties (`watermark_path`, `watermark_opacity`, `watermark_x=60`, `watermark_y=130`, `watermark_w=140`).
+   - Include watermark attributes in `RenderConfig.fingerprint()` only when enabled, keeping legacy and watermark-disabled fingerprints byte-identical.
+   - Implement FFmpeg filter graph compositing:
+     - Pre-scale logo with aspect ratio preservation: `[{wm_idx}:v]scale={w}:-2,format=rgba,colorchannelmixer=aa={opacity:.2f}[wm]`.
+     - Overlay on the composited base frame at safe-zone `(watermark_x, watermark_y)`: `overlay=60:130:repeatlast=1:format=auto`.
+     - Chain watermark overlay cleanly before burned captions (`ass=...`) and pixel formatting (`format=yuv420p[v]`).
+     - Support both single-shot layouts and multi-shot editorial director renders (`_render_multi_shot`).
+   - Expose in UI:
+     - Toggle: "Burn Channel Watermark (Harsh Gaming)" with opacity slider (10% to 100%, step 5%) in `generate-config.tsx`.
+     - Dedicated `ChannelBrandingCard` in `/settings` with live watermark preview, file metadata, upload/replace button, starter badge generator, and delete button.
+3. **Consequences**:
+   - Users can upload any PNG/JPG/WEBP logo or generate a default starter badge for Harsh Gaming.
+   - Video renders and extracted thumbnails automatically include the channel watermark in the safe zone at the chosen opacity.
+
+## ADR-051 — Interactive Draggable Watermark Positioning & Hierarchy
+Status: Accepted (2026-10-14)
+
+1. **Context & Motivation**:
+   - Creators requested the ability to freely drag and drop their branding logo/watermark anywhere on the screen during Stage 2 ("Configure") of the Short creation wizard, rather than having it stuck at a fixed top-left coordinate (`x=60, y=130`).
+   - Creators also required the ability to set a new default watermark position from the Settings page (`/settings`) so future generations automatically use their preferred placement.
+2. **Decision**:
+   - Create an interactive `WatermarkPositioner` component with pointer-capture drag & drop:
+     - 9:16 portrait canvas mockup corresponding directly to the 1080×1920 reference coordinate space.
+     - YouTube Shorts UI safe-area overlays indicating top notch, bottom caption zone, and right-hand engagement rail.
+     - Live coordinate conversion from mouse/touch pointer movements to reference coordinates with canvas boundary clamping.
+     - Quick-placement preset buttons (📍 Top-Left `[60, 130]`, 📍 Top-Right `[880, 130]`, 📍 Center `[470, 890]`, 📍 Bottom-Left `[60, 1400]`).
+     - Manual sliders for fine coordinate tweaking (`x`, `y`, `width`, `opacity`).
+   - Coordinate hierarchy:
+     1. Per-short `GenerationConfig` overrides (`watermark_x`, `watermark_y`, `watermark_w`).
+     2. Channel saved configuration in `storage/branding/branding.json` via `POST /branding/logo/position`.
+     3. System defaults (`x=60, y=130, w=140, opacity=0.6`).
+   - Integrated into both wizard Step 2 (`GenerateConfigFields` in `apps/web/src/components/generate-config.tsx`) and the Settings page (`ChannelBrandingCard` in `apps/web/src/app/settings/page.tsx`).
+3. **Consequences**:
+   - Creators can reposition the watermark with full live feedback in the browser.
+   - Watermark coordinates are seamlessly passed down to FFmpeg rendering without breaking deterministic cache fingerprints.
+
+
+
 
 

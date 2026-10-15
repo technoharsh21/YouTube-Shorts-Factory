@@ -19,13 +19,22 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-NarrationSegmentRole = Literal["hook", "context", "commentary", "payoff", "ending"]
+NarrationSegmentRole = Literal[
+    "hook", "context", "commentary", "escalation", "payoff", "ending"
+]
 
-SEGMENT_ROLES: tuple[str, ...] = ("hook", "context", "commentary", "payoff", "ending")
+SEGMENT_ROLES: tuple[str, ...] = (
+    "hook",
+    "context",
+    "commentary",
+    "escalation",
+    "payoff",
+    "ending",
+)
 
 _WORD_RE = re.compile(r"\S+")
 
@@ -54,6 +63,16 @@ class NarrationSegment(BaseModel):
     relative_end_s: float = Field(default=0.0, ge=0)
     #: Word count recomputed from text (model-supplied values are discarded).
     word_count: int = Field(default=0, ge=0)
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _normalize_role(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            from ..ai.schemas import _ROLE_ALIASES
+
+            norm = v.strip().lower()
+            return _ROLE_ALIASES.get(norm, norm)
+        return v
 
     @field_validator("text")
     @classmethod

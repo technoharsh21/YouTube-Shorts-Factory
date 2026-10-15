@@ -466,10 +466,44 @@ def generation_config_options() -> dict[str, Any]:
         })
     langs = sorted({v.language for v in voices if v.language} | {"en"})
     languages = [{"code": c, "label": language_label(c)} for c in langs]
+
+    logo_file = Path(getattr(s, "branding_dir", Path("storage/branding"))) / "logo.png"
+    channel_title = "Harsh Gaming"
+    if _db is not None:
+        try:
+            from ..db.repos import YouTubeConnectionRepository
+            conn = YouTubeConnectionRepository(_db).get()
+            if conn and conn.get("channel_title"):
+                channel_title = str(conn["channel_title"])
+        except Exception:
+            pass
+
+    cfg_file = Path(getattr(s, "branding_dir", Path("storage/branding"))) / "branding.json"
+    b_cfg = {}
+    if cfg_file.is_file():
+        try:
+            b_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    default_wm_op = float(b_cfg.get("opacity", s.watermark_opacity))
+    default_wm_x = int(b_cfg.get("x", getattr(s, "watermark_x", 60)))
+    default_wm_y = int(b_cfg.get("y", getattr(s, "watermark_y", 130)))
+    default_wm_w = int(b_cfg.get("w", getattr(s, "watermark_width", 140)))
+
     return {
         "profiles": presets,
         "voices": [v.model_dump() for v in voices],
         "languages": languages,
+        "branding": {
+            "logo_exists": logo_file.is_file(),
+            "logo_url": "/branding/logo/file" if logo_file.is_file() else "",
+            "channel_title": channel_title,
+            "default_opacity": default_wm_op,
+            "default_x": default_wm_x,
+            "default_y": default_wm_y,
+            "default_w": default_wm_w,
+        },
         "defaults": {
             "min_duration_s": s.candidate_min_duration_s,
             "max_duration_s": s.candidate_max_duration_s,
@@ -492,6 +526,11 @@ def generation_config_options() -> dict[str, Any]:
             "bg_window_y": s.bg_window_y if s.bg_window_y is not None else 656,
             "bg_window_w": s.bg_window_w if s.bg_window_w is not None else 1080,
             "bg_window_h": s.bg_window_h if s.bg_window_h is not None else 608,
+            "watermark_enabled": s.watermark_enabled,
+            "watermark_opacity": default_wm_op,
+            "watermark_x": default_wm_x,
+            "watermark_y": default_wm_y,
+            "watermark_w": default_wm_w,
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }

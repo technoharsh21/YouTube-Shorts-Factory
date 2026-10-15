@@ -88,9 +88,15 @@ class RenderConfig:
     bg_window_y: int = 656
     bg_window_w: int = 1080
     bg_window_h: int = 608
+    # Watermark overlay (branding)
+    watermark_path: str | None = None
+    watermark_opacity: float = 0.6
+    watermark_x: int = 60
+    watermark_y: int = 130
+    watermark_w: int = 140
 
     def fingerprint(self) -> str:
-        return stable_fingerprint({
+        d: dict[str, object] = {
             "width": self.width, "height": self.height, "fps": self.fps,
             "encoder": self.encoder, "crf": self.crf, "preset": self.preset,
             "audio_bitrate": self.audio_bitrate,
@@ -98,7 +104,16 @@ class RenderConfig:
             "bg_template": self.bg_template_path,
             "bg_has_alpha": self.bg_template_has_alpha,
             "bg_window": [self.bg_window_x, self.bg_window_y, self.bg_window_w, self.bg_window_h],
-        })
+        }
+        if self.watermark_path:
+            d["watermark"] = [
+                self.watermark_path,
+                self.watermark_opacity,
+                self.watermark_x,
+                self.watermark_y,
+                self.watermark_w,
+            ]
+        return stable_fingerprint(d)
 
     def video_args(self) -> list[str]:
         if self.encoder == "cpu":
@@ -139,9 +154,10 @@ def _filter_graph(
     cfg: RenderConfig,
     crop_filters: list[str] | None = None,
     subtitle_filter: str | None = None,
+    watermark_idx: int | None = None,
 ) -> str:
-    """Filter graph. ``crop_filters=None`` and ``subtitle_filter=None`` →
-    the EXACT Phase 4/5 centered graph, byte for byte.
+    """Filter graph. ``crop_filters=None``, ``subtitle_filter=None`` and
+    ``watermark_idx=None`` → the EXACT Phase 4/5 centered graph, byte for byte.
 
     ``crop_filters`` (smart framing): ordered list of one-argument-safe
     filter strings applied to the sharp foreground BEFORE scaling —
@@ -151,6 +167,10 @@ def _filter_graph(
     ``scale=w:h`` neither stretches nor distorts. The blurred background
     path is unchanged in both modes.
 
+    ``watermark_idx`` (Channel branding): index of the watermark image input.
+    Overlaid on the composited base frame in the safe zone with configurable
+    opacity and scaling before captions.
+
     ``subtitle_filter`` (Phase 6): a renderer-built ``ass=filename=…``
     argument burned on the COMPOSITED frame (after overlay), so captions
     sit over the finished 9:16 image at their safe-area margins.
@@ -158,13 +178,25 @@ def _filter_graph(
     w, h = cfg.width, cfg.height
     post = f",{subtitle_filter}" if subtitle_filter else ""
     tail = f"{post},format=yuv420p[v]"
+
+    if watermark_idx is not None:
+        wm_chain = (
+            f";[{watermark_idx}:v]scale={cfg.watermark_w}:-2,format=rgba,"
+            f"colorchannelmixer=aa={cfg.watermark_opacity:.2f}[wm];"
+            f"[v_base][wm]overlay={cfg.watermark_x}:{cfg.watermark_y}:repeatlast=1:format=auto{tail}"
+        )
+        base_tail = "[v_base]"
+    else:
+        wm_chain = ""
+        base_tail = tail
+
     if crop_filters is None:
         return (
             f"[0:v]split=2[bg][fg];"
             f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
             f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
             f"[fg]scale={w}:-2[fgs];"
-            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{tail}"
+            f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{base_tail}{wm_chain}"
         )
     pre = ",".join(crop_filters)
     return (
@@ -172,7 +204,7 @@ def _filter_graph(
         f"[bg]scale={w}:{h}:force_original_aspect_ratio=increase,"
         f"crop={w}:{h},gblur=sigma={cfg.gblur_sigma}[bgblur];"
         f"[fg]{pre},scale={w}:{h}[fgs];"
-        f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{tail}"
+        f"[bgblur][fgs]overlay=(W-w)/2:(H-h)/2{base_tail}{wm_chain}"
     )
 
 
@@ -300,12 +332,18 @@ def render_vertical(
         else:
             args += ["-loop", "1", "-t", f"{duration_s:.3f}", "-i", str(t_path)]
 
-    audio_idx = (template_idx + 1) if template_idx is not None else 1
+    # Branding watermark input
+    watermark_idx: int | None = None
+    if cfg.watermark_path and Path(cfg.watermark_path).is_file():
+        watermark_idx = 1 if template_idx is None else 2
+        args += ["-i", str(cfg.watermark_path)]
+
+    audio_idx = 1 + (1 if template_idx is not None else 0) + (1 if watermark_idx is not None else 0)
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
 
     graph = build_filter_graph(
-        cfg, effective_layout, crop_filters, subtitle_filter)
+        cfg, effective_layout, crop_filters, subtitle_filter, watermark_idx)
     args += [
         "-filter_complex", graph,
         "-map", "[v]",
@@ -458,6 +496,18 @@ def _render_multi_shot(
     # ``joined`` is a bare pad label: in filtergraph syntax the label attaches
     # DIRECTLY to the first filter — a comma there declares an empty filter
     # name and FFmpeg fails with ``No such filter: ''``.
+    watermark_idx: int | None = None
+    if cfg.watermark_path and Path(cfg.watermark_path).is_file():
+        watermark_idx = len(shots)
+        statements.append(
+            f"[{watermark_idx}:v]scale={cfg.watermark_w}:-2,format=rgba,"
+            f"colorchannelmixer=aa={cfg.watermark_opacity:.2f}[wm]"
+        )
+        statements.append(
+            f"{joined}[wm]overlay={cfg.watermark_x}:{cfg.watermark_y}:repeatlast=1:format=auto[v_wm]"
+        )
+        joined = "[v_wm]"
+
     if subtitle_filter:
         statements.append(f"{joined}{subtitle_filter},format=yuv420p[v]")
     else:
@@ -467,7 +517,10 @@ def _render_multi_shot(
     for shot, seg_len in zip(shots, seg_lens, strict=True):
         args += ["-ss", f"{shot.start_s:.3f}", "-t", f"{seg_len:.3f}",
                  "-i", str(source_path)]
-    audio_index = len(shots)
+    if watermark_idx is not None:
+        args += ["-i", str(cfg.watermark_path)]
+
+    audio_index = len(shots) + (1 if watermark_idx is not None else 0)
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
 

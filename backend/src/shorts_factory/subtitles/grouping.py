@@ -38,6 +38,35 @@ def _ends_sentence(text: str) -> bool:
     return any(c in _SENT_PUNCT for c in text[len(stripped):])
 
 
+def split_overlong_word(text: str, max_len: int) -> list[str]:
+    """Split a single word exceeding max_len into pieces of at most max_len.
+
+    Prefers splitting after punctuation delimiters (. - _ / @ : ? &).
+    Falls back to hyphenated chunks when no delimiter is available.
+    """
+    if len(text) <= max_len:
+        return [text]
+    delims = (".", "-", "_", "/", "@", ":", "?", "&")
+    chunks: list[str] = []
+    rem = text
+    while len(rem) > max_len:
+        split_idx = -1
+        for d in delims:
+            idx = rem[:max_len].rfind(d)
+            if idx > 0 and idx + 1 > split_idx:
+                split_idx = idx + 1
+        if split_idx <= 2 or split_idx > max_len:
+            chunk = rem[: max_len - 1] + "-"
+            rem = rem[max_len - 1 :]
+        else:
+            chunk = rem[:split_idx]
+            rem = rem[split_idx:]
+        chunks.append(chunk)
+    if rem:
+        chunks.append(rem)
+    return chunks
+
+
 def group_timed_words(
     words: list[TimedWord],
     cfg: CaptionGroupingConfig,
@@ -48,20 +77,41 @@ def group_timed_words(
     """Pack timed words into captions. Timed words must be non-overlapping
     and ordered by start; segments keep their own words contiguous."""
     sanitized_words: list[TimedWord] = []
+    max_word_len = max(4, min(cfg.line_chars, cfg.max_chars))
     for w in words:
         if w.start_s >= duration_s - 0.001:
             continue
         w_start = max(0.0, min(w.start_s, duration_s - 0.01))
         w_end = max(w_start + 0.001, min(duration_s, w.end_s))
-        sanitized_words.append(
-            TimedWord(
-                text=w.text,
-                start_s=round(w_start, 3),
-                end_s=round(w_end, 3),
-                segment_id=w.segment_id,
-                origin=w.origin,
+
+        chunks = split_overlong_word(w.text, max_word_len)
+        if len(chunks) == 1:
+            sanitized_words.append(
+                TimedWord(
+                    text=chunks[0],
+                    start_s=round(w_start, 3),
+                    end_s=round(w_end, 3),
+                    segment_id=w.segment_id,
+                    origin=w.origin,
+                )
             )
-        )
+        else:
+            span = w_end - w_start
+            step = span / len(chunks)
+            for i, chunk in enumerate(chunks):
+                c_start = round(w_start + i * step, 3)
+                c_end = round(w_start + (i + 1) * step, 3)
+                if c_end <= c_start:
+                    c_end = round(c_start + 0.001, 3)
+                sanitized_words.append(
+                    TimedWord(
+                        text=chunk,
+                        start_s=c_start,
+                        end_s=c_end,
+                        segment_id=w.segment_id,
+                        origin=w.origin,
+                    )
+                )
 
     ordered = sorted(sanitized_words, key=lambda w: (w.start_s, w.end_s))
     groups: list[list[TimedWord]] = []
@@ -168,6 +218,8 @@ def _must_break(current: list[TimedWord], w: TimedWord,
     # A single word longer than the budget is allowed alone on its line
     # (words are never broken).
     lines = wrap_lines([t.text for t in current] + [w.text], cfg)
+    if len(lines) > cfg.max_lines:
+        return True
     return any(len(ln) > cfg.line_chars and " " in ln for ln in lines)
 
 

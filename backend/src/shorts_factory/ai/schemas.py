@@ -139,14 +139,39 @@ def extract_json_object(raw: str) -> dict[str, Any]:
     raise ValueError("unbalanced JSON object in model response")
 
 
+_ROLE_ALIASES: dict[str, str] = {
+    "escalation": "escalation",
+    "body": "commentary",
+    "clues": "escalation",
+    "setup": "context",
+    "twist": "payoff",
+    "climax": "payoff",
+    "revelation": "payoff",
+    "loop": "ending",
+    "bridge": "ending",
+    "intro": "hook",
+    "outro": "ending",
+    "conclusion": "ending",
+}
+
+
 class NarrationResponseSegment(BaseModel):
     """Raw model-shaped narration segment (Phase 4). No timing allowed."""
 
     model_config = ConfigDict(extra="forbid")
 
     segment_id: str = Field(min_length=1, max_length=64)
-    role: Literal["hook", "context", "commentary", "payoff", "ending"]
+    role: Literal["hook", "context", "commentary", "escalation", "payoff", "ending"]
     text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _normalize_role(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            norm = v.strip().lower()
+            return _ROLE_ALIASES.get(norm, norm)
+        return v
+
 
 
 class NarrationResponse(BaseModel):

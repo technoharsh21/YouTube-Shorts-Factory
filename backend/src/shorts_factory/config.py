@@ -150,6 +150,9 @@ class Settings(BaseSettings):
     #: style (GenerationConfig). NONE = the preset's own caption choice.
     #: Never set from the environment — only by GenerationConfig.apply_to.
     render_caption_override: bool | None = None
+    #: Per-request framing override applied ON TOP of the selected preset.
+    #: NONE = the preset's own layout choice. Only set by GenerationConfig.apply_to.
+    render_framing_override: str | None = None
     render_width: int = Field(default=1080, gt=0)
     render_height: int = Field(default=1920, gt=0)
     render_fps: int = Field(default=30, gt=0, le=120)
@@ -172,6 +175,15 @@ class Settings(BaseSettings):
     bg_window_y: int | None = None
     bg_window_w: int | None = None
     bg_window_h: int | None = None
+
+    # Branding / Channel Watermark (Transformative content & brand identity)
+    branding_dir: Path = Path("storage/branding")
+    watermark_enabled: bool = False
+    watermark_path: Path | None = None
+    watermark_opacity: float = Field(default=0.6, ge=0.05, le=1.0)
+    watermark_x: int = Field(default=60, ge=0)
+    watermark_y: int = Field(default=130, ge=0)
+    watermark_width: int = Field(default=140, gt=0)
 
     # Vision (Phase 5) — optional visual intelligence. Disabled by default:
     # with vision_enabled=false the pipeline is bit-identical to Phase 4.

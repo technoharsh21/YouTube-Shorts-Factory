@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
-import { api, fmtBytes, useApi } from '@/lib/api';
+import { useState, useRef, useEffect, type ReactNode } from 'react';
+import { api, API_URL, fmtBytes, useApi } from '@/lib/api';
+import { WatermarkPositioner, type WatermarkCoords } from '@/components/watermark-positioner';
 import {
   ActionButton,
   Badge,
@@ -501,6 +502,248 @@ function StorageManagerCard({
   );
 }
 
+type BrandingStatus = {
+  exists: boolean;
+  filename: string;
+  path: string;
+  url: string | null;
+  channel_name: string;
+  size_bytes: number;
+  default_opacity: number;
+  default_x: number;
+  default_y: number;
+  default_w: number;
+};
+
+function ChannelBrandingCard() {
+  const { data: branding, error, loading, refresh } = useApi<BrandingStatus>('/branding/logo');
+  const [uploading, setUploading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [coords, setCoords] = useState<WatermarkCoords>({
+    x: 60,
+    y: 130,
+    w: 140,
+    opacity: 0.6,
+  });
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (branding) {
+      setCoords({
+        x: branding.default_x ?? 60,
+        y: branding.default_y ?? 130,
+        w: branding.default_w ?? 140,
+        opacity: branding.default_opacity ?? 0.6,
+      });
+    }
+  }, [branding?.default_x, branding?.default_y, branding?.default_w, branding?.default_opacity]);
+
+  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setActionError(null);
+    setSuccessMsg(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`${API_URL}/branding/logo`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Upload failed');
+      }
+      setSuccessMsg(`Uploaded ${file.name} successfully.`);
+      void refresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleResetDefault = async () => {
+    setActionError(null);
+    setSuccessMsg(null);
+    try {
+      await api('/branding/logo/reset-default', { method: 'POST' });
+      setSuccessMsg('Generated default channel logo badge.');
+      void refresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to generate default badge');
+    }
+  };
+
+  const handleDelete = async () => {
+    setActionError(null);
+    setSuccessMsg(null);
+    try {
+      await api('/branding/logo', { method: 'DELETE' });
+      setSuccessMsg('Branding logo deleted.');
+      void refresh();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Delete failed');
+    }
+  };
+
+  const handleSaveDefault = async () => {
+    setSavingDefault(true);
+    setSaveSuccess(false);
+    setActionError(null);
+    try {
+      await api('/branding/logo/position', {
+        method: 'POST',
+        json: {
+          x: coords.x,
+          y: coords.y,
+          w: coords.w,
+          opacity: coords.opacity,
+        },
+      });
+      setSaveSuccess(true);
+      setSuccessMsg(
+        `Default watermark placement saved (x=${coords.x}, y=${coords.y}, w=${coords.w}px, opacity=${Math.round(
+          coords.opacity * 100
+        )}%).`
+      );
+      void refresh();
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save default placement');
+    } finally {
+      setSavingDefault(false);
+    }
+  };
+
+  return (
+    <Card title={`Channel Branding & Watermark (${branding?.channel_name || 'Harsh Gaming'})`}>
+      <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
+        Burn your channel logo watermark onto rendered Shorts and thumbnails to establish authentic brand identity and satisfy YouTube copyright fair-use transformativeness standards.
+      </p>
+
+      {actionError && (
+        <div style={{ marginBottom: 12 }}>
+          <ErrorState error={{ message: actionError }} />
+        </div>
+      )}
+      {successMsg && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            background: 'rgba(34,197,94,0.1)',
+            color: '#22c55e',
+            borderRadius: 4,
+            fontSize: 12,
+          }}
+        >
+          ✓ {successMsg}
+        </div>
+      )}
+
+      {/* Interactive Watermark Positioner */}
+      <div style={{ marginBottom: 20 }}>
+        <WatermarkPositioner
+          logoUrl={branding?.exists ? `${API_URL}/branding/logo/file?t=${Date.now()}` : undefined}
+          channelName={branding?.channel_name || 'Harsh Gaming'}
+          coords={coords}
+          onChange={setCoords}
+          onSaveDefault={handleSaveDefault}
+          savingDefault={savingDefault}
+          saveSuccess={saveSuccess}
+        />
+      </div>
+
+      {/* Logo File Details & Controls */}
+      <div
+        style={{
+          background: 'var(--surface-2, rgba(255,255,255,0.03))',
+          borderRadius: 8,
+          border: '1px solid var(--border)',
+          padding: 16,
+        }}
+      >
+        <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10, color: 'var(--foreground)' }}>
+          Logo Asset Management
+        </div>
+        <table style={{ marginBottom: 16 }}>
+          <tbody>
+            <tr>
+              <td style={{ width: 140 }}>Channel Name</td>
+              <td><strong>{branding?.channel_name || 'Harsh Gaming'}</strong></td>
+            </tr>
+            <tr>
+              <td>Logo File</td>
+              <td className="mono">{branding?.path || 'storage/branding/logo.png'}</td>
+            </tr>
+            <tr>
+              <td>Status</td>
+              <td>
+                {branding?.exists ? (
+                  <Badge status="READY" label={`Active (${fmtBytes(branding.size_bytes)})`} />
+                ) : (
+                  <Badge status="IDLE" label="Not Found" />
+                )}
+              </td>
+            </tr>
+            <tr>
+              <td>Default Geometry</td>
+              <td className="mono">
+                x={branding?.default_x ?? 60}, y={branding?.default_y ?? 130}, width={branding?.default_w ?? 140}px, opacity={Math.round((branding?.default_opacity ?? 0.6) * 100)}%
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div className="btn-row" style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp"
+            onChange={handleUpload}
+            style={{ display: 'none' }}
+            id="branding-logo-file-input"
+          />
+          <ActionButton
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+          >
+            {uploading ? 'Uploading...' : branding?.exists ? 'Upload / Replace Logo' : 'Upload Logo'}
+          </ActionButton>
+
+          <ActionButton
+            variant="secondary"
+            onClick={handleResetDefault}
+            disabled={uploading}
+          >
+            Generate Starter Badge
+          </ActionButton>
+
+          {branding?.exists && (
+            <ActionButton
+              variant="danger"
+              onClick={handleDelete}
+              disabled={uploading}
+            >
+              Delete Logo
+            </ActionButton>
+          )}
+        </div>
+        <p className="hint" style={{ marginTop: 10, fontSize: 11, marginBottom: 0 }}>
+          Place your logo directly in <code>storage/branding/logo.png</code> or use the upload button above.
+          Transparent PNG is recommended. Drag the watermark above to your preferred spot and click &quot;Save as Channel Default&quot;.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 /* ── page ──────────────────────────────────────────────────────────────── */
 
 export default function SettingsPage() {
@@ -520,13 +763,17 @@ export default function SettingsPage() {
     <>
       <PageHeader
         title="Settings"
-        subtitle="Effective configuration — read-only. There is no settings write API; everything is configured via environment variables (SSF_*)."
+        subtitle="Effective configuration and channel branding. There is no settings write API; defaults are configured via environment variables (SSF_*)."
         actions={
           <button className="secondary" onClick={refreshAll}>
             Refresh
           </button>
         }
       />
+
+      <div style={{ marginBottom: 24 }}>
+        <ChannelBrandingCard />
+      </div>
 
       <StorageManagerCard
         stats={storage.data}

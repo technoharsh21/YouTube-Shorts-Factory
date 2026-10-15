@@ -398,7 +398,7 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
                     enabled=caption_override,
                     bottom_margin_px=preset.caption_profile.bottom_margin_px,
                     top_margin_px=preset.caption_profile.top_margin_px))
-        framing_override = getattr(settings, "render_framing", None)
+        framing_override = getattr(settings, "render_framing_override", None)
         if framing_override:
             try:
                 ov_layout = LayoutName(framing_override)

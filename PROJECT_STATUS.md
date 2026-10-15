@@ -1,29 +1,60 @@
 # Project Status
 
 ## Current Phase
-Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement — COMPLETE
+Channel Branding & Transformative Watermark System — COMPLETE
 
 ## Current Task
-Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement — COMPLETE:
-1. **Network Error Classification & Re-Arming (`youtube/service.py`, `youtube/schedule.py`)**:
-   - Fixed bug where `urllib.error.URLError` (network not yet connected during PC startup) was caught during token refresh and converted from `kind="network"` to `kind="token_refresh"`.
-   - Prevented false-positive account disconnections and permanent schedule failure states on transient startup disconnects.
-   - Added `recover_transient_failures()` to `ScheduleRepository` and integrated into `worker/main.py` poller cycle to smoothly re-arm any offline-failed schedules into `retry_wait`.
-2. **Overdue Schedule Catch-Up & Future Bound Protection (`youtube/service.py`)**:
-   - Overdue schedules (whose scheduled time elapsed while PC was off) are uploaded with target privacy (`public`) and `publish_at=None`, preventing YouTube Data API 400 Bad Request error (which requires `publishAt` to be strictly in the future).
-   - Once upload completes, overdue schedules are marked directly as `published`.
-3. **High-CTR AI Metadata Generation (`ai/prompts/youtube-metadata/generate-v1.md`, `pipeline/shorts.py`, `youtube/metadata_builder.py`)**:
-   - Upgraded prompt to generate viral, scroll-stopping YouTube Shorts titles (ending in `#shorts`) and 4-part structured descriptions (The Hook, The Story / Breakdown, Community Debate & CTA question, and Trending Hashtags).
-   - Fixed `_handle_metadata_job` failing for original-audio shorts by falling back to candidate spoken dialogue.
-   - Broadened `is_placeholder_title()` and added `is_placeholder_description()` to catch generic patterns like `"Rick and Morty S01E01 Pilot Clip"` and replace them with high-CTR titles.
-4. **Pending Uploads Auto-Recovery & Cron Job Integration (`worker/main.py`, `youtube/schedule.py`, `worker/check_pending.py`, `scripts/check-pending-uploads.sh`)**:
-   - `ScheduleRepository.recover_transient_failures()` upgraded with `connection_active=True`. When YouTube connects, schedules failed due to offline/disconnected states automatically re-arm to `awaiting_publish` (if video already uploaded) or `retry_wait` (for upload).
-   - `ScheduleRepository.reset_exhausted_overdue_verifications()` restores verification attempts for overdue items that failed during offline boot.
-   - `YouTubeUploadRepository.list_pending_stale()` automatically finds and re-enqueues direct uploads stalled in `pending`/`uploading`.
-   - Standalone CLI command `ssf-check-pending` (`shorts_factory.worker.check_pending`), shell script `scripts/check-pending-uploads.sh`, and npm script `pnpm check:pending` added for manual and Linux crontab execution.
-   - Live verified: Overdue shorts automatically published:
-     - Short `92e7d93a`: *"Rick Wants to Blow Up the Earth Just for Morty's Love Life?! 🤯 #shorts"* ([https://youtube.com/shorts/BU7CPE7h2T0](https://youtube.com/shorts/BU7CPE7h2T0))
-     - Short `09d47ac8`: *"Rick and Morty S01E01 Pilot Moment"* ([https://youtube.com/shorts/uDA5CZ6MyyE](https://youtube.com/shorts/uDA5CZ6MyyE))
+Watermark Position Pipeline & Config Alignment — COMPLETE:
+1. **Per-Short Generation Config Resolution (`pipeline/shorts.py`)**:
+   - Fixed an issue where custom watermark coordinates chosen in Stage 2 of the wizard (`watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity`) were ignored during FFmpeg render compositing.
+   - Added `_generation_config(short)` to extract parameters directly from `short["requirements"]["generation"]` (where `_merge_generation()` stores them), rather than checking empty `short["meta"]["generation_config"]`.
+   - Fixed fallback precedence: explicit per-short config now takes precedence over channel defaults in `storage/branding/branding.json`.
+2. **Frontend Config Bundling & Pixel-Perfect Canvas (`generate-config.tsx`, `watermark-positioner.tsx`)**:
+   - Updated `buildConfig()` in `generate-config.tsx` to bundle the complete watermark tuple (`watermark_enabled`, `watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity`) whenever watermark is enabled, preventing unchanged default fields from being dropped during form diffing.
+   - Replaced canvas border with `boxShadow` outline in `WatermarkPositioner` to eliminate 2px border offset, making mouse coordinate mapping to 1080×1920 reference space exact.
+   - Added "Save as Channel Default" action directly to `GenerateConfigFields` so creators can optionally persist their preferred watermark positioning as the channel default.
+3. **Verification**:
+   - Re-rendered short `4c07be1b30b348b29e48f8cc741fdbac` with `watermark_x: 23, watermark_y: 692, watermark_w: 140`; verified in database metadata and output MP4 stream that FFmpeg applied `overlay=23:692`.
+
+Previous: Moment Narration Schema Harmonization & Prompt Grounding — COMPLETE:
+1. **Narration Role Schema Harmonization (`ai/schemas.py`, `narration/model.py`)**:
+   - Resolved `literal_error` on Short generation (e.g. short `4c07be1b30b348b29e48f8cc741fdbac`) where prompts instructed the LLM to output storytelling beats like `escalation` or `body`, but Pydantic schemas only permitted `Literal["hook", "context", "commentary", "payoff", "ending"]`.
+   - Added `"escalation"` to `NarrationResponseSegment.role` and domain `NarrationSegmentRole`.
+   - Implemented `_ROLE_ALIASES` with `mode="before"` field validators to reliably normalize storytelling synonyms (`body` -> `commentary`, `clues` -> `escalation`, `setup` -> `context`, `twist` / `climax` / `revelation` -> `payoff`, `intro` -> `hook`, `outro` / `loop` / `bridge` -> `ending`).
+2. **Prompt Grounding & Variable Completeness (`prompts/moment-narration/suspense-mystery-v1.md`, `karma-downfall-v1.md`)**:
+   - Fixed missing `<<requirements>>` and `<<candidate_json>>` variables in `suspense-mystery-v1.md` and `karma-downfall-v1.md`.
+3. **Pipeline Robustness & Recovery (`narration/generate.py`)**:
+   - In `generate_narration()`, deterministically normalized single-candidate `candidate_id` mismatches (with logged warnings).
+
+Previous: Channel Branding & Transformative Watermark System — COMPLETE:
+1. **Interactive Draggable Watermark Canvas (`components/watermark-positioner.tsx`)**:
+   - Built interactive `WatermarkPositioner` component with pointer-capture drag & drop:
+     - 9:16 portrait phone canvas mockup matching the 1080×1920 reference coordinate space.
+     - YouTube Shorts safe-area overlay guides: top header safe zone, bottom caption safe zone, and right-side interactive engagement buttons (Like, Comment, Share).
+     - Live coordinate conversion from mouse movement to reference pixel coordinates (`x`, `y`) with canvas boundary clamping.
+     - Quick-placement presets (📍 Top-Left `[60, 130]`, 📍 Top-Right `[880, 130]`, 📍 Center `[470, 890]`, 📍 Bottom-Left `[60, 1400]`).
+     - Sliders for fine-tuning X position (0–940px), Y position (0–1800px), Logo Width (80–280px), and Opacity (10%–100%).
+   - Integrated into Stage 2 ("Configure") of the Short Generation Wizard (`GenerateConfigFields`), allowing creators to reposition the watermark freely per short.
+   - Integrated into `/settings` (`ChannelBrandingCard`) with a "Save as Channel Default" action that updates default coordinates for future generations.
+2. **Backend Watermark Placement & Persistence (`api/branding_routes.py`, `generation.py`, `pipeline/shorts.py`)**:
+   - Extended `GenerationConfig` and `Settings` with `watermark_x`, `watermark_y`, and `watermark_w`.
+   - Added `POST /branding/logo/position` endpoint that validates coordinates and persists default channel placement to `storage/branding/branding.json`.
+   - Pipeline render step (`_h_render`) resolves coordinates with hierarchical precedence: explicit short `GenerationConfig` > channel `branding.json` > system defaults (`60, 130, 140`).
+3. **Asset Storage & Management (`storage/branding/`, `api/branding_routes.py`)**:
+   - Persistent `storage/branding/` asset directory with default channel logo at `storage/branding/logo.png`.
+   - RESTful branding endpoints: `GET /branding/logo`, `GET /branding/logo/file`, `POST /branding/logo`, `DELETE /branding/logo`, and `POST /branding/logo/reset-default`.
+4. **Automated FFmpeg Overlay Filter (`render/vertical.py`, `render/layouts.py`)**:
+   - `RenderConfig` with typed watermark properties (`watermark_path`, `watermark_opacity`, `watermark_x`, `watermark_y`, `watermark_w`).
+   - Scales logo to `watermark_w` maintaining aspect ratio (`scale={w}:-2`).
+   - Applies opacity via RGBA alpha channel mixer (`format=rgba,colorchannelmixer=aa={opacity:.2f}`).
+   - Composites over finished canvas (`overlay={x}:{y}:repeatlast=1:format=auto`), chained cleanly before subtitles and `format=yuv420p`.
+5. **Caption Wrapping Bug Fix (`subtitles/grouping.py`)**:
+   - Fixed `CaptionError: caption document is not renderable` where overlong tokens (>24 chars) exceeded canvas safe width (888px).
+   - Added `split_overlong_word()` and line-cap break enforcement in `_must_break`. Short `85c4e573` re-rendered and completed successfully.
+6. **Testing & Verification**:
+   - Added unit and live FFmpeg integration test suite `backend/tests/test_branding_watermark.py` (8/8 tests passing, including position persistence).
+   - Next.js TypeScript check (`pnpm --filter @ssf/web typecheck`) 100% green with 0 errors.
+   - Daemons restarted and verified healthy: `ssf-api` (task-2508), `ssf-worker` (task-2511), Next.js web (task-2028).
 5. **Autopilot API & Daemon Alignment (`api/autopilot_routes.py`)**:
    - Fixed `NameError: name 'meta' is not defined` in `get_autopilot_status` by ensuring `meta` and `req` dictionaries are extracted cleanly per short item.
    - Enforced daemon working directory to repository root so SQLite connection resolves to the live database (`storage/shorts_factory.db`).

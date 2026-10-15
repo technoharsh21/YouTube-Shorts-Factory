@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { API_URL, api, useApi } from '@/lib/api';
+import { WatermarkPositioner } from '@/components/watermark-positioner';
 
 /* ── Shapes mirrored from the backend ──────────────────────────────────── */
 
@@ -57,6 +58,11 @@ export type GenerationConfig = {
   bg_window_y?: number;
   bg_window_w?: number;
   bg_window_h?: number;
+  watermark_enabled?: boolean;
+  watermark_opacity?: number;
+  watermark_x?: number;
+  watermark_y?: number;
+  watermark_w?: number;
 };
 
 type ProfileOption = {
@@ -82,6 +88,15 @@ type ConfigOptions = {
   voices: VoiceOption[];
   /** Languages with at least one installed voice (always includes en). */
   languages?: { code: string; label: string }[];
+  branding?: {
+    logo_exists: boolean;
+    logo_url: string;
+    channel_title: string;
+    default_opacity: number;
+    default_x?: number;
+    default_y?: number;
+    default_w?: number;
+  };
   defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s' | 'intro_skip_s' | 'outro_skip_s'>> & {
     min_duration_s: number;
     max_duration_s: number;
@@ -147,6 +162,11 @@ const DEFAULT_FORM: FormState = {
   bg_window_y: 656,
   bg_window_w: 1080,
   bg_window_h: 608,
+  watermark_enabled: false,
+  watermark_opacity: 0.6,
+  watermark_x: 60,
+  watermark_y: 130,
+  watermark_w: 140,
 };
 
 export function useGenerationOptions() {
@@ -180,6 +200,15 @@ export function buildConfig(
   }
   if (form.render_encoder !== d.render_encoder) cfg.render_encoder = form.render_encoder;
   if (form.captions_enabled !== d.captions_enabled) cfg.captions_enabled = form.captions_enabled;
+  if (form.watermark_enabled) {
+    cfg.watermark_enabled = true;
+    cfg.watermark_opacity = form.watermark_opacity;
+    cfg.watermark_x = form.watermark_x;
+    cfg.watermark_y = form.watermark_y;
+    cfg.watermark_w = form.watermark_w;
+  } else if (d.watermark_enabled) {
+    cfg.watermark_enabled = false;
+  }
   if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
   if (form.output_language !== d.output_language) cfg.output_language = form.output_language;
   if (form.speech_rate !== d.speech_rate) cfg.speech_rate = form.speech_rate;
@@ -975,6 +1004,30 @@ export function GenerateConfigFields({
   showProductionStyle = true,
 }: PanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  const handleSaveDefault = async () => {
+    try {
+      setSavingDefault(true);
+      await api('/branding/logo/position', {
+        method: 'POST',
+        json: {
+          x: form.watermark_x ?? 60,
+          y: form.watermark_y ?? 130,
+          w: form.watermark_w ?? 140,
+          opacity: form.watermark_opacity ?? 0.6,
+        },
+      });
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 2500);
+    } catch {
+      // ignore
+    } finally {
+      setSavingDefault(false);
+    }
+  };
+
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     onChange({ ...form, [key]: value });
   const voices = options?.voices ?? [];
@@ -1051,77 +1104,121 @@ export function GenerateConfigFields({
           </label>
         </div>
 
-        {/* Visual Framing selector with side-by-side wireframe layout preview */}
-        <div className="field" style={{ marginTop: 10 }}>
-          <label htmlFor="gc-framing">Framing & Layout Strategy</label>
-          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', marginTop: 4 }}>
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <select id="gc-framing" value={form.render_framing}
-                onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
-                {Object.entries(FRAMING_LABELS).map(([v, l]) => (
+        {/* Unified Framing & Layout Strategy with Live 9:16 Canvas, Framing Backdrop & Draggable/Zoomable Logo */}
+        <div className="field" style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <label htmlFor="gc-framing" style={{ margin: 0, fontWeight: 700, fontSize: 13 }}>
+              Framing & Layout Strategy
+            </label>
+            {options?.branding?.logo_exists ? (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  background: 'rgba(34, 197, 94, 0.15)',
+                  color: '#22c55e',
+                  border: '1px solid rgba(34, 197, 94, 0.3)',
+                  fontWeight: 500,
+                }}
+              >
+                ✓ {options?.branding?.channel_title || 'Harsh Gaming'} Logo
+              </span>
+            ) : null}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+            <select id="gc-framing" value={form.render_framing}
+              onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
+              {Object.entries(FRAMING_LABELS).map(([v, l]) => (
+                <option key={v} value={v}>{l}</option>
+              ))}
+            </select>
+            <div className="btn-row" style={{ margin: 0, gap: 4, flexWrap: 'wrap' }}>
+              {Object.keys(FRAMING_LABELS).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`chip ${form.render_framing === k ? 'active' : 'ghost'}`}
+                  style={{
+                    padding: '4px 8px',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    border: form.render_framing === k ? '1px solid var(--accent)' : '1px solid var(--border)',
+                    background: form.render_framing === k ? 'var(--accent-dim)' : 'transparent',
+                  }}
+                  onClick={() => set('render_framing', k as FormState['render_framing'])}
+                >
+                  {k === 'centered'
+                    ? 'Centered Blur'
+                    : k === 'smart'
+                    ? 'Smart Reframe'
+                    : k === 'full_bleed'
+                    ? 'Full Bleed'
+                    : k === 'presentation'
+                    ? 'Card Inset'
+                    : k === 'custom_template'
+                    ? '🎨 Custom Frame'
+                    : 'Top & Bottom'}
+                </button>
+              ))}
+            </div>
+            <div className="hint" style={{ marginTop: 2 }}>
+              {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
+              {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
+              {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
+              {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
+              {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
+              {form.render_framing === 'custom_template' && 'Custom background framing template (PNG cutout, GIF, or looping MP4) with designated episode window cutout.'}
+            </div>
+
+            <div className="field" style={{ marginTop: 4 }}>
+              <label htmlFor="gc-encoder">Encoder</label>
+              <select id="gc-encoder" value={form.render_encoder}
+                onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
+                {Object.entries(ENCODER_LABELS).map(([v, l]) => (
                   <option key={v} value={v}>{l}</option>
                 ))}
               </select>
-              <div className="btn-row" style={{ margin: 0, gap: 4, flexWrap: 'wrap' }}>
-                {Object.keys(FRAMING_LABELS).map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`chip ${form.render_framing === k ? 'active' : 'ghost'}`}
-                    style={{
-                      padding: '4px 8px',
-                      fontSize: 11,
-                      cursor: 'pointer',
-                      border: form.render_framing === k ? '1px solid var(--accent)' : '1px solid var(--border)',
-                      background: form.render_framing === k ? 'var(--accent-dim)' : 'transparent',
-                    }}
-                    onClick={() => set('render_framing', k as FormState['render_framing'])}
-                  >
-                    {k === 'centered'
-                      ? 'Centered Blur'
-                      : k === 'smart'
-                      ? 'Smart Reframe'
-                      : k === 'full_bleed'
-                      ? 'Full Bleed'
-                      : k === 'presentation'
-                      ? 'Card Inset'
-                      : k === 'custom_template'
-                      ? '🎨 Custom Frame'
-                      : 'Top & Bottom'}
-                  </button>
-                ))}
-              </div>
-              <div className="hint">
-                {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
-                {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
-                {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
-                {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
-                {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
-                {form.render_framing === 'custom_template' && 'Custom background framing template (PNG cutout, GIF, or looping MP4) with designated episode window cutout.'}
-              </div>
-              <div className="field" style={{ marginTop: 4 }}>
-                <label htmlFor="gc-encoder">Encoder</label>
-                <select id="gc-encoder" value={form.render_encoder}
-                  onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
-                  {Object.entries(ENCODER_LABELS).map(([v, l]) => (
-                    <option key={v} value={v}>{l}</option>
-                  ))}
-                </select>
-              </div>
             </div>
+          </div>
 
-            {/* Visual 9:16 layout wireframe mockup */}
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-              <FramingPreview
-                framing={form.render_framing}
-                windowX={form.bg_window_x ?? 0}
-                windowY={form.bg_window_y ?? 656}
-                windowW={form.bg_window_w ?? 1080}
-                windowH={form.bg_window_h ?? 608}
-                templateThumbnail={form.bg_template_id ? `${API_URL}/templates/${form.bg_template_id}/thumbnail` : undefined}
-              />
-              <span style={{ fontSize: 10, color: 'var(--muted, #888)', fontWeight: 600 }}>9:16 Preview</span>
-            </div>
+          {/* Interactive 9:16 Framing Canvas with Draggable & Zoomable Logo Watermark */}
+          <div style={{ marginTop: 14 }}>
+            <WatermarkPositioner
+              logoUrl={
+                options?.branding?.logo_url
+                  ? `${API_URL}${options.branding.logo_url}`
+                  : `${API_URL}/branding/logo/file`
+              }
+              channelName={options?.branding?.channel_title || 'Harsh Gaming'}
+              coords={{
+                x: form.watermark_x ?? 60,
+                y: form.watermark_y ?? 130,
+                w: form.watermark_w ?? 140,
+                opacity: form.watermark_opacity ?? 0.6,
+              }}
+              onChange={(coords) => {
+                onChange({
+                  ...form,
+                  watermark_x: coords.x,
+                  watermark_y: coords.y,
+                  watermark_w: coords.w,
+                  watermark_opacity: coords.opacity,
+                });
+              }}
+              framing={form.render_framing}
+              windowX={form.bg_window_x ?? 0}
+              windowY={form.bg_window_y ?? 656}
+              windowW={form.bg_window_w ?? 1080}
+              windowH={form.bg_window_h ?? 608}
+              templateThumbnail={form.bg_template_id ? `${API_URL}/templates/${form.bg_template_id}/thumbnail` : undefined}
+              enabled={form.watermark_enabled}
+              onToggleEnabled={(enabled) => set('watermark_enabled', enabled)}
+              onSaveDefault={handleSaveDefault}
+              savingDefault={savingDefault}
+              saveSuccess={saveSuccess}
+            />
           </div>
         </div>
 

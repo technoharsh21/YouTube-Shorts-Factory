@@ -1,5 +1,81 @@
 # Changelog
 
+## Watermark Position Pipeline & Config Alignment Fix (2026-10-15)
+
+- **Per-Short Generation Config Resolution (`pipeline/shorts.py`)**:
+  - Fixed an issue where custom watermark coordinates chosen in Stage 2 of the wizard (`watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity`) were ignored during FFmpeg render compositing.
+  - Added `_generation_config(short)` to extract parameters directly from `short["requirements"]["generation"]` (where `_merge_generation()` stores them), rather than checking empty `short["meta"]["generation_config"]`.
+  - Fixed fallback precedence: explicit per-short config now takes precedence over channel defaults in `storage/branding/branding.json`.
+- **Frontend Config Bundling & Pixel-Perfect Canvas (`generate-config.tsx`, `watermark-positioner.tsx`)**:
+  - Updated `buildConfig()` in `generate-config.tsx` to bundle the complete watermark tuple (`watermark_enabled`, `watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity`) whenever watermark is enabled, preventing unchanged default fields from being dropped during form diffing.
+  - Replaced canvas border with `boxShadow` outline in `WatermarkPositioner` to eliminate 2px border offset, making mouse coordinate mapping to 1080×1920 reference space exact.
+  - Added "Save as Channel Default" action directly to `GenerateConfigFields` so creators can optionally persist their preferred watermark positioning as the channel default.
+- **Verification**:
+  - Re-rendered short `4c07be1b30b348b29e48f8cc741fdbac` with `watermark_x: 23, watermark_y: 692, watermark_w: 140`; verified in database metadata and output MP4 stream that FFmpeg applied `overlay=23:692`.
+
+## Moment Narration Schema Harmonization & Prompt Grounding Fix (2026-10-15)
+
+- **Narration Role Schema Harmonization (`ai/schemas.py`, `narration/model.py`)**:
+  - Resolved `literal_error` on Short generation (e.g. short `4c07be1b30b348b29e48f8cc741fdbac`) where prompts instructed the LLM to output storytelling beats like `escalation` or `body`, but Pydantic schemas only permitted `Literal["hook", "context", "commentary", "payoff", "ending"]`.
+  - Added `"escalation"` to `NarrationResponseSegment.role` and domain `NarrationSegmentRole`.
+  - Implemented `_ROLE_ALIASES` with `mode="before"` field validators to reliably normalize storytelling synonyms (`body` -> `commentary`, `clues` -> `escalation`, `setup` -> `context`, `twist` / `climax` / `revelation` -> `payoff`, `intro` -> `hook`, `outro` / `loop` / `bridge` -> `ending`).
+- **Prompt Grounding & Variable Completeness (`prompts/moment-narration/suspense-mystery-v1.md`, `karma-downfall-v1.md`)**:
+  - Fixed missing `<<requirements>>` and `<<candidate_json>>` variables in `suspense-mystery-v1.md` and `karma-downfall-v1.md`. Previously, these prompts lacked candidate placeholders, preventing the LLM from receiving the video transcript or candidate ID.
+  - Added explicit instructions requiring the output `candidate_id` to strictly match the input moment data.
+- **Pipeline Robustness & Recovery (`narration/generate.py`)**:
+  - In `generate_narration()`, deterministically normalized single-candidate `candidate_id` mismatches (with logged warnings) rather than exhausting retries on harmless placeholder strings.
+  - Added comprehensive unit tests in `test_phase4_units.py` validating role parsing, alias mapping, and error resilience.
+  - Retried failed short `4c07be1b30b348b29e48f8cc741fdbac` through the full pipeline; successfully completed directing, narration, TTS, audio mixing, rendering (1080x1920 9:16 H.264+AAC), captioning, and thumbnail generation.
+
+## Channel Branding & Transformative Watermark System (2026-10-14)
+
+- **Channel Branding Storage & API (`storage/branding/`, `api/branding_routes.py`)**:
+  - Created `storage/branding/` asset directory with default logo at `storage/branding/logo.png`.
+  - Added RESTful branding endpoints:
+    - `GET /branding/logo`: Returns status, physical file path, dimensions, safe zone positioning, and connected channel name (`Harsh Gaming`).
+    - `GET /branding/logo/file`: Serves logo image with no-cache headers.
+    - `POST /branding/logo`: Uploads/replaces logo image. Direct fast-path saving for PNGs (preserves native alpha transparency) and automated conversion for JPG/WebP with explicit 30s FFmpeg timeout.
+    - `DELETE /branding/logo`: Removes branding logo from storage.
+    - `POST /branding/logo/reset-default`: Generates a high-resolution starter badge for the connected channel ("HARSH GAMING") with FFmpeg drawtext on a transparent canvas.
+- **Automated FFmpeg Overlay Filter (`render/vertical.py`, `render/layouts.py`)**:
+  - Extended `RenderConfig` with typed watermark properties (`watermark_path`, `watermark_opacity`, `watermark_x`, `watermark_y`, `watermark_w`).
+  - Added deterministic watermark caching to `RenderConfig.fingerprint()`, preserving byte-identical fingerprints for non-watermarked renders.
+  - Built filtergraph compositing:
+    - Scales logo to `watermark_w` maintaining aspect ratio (`scale={w}:-2`).
+    - Applies opacity via RGBA alpha channel mixer (`format=rgba,colorchannelmixer=aa={opacity:.2f}`).
+    - Composites over finished canvas in top-left safe zone (`overlay=60:130:repeatlast=1:format=auto`), chained cleanly before subtitles and `format=yuv420p`.
+    - Integrated across all single-shot layouts and multi-shot editorial director pipeline (`_render_multi_shot`).
+- **Generation & Pipeline Integration (`config.py`, `generation.py`, `pipeline/shorts.py`)**:
+  - Added watermark configuration to `Settings` and `GenerationConfig` (with 0.05-1.0 range validation).
+  - Wired watermark into `_h_render` and short artifact metadata (`watermark_burned: true`).
+  - Auto-captures watermark onto generated thumbnails directly from rendered MP4.
+- **Overlong Word Subtitle Splitting & Safe-Area Wrapping (`subtitles/grouping.py`)**:
+  - Fixed `CaptionError: caption document is not renderable` where overlong tokens (such as URLs like `rickandmortyadventures.com` or words > 24 characters) caused caption text length and estimated line width to exceed canvas safe area bounds (`888px`).
+  - Implemented `split_overlong_word(text, max_len)`: splits words longer than `min(line_chars, max_chars)` at logical punctuation boundaries (`.`, `-`, `_`, `/`, `@`) or hyphenates them, allocating proportional timestamps.
+  - Added line-count break enforcement (`len(lines) > cfg.max_lines`) in `_must_break`.
+  - Added unit tests in `test_phase6_units.py` confirming 0 validation issues and renderability on overlong words.
+  - Retried failed short `85c4e573`, which transitioned from `failed` to `completed` and rendered successfully.
+- **UI Watermark Toggle & Settings Card (`generate-config.tsx`, `settings/page.tsx`)**:
+  - Added "Burn Channel Watermark ({channelName})" switch with dynamic opacity slider (10% to 100%, default 60%) and active badge in `GenerateConfigFields`.
+  - Added `ChannelBrandingCard` to `/settings` with live watermark overlay preview canvas, opacity slider, file metadata, channel title display, drag-and-drop/upload button, reset starter badge, and delete button.
+- **Interactive Framing Canvas & Logo Zoom In / Out (`components/watermark-positioner.tsx`, `generate-config.tsx`)**:
+  - Unified the Framing & Layout Strategy section directly with the interactive 9:16 canvas:
+    - Real-time video framing layers rendered inside the phone canvas: 16:9 Centered Video (Blurred Fill), 9:16 Full Bleed, Inset Card Video (94% width), Top Pinned Video, AI Subject Tracked, and Custom Cutout Window.
+    - Word captions safe area guide and YouTube Shorts UI controls overlay.
+    - Logo Zoom Controls:
+      - 4 corner drag handles (`se`, `sw`, `ne`, `nw`) on the logo box for interactive resizing.
+      - Mouse wheel zoom: scrolling over the logo smoothly zooms in and out.
+      - Dedicated 🔍+ Zoom In and 🔍− Zoom Out buttons with live pixel/percentage feedback.
+      - Quick size preset chips (`S 100px`, `M 140px`, `L 200px`, `XL 280px`).
+    - Seamless 1-click watermark enable/disable toggle directly within the framing strategy card.
+- **Backend Watermark Placement & Persistence (`api/branding_routes.py`, `generation.py`, `pipeline/shorts.py`)**:
+  - Added `watermark_x`, `watermark_y`, and `watermark_w` to `GenerationConfig` and `Settings`.
+  - Added `POST /branding/logo/position` endpoint that validates coordinates and persists default channel placement to `storage/branding/branding.json`.
+  - Pipeline render step (`_h_render`) resolves coordinates with hierarchical precedence: explicit short `GenerationConfig` > channel `branding.json` > system defaults (`60, 130, 140`).
+- **Automated Verification**:
+  - Created `backend/tests/test_branding_watermark.py` with 8/8 passing unit & FFmpeg execution tests.
+  - Next.js TypeScript typecheck (`pnpm --filter @ssf/web typecheck`) 100% green. All 8 backend branding tests passing.
+
 ## Offline Schedule Catch-Up & High-CTR AI Metadata Enhancement (2026-10-14)
 
 - **Network Failure Kind Preservation (`youtube/service.py`)**:

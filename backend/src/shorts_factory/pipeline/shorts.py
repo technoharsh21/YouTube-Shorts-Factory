@@ -206,6 +206,23 @@ def _effective_deps(short: dict[str, Any],
     return dataclasses.replace(deps, settings=cfg.apply_to(deps.settings))
 
 
+def _generation_config(short: dict[str, Any]) -> dict[str, Any]:
+    """Extract GenerationConfig dict from a short row.
+
+    The API persists generation choices inside ``short["requirements"]["generation"]``.
+    Falls back to ``short["meta"]["generation_config"]`` or empty dict.
+    """
+    reqs = short.get("requirements") or {}
+    gen = reqs.get("generation")
+    if isinstance(gen, dict) and gen:
+        return gen
+    short_meta = short.get("meta") or {}
+    gen_meta = short_meta.get("generation_config")
+    if isinstance(gen_meta, dict) and gen_meta:
+        return gen_meta
+    return {}
+
+
 def _source(source_id: str, deps: ShortDeps) -> dict[str, Any]:
     s = deps.sources.get(source_id)
     if s is None:
@@ -613,7 +630,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     timing_meta: dict[str, Any] = {"timing_wpm": timed.words_per_minute}
     short_meta = short.get("meta") or {}
-    gen_cfg = short_meta.get("generation_config") or {}
+    gen_cfg = _generation_config(short)
     is_recap = (
         candidate.generation_method == "episode_recap"
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
@@ -730,7 +747,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     tts_adapter = make_tts(deps.settings.tts_provider)
     short_meta = short.get("meta") or {}
-    gen_cfg = short_meta.get("generation_config") or {}
+    gen_cfg = _generation_config(short)
     is_recap = (
         gen_cfg.get("preset") in ("episode_recap", "anime_recap")
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
@@ -833,7 +850,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     profile = profile_from_settings(deps.settings)
     short_meta = short.get("meta") or {}
-    gen_cfg = short_meta.get("generation_config") or {}
+    gen_cfg = _generation_config(short)
     is_recap = (
         candidate.generation_method == "episode_recap"
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
@@ -1060,7 +1077,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or s.caption_language_tag
     )
     short_meta = short.get("meta") or {}
-    gen_cfg = short_meta.get("generation_config") or {}
+    gen_cfg = _generation_config(short)
     is_recap = (
         candidate.generation_method == "episode_recap"
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
@@ -1461,7 +1478,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Custom background framing template (opt-in)
     layout_to_render = profile.layout
     short_meta = short.get("meta") or {}
-    gen_cfg = short_meta.get("generation_config") or {}
+    gen_cfg = _generation_config(short)
     template_id = getattr(deps.settings, "bg_template_id", None) or gen_cfg.get("bg_template_id")
     template_repo = deps.get_templates()
 
@@ -1497,6 +1514,68 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         else:
             log.warning("template %s not found or missing file, falling back to centered", template_id)
             layout_to_render = LayoutName.CENTERED
+
+    # Channel branding watermark (opt-in via Settings or GenerationConfig)
+    watermark_meta: dict[str, Any] = {}
+    wm_enabled = gen_cfg.get("watermark_enabled")
+    if wm_enabled is None:
+        wm_enabled = getattr(deps.settings, "watermark_enabled", False)
+
+    if wm_enabled:
+        wm_path: Path | None = None
+        cand_path = gen_cfg.get("watermark_path") or getattr(deps.settings, "watermark_path", None)
+        if cand_path and Path(cand_path).is_file():
+            wm_path = Path(cand_path)
+        else:
+            default_wm = getattr(deps.settings, "branding_dir", Path("storage/branding")) / "logo.png"
+            if default_wm.is_file():
+                wm_path = default_wm
+
+        if wm_path is not None:
+            cfg_file = Path(getattr(deps.settings, "branding_dir", Path("storage/branding"))) / "branding.json"
+            cfg_pos: dict[str, Any] = {}
+            if cfg_file.is_file():
+                try:
+                    cfg_pos = json.loads(cfg_file.read_text(encoding="utf-8"))
+                except Exception:
+                    pass
+
+            # Precedence:
+            # 1. Explicit per-short config from generation form (gen_cfg)
+            # 2. Saved channel default coordinates from storage/branding/branding.json
+            # 3. Settings / system defaults
+            wm_op = gen_cfg.get("watermark_opacity")
+            if wm_op is None:
+                wm_op = cfg_pos.get("opacity") if "opacity" in cfg_pos else getattr(deps.settings, "watermark_opacity", 0.6)
+
+            wm_x = gen_cfg.get("watermark_x")
+            if wm_x is None:
+                wm_x = cfg_pos.get("x") if "x" in cfg_pos else getattr(deps.settings, "watermark_x", 60)
+
+            wm_y = gen_cfg.get("watermark_y")
+            if wm_y is None:
+                wm_y = cfg_pos.get("y") if "y" in cfg_pos else getattr(deps.settings, "watermark_y", 130)
+
+            wm_w = gen_cfg.get("watermark_w")
+            if wm_w is None:
+                wm_w = cfg_pos.get("w") if "w" in cfg_pos else getattr(deps.settings, "watermark_width", 140)
+
+            render_cfg = dataclasses.replace(
+                render_cfg,
+                watermark_path=str(wm_path),
+                watermark_opacity=float(wm_op),
+                watermark_x=int(wm_x),
+                watermark_y=int(wm_y),
+                watermark_w=int(wm_w),
+            )
+            watermark_meta = {
+                "watermark_burned": True,
+                "watermark_path": str(wm_path),
+                "watermark_opacity": float(wm_op),
+                "watermark_x": int(wm_x),
+                "watermark_y": int(wm_y),
+                "watermark_w": int(wm_w),
+            }
 
     # Phase 6: burned captions (opt-in). When enabled the ASS sidecar MUST
     # exist — rendering uncaptioned under captions_enabled=true would
@@ -1569,7 +1648,8 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             short["id"], render_fingerprint=fp,
             output_path=str(existing_art),
             meta={"reused_path": str(existing_art), **framing_meta,
-                  **caption_meta_info, **encoder_meta, **director_meta})
+                  **caption_meta_info, **encoder_meta, **director_meta,
+                  **watermark_meta})
         deps.shorts.set_status(short["id"], "rendering")
         queue.complete(job.id, {"short_id": short["id"],
                                "fingerprint": fp, "reused": str(existing_art)})
@@ -1608,12 +1688,14 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
         meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta, **director_meta},
+              **caption_meta_info, **encoder_meta, **director_meta,
+              **watermark_meta},
     )
     deps.shorts.set_stage_output(
         short["id"], render_fingerprint=fp, output_path=str(out_path),
         meta={"checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta, **director_meta})
+              **caption_meta_info, **encoder_meta, **director_meta,
+              **watermark_meta})
     deps.shorts.set_status(short["id"], "rendering")
     queue.complete(job.id, {"short_id": short["id"],
                            "fingerprint": fp, "path": str(out_path)})
