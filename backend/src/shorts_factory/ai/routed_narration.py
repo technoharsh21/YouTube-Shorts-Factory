@@ -26,6 +26,7 @@ from ..narration.model import NarrationScript, NarrationSegment, count_words
 from ..narration.timing import estimate_duration_s
 from .registry import (
     ANIME_RECAP_PROMPT_PATH,
+    EPISODIC_SERIES_PROMPT_PATH,
     KARMA_DOWNFALL_PROMPT_PATH,
     NARRATE_PROMPT_PATH,
     SUSPENSE_MYSTERY_PROMPT_PATH,
@@ -63,8 +64,21 @@ def generate_narration_routed(
     """
     tone_lower = (requirements.tone or "").lower()
     gen_method = getattr(candidate, "generation_method", "")
-    if (gen_method == "viral_hook"
-            or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")):
+    series_badge = getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", "")
+    prod_style = getattr(requirements, "production_style", "").lower()
+
+    if (series_badge.upper().startswith("PART")
+            or "part" in series_badge.lower()
+            or tone_lower in ("series", "episodic", "multi_part")
+            or prod_style in ("series", "episodic")
+            or gen_method in ("series", "episodic")):
+        prompt = load_prompt(EPISODIC_SERIES_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 165.0
+            max_words_per_minute = 195.0
+    elif (gen_method == "viral_hook"
+            or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
+            or prod_style == "viral_hook"):
         prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 165.0

@@ -23,31 +23,43 @@ CRITICAL RULES:
    - Use real character names, key gadget/weapon names, and specific plot events from the transcript.
    - NEVER speak in vague generalities (e.g. avoid "a villain alliance", "a powerful prisoner", "certain software").
    - Instead, name them directly (e.g. "Red Skull", "Tony Stark's pre-play algorithm", "Hyperion", "the Tri-Carrier").
-2. ACTIVE VOICE & DRAMATIC MOMENTUM:
-   - Use punchy, active verbs. Eliminate passive fluff like "What makes this interesting is...", "When a plan relies...", "The real danger wasn't just...".
-   - Write like a high-energy cinematic documentary or movie trailer narrator.
-3. WORD BUDGET & FULL TIMING COVERAGE (MANDATORY):
+2. STRICT BAN ON "READING PARAGRAPHS" / PASSIVE SYNOPSIS:
+   - NEVER sound like someone reading an essay, Wikipedia synopsis, or textbook aloud.
+   - STRICTLY FORBIDDEN PHRASES:
+     * 🚫 "In this scene...", "In this video...", "In this clip...", "Here we see..."
+     * 🚫 "This video shows...", "The dialogue starts with...", "We are watching..."
+     * 🚫 "Rick tells Morty that...", "He proceeds to explain that...", "Character X says that..."
+   - Do NOT just report who said what. Transform the moment into a high-stakes STORY with intense emotional stakes, rising danger, and psychological curiosity.
+
+3. CURIOSITY-FIRST HOOK (SEGMENT 1 - FIRST 2 SECONDS):
+   - Segment 1 MUST open with an intense curiosity gap, dramatic paradox, or high-stakes mystery that stops the scroll immediately.
+   - Hook Examples:
+     * "Rick didn't just break the rules... he shattered reality itself."
+     * "Whatever you do, do NOT look at what Rick is holding right now."
+     * "Morty thought his grandfather was just rambling—until he saw what was ticking under the bed."
+     * "Most people would panic, but watch what Rick does the second things get dangerous."
+
+4. WORD BUDGET & FULL TIMING COVERAGE (MANDATORY):
    - Your voiceover must narrate continuously from the opening frame (0.0s) all the way to the final second of the video.
    - Total word count across all segments MUST be between "min_words" and "max_words" (aim closely for "target_words").
-   - DO NOT finish early or leave silent video tails at the end. Write the full recommended number of segments ("target_segments"), with each segment containing 2-3 sentences (24-32 words) of high-energy descriptive action and commentary carrying the story all the way through to the ending takeaway.
-4. SEGMENTS & STORY STRUCTURE:
-   - Write the recommended number of segments specified in "target_segments".
-   - Follow this dramatic story progression:
-     * Segment 1 (hook): The explosive high-stakes opening line that stops the scroll.
-     * Segment 2 (context): The opening gambit and immediate crisis.
-     * Segments 3, 4, 5... (commentary): The confrontation escalates, friction among allies/enemies, tactical moves, and hero resistance.
-     * Penultimate Segment (payoff): The climactic turning point and shocking hidden revelation.
-     * Final Segment (ending): The impactful aftermath, cliffhanger, or lingering takeaway.
-5. STRICT TARGET LANGUAGE ENFORCEMENT (MANDATORY):
+   - DO NOT finish early or leave silent video tails at the end. Write the full recommended number of segments ("target_segments"), with each segment containing 2-3 punchy, rhythmic sentences (20-30 words) carrying dramatic curiosity through each beat.
+
+5. STORY PROGRESSION & ESCALATING STAKES:
+   - Segment 1 (hook): The explosive curiosity gap or paradox that commands attention.
+   - Segment 2 (context): The immediate conflict and the dangerous trap or dilemma.
+   - Segments 3, 4, 5... (commentary): Escalating friction, tactical moves, rising panic, unhinged humor, or hidden motives.
+   - Penultimate Segment (payoff): The climactic turning point, sudden twist, or shocking reveal.
+   - Final Segment (ending): The explosive punchline, loop bridge, or cliffhanger that leaves viewers stunned.
+6. STRICT TARGET LANGUAGE ENFORCEMENT (MANDATORY):
    - requirements.language names the required spoken language for the narration.
    - Write EVERY segment's "text" strictly in that target language and its native script:
      * For "Hindi (hi)" or Hindi: Write exclusively in clean, natural Hindi in Devanagari script (हिन्दी).
      * For "English (en)" or English: Write exclusively in natural, compelling English.
    - TRANSLATION MANDATE: If the source transcript or video dialogue is in any other language (such as Japanese, French, Spanish, German, Chinese, etc.), you MUST translate the story and dialogue context into the requested target language.
    - NEVER output text in Japanese, French, Spanish, or any language other than the requested output language.
-6. FACTUAL GROUND TRUTH:
+7. FACTUAL GROUND TRUTH:
    - Base all events strictly on the provided transcript. Do not invent unrelated plotlines.
-7. FORMAT:
+8. FORMAT:
    - Respond with ONLY a single valid JSON object matching the schema. No markdown fences, no extra text.
 
 Output shape:

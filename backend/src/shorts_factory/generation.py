@@ -95,6 +95,8 @@ class GenerationConfig(BaseModel):
     #: field — same ``tone`` batch already exposes).
     tone: str | None = None
     custom_instruction: str | None = None
+    #: Narration preference: "narrated" for AI voiceover, "original_audio" for original dialogue only.
+    narration_preference: Literal["any", "narrated", "original_audio"] | None = None
 
     # ── Audio balance (same knobs as the global audio mix settings) ─────
     source_audio_volume: float | None = Field(default=None, ge=0, le=1)
@@ -109,6 +111,30 @@ class GenerationConfig(BaseModel):
     watermark_x: int | None = Field(default=None, ge=0, le=1920)
     watermark_y: int | None = Field(default=None, ge=0, le=1920)
     watermark_w: int | None = Field(default=None, ge=20, le=1080)
+
+    # ── Viral Retention & Pacing (Hook Banner, Series Badge, Style, BGM) ─
+    #: Top hook headline text burned into video safe area (e.g. "WAIT TILL THE END 💀").
+    hook_headline: str | None = None
+    #: Duration of the top hook headline banner in seconds (None = persistent for full video).
+    hook_headline_duration_s: float | None = Field(default=None, ge=1.0, le=180.0)
+    #: Horizontal placement X for hook headline (px from left of 1080x1920 reference, center-anchored).
+    hook_x: int | None = Field(default=None, ge=0, le=1080)
+    #: Vertical placement Y for hook headline (px from top of 1080x1920 reference).
+    hook_y: int | None = Field(default=None, ge=0, le=1920)
+    #: Vertical placement Y for subtitles block (px from top of 1080x1920 reference).
+    caption_y: int | None = Field(default=None, ge=0, le=1920)
+    #: Series/episodic badge (e.g. "PART 1", "EP 04").
+    series_badge: str | None = None
+    #: Horizontal placement X for series badge (px from left of 1080x1920 reference, top-left anchored).
+    series_badge_x: int | None = Field(default=None, ge=0, le=1080)
+    #: Vertical placement Y for series badge (px from top of 1080x1920 reference).
+    series_badge_y: int | None = Field(default=None, ge=0, le=1920)
+    #: Production style preset ("viral_hook", "story_drama", "anime_recap", "episode_recap").
+    production_style: str | None = None
+    #: Background music track or preset path (e.g. "suspense", "upbeat", or relative file).
+    bgm_track: str | None = None
+    #: Background music volume multiplier (0.0 to 1.0).
+    bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _coherent(self) -> GenerationConfig:
@@ -150,6 +176,30 @@ class GenerationConfig(BaseModel):
             updates["tone"] = self.tone
         if self.custom_instruction is not None:
             updates["custom_instruction"] = self.custom_instruction
+        if self.narration_preference is not None:
+            updates["narration_preference"] = self.narration_preference
+        if self.hook_headline is not None:
+            updates["hook_headline"] = self.hook_headline
+        if self.hook_headline_duration_s is not None:
+            updates["hook_headline_duration_s"] = self.hook_headline_duration_s
+        if self.hook_x is not None:
+            updates["hook_x"] = self.hook_x
+        if self.hook_y is not None:
+            updates["hook_y"] = self.hook_y
+        if self.caption_y is not None:
+            updates["caption_y"] = self.caption_y
+        if self.series_badge is not None:
+            updates["series_badge"] = self.series_badge
+        if self.series_badge_x is not None:
+            updates["series_badge_x"] = self.series_badge_x
+        if self.series_badge_y is not None:
+            updates["series_badge_y"] = self.series_badge_y
+        if self.production_style is not None:
+            updates["production_style"] = self.production_style
+        if self.bgm_track is not None:
+            updates["bgm_track"] = self.bgm_track
+        if self.bgm_volume is not None:
+            updates["bgm_volume"] = self.bgm_volume
         if self.output_language is not None:
             updates["language"] = self.output_language
         elif self.narration_voice and self.narration_voice.startswith("hi"):

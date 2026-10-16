@@ -429,9 +429,16 @@ def build_youtube_upload_metadata(
         if not series_name or series_name == "Episode" or contains_non_latin(series_name):
             series_name = "Entertainment Highlight"
 
-    # Extract hooks from director plan, meta, or narration
+    # Extract hooks from hook_headline, director plan, meta, or narration
     dir_plan = meta.get("director_plan") or {}
-    hook = str(dir_plan.get("hook") or meta.get("hook") or req.get("hook") or "")
+    hook = str(
+        req.get("hook_headline")
+        or req.get("text_hook")
+        or dir_plan.get("hook")
+        or meta.get("hook")
+        or req.get("hook")
+        or ""
+    )
     story_arc = str(dir_plan.get("story_arc") or meta.get("story_arc") or "")
     payoff = str(dir_plan.get("payoff") or meta.get("payoff") or req.get("payoff") or "")
 

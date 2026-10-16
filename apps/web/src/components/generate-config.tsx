@@ -63,6 +63,18 @@ export type GenerationConfig = {
   watermark_x?: number;
   watermark_y?: number;
   watermark_w?: number;
+  hook_headline?: string;
+  hook_headline_duration_s?: number;
+  hook_x?: number;
+  hook_y?: number;
+  caption_y?: number;
+  series_badge?: string;
+  series_badge_x?: number;
+  series_badge_y?: number;
+  production_style?: string;
+  narration_preference?: 'any' | 'narrated' | 'original_audio';
+  bgm_track?: string;
+  bgm_volume?: number;
 };
 
 type ProfileOption = {
@@ -167,6 +179,18 @@ const DEFAULT_FORM: FormState = {
   watermark_x: 60,
   watermark_y: 130,
   watermark_w: 140,
+  hook_headline: '',
+  hook_headline_duration_s: 0,
+  hook_x: 540,
+  hook_y: 154,
+  caption_y: 1420,
+  series_badge: '',
+  series_badge_x: 65,
+  series_badge_y: 154,
+  production_style: '',
+  narration_preference: 'narrated',
+  bgm_track: '',
+  bgm_volume: 0.12,
 };
 
 export function useGenerationOptions() {
@@ -223,6 +247,30 @@ export function buildConfig(
     cfg.narration_audio_volume = form.narration_audio_volume;
   if (form.ai_director_enabled !== d.ai_director_enabled)
     cfg.ai_director_enabled = form.ai_director_enabled;
+  if ((form.hook_headline || '').trim() !== (d.hook_headline || '').trim())
+    cfg.hook_headline = form.hook_headline.trim() || undefined;
+  if (form.hook_headline_duration_s && form.hook_headline_duration_s > 0)
+    cfg.hook_headline_duration_s = form.hook_headline_duration_s;
+  if (form.hook_x !== undefined && form.hook_x !== d.hook_x)
+    cfg.hook_x = form.hook_x;
+  if (form.hook_y !== undefined && form.hook_y !== d.hook_y)
+    cfg.hook_y = form.hook_y;
+  if (form.caption_y !== undefined && form.caption_y !== d.caption_y)
+    cfg.caption_y = form.caption_y;
+  if ((form.series_badge || '').trim() !== (d.series_badge || '').trim())
+    cfg.series_badge = form.series_badge.trim() || undefined;
+  if (form.series_badge_x !== undefined && form.series_badge_x !== d.series_badge_x)
+    cfg.series_badge_x = form.series_badge_x;
+  if (form.series_badge_y !== undefined && form.series_badge_y !== d.series_badge_y)
+    cfg.series_badge_y = form.series_badge_y;
+  if (form.production_style !== d.production_style)
+    cfg.production_style = form.production_style || undefined;
+  if (form.narration_preference !== d.narration_preference)
+    cfg.narration_preference = form.narration_preference;
+  if (form.bgm_track !== d.bgm_track)
+    cfg.bgm_track = form.bgm_track || undefined;
+  if (form.bgm_volume !== d.bgm_volume)
+    cfg.bgm_volume = form.bgm_volume;
   // Drop undefined keys (e.g. preset cleared back to "server default").
   for (const k of Object.keys(cfg) as (keyof GenerationConfig)[]) {
     if (cfg[k] === undefined) delete cfg[k];
@@ -990,6 +1038,8 @@ type PanelProps = {
   showScriptFields?: boolean;
   /** When false, production style preset selector is omitted (e.g. when selected at the top level). */
   showProductionStyle?: boolean;
+  /** When false, the Hook Headline and Series Badge inputs are omitted (e.g. during pre-transcription configure step). */
+  showViralRetention?: boolean;
 };
 
 /** The configuration form fields, grouped like the brief asks:
@@ -1002,6 +1052,7 @@ export function GenerateConfigFields({
   durationHint,
   showScriptFields = true,
   showProductionStyle = true,
+  showViralRetention = true,
 }: PanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [savingDefault, setSavingDefault] = useState(false);
@@ -1218,6 +1269,21 @@ export function GenerateConfigFields({
               onSaveDefault={handleSaveDefault}
               savingDefault={savingDefault}
               saveSuccess={saveSuccess}
+              hookHeadline={showViralRetention ? form.hook_headline : undefined}
+              seriesBadge={showViralRetention ? form.series_badge : undefined}
+              hookX={form.hook_x ?? 540}
+              hookY={form.hook_y ?? 154}
+              onHookPosChange={(x, y) => {
+                onChange({ ...form, hook_x: x, hook_y: y });
+              }}
+              onHookYChange={(y) => set('hook_y', y)}
+              seriesBadgeX={form.series_badge_x ?? 65}
+              seriesBadgeY={form.series_badge_y ?? 154}
+              onSeriesBadgePosChange={(x, y) => {
+                onChange({ ...form, series_badge_x: x, series_badge_y: y });
+              }}
+              captionY={form.caption_y ?? 1420}
+              onCaptionYChange={(y) => set('caption_y', y)}
             />
           </div>
         </div>
@@ -1251,6 +1317,96 @@ export function GenerateConfigFields({
           />
         )}
       </fieldset>
+
+      {showViralRetention && (
+        <fieldset className="gen-config-group">
+          <legend>🔥 Viral Retention & Top Hook Banner</legend>
+          <div className="field">
+            <label htmlFor="gc-hook-headline" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Top Hook Headline (Sticky Yellow Banner)</span>
+              <span style={{ fontSize: 11, color: '#f59e0b', fontWeight: 600 }}>Algorithm Retention Driver ⚡</span>
+            </label>
+            <div className="btn-row" style={{ margin: '4px 0 8px', gap: 6, flexWrap: 'wrap' }}>
+              {[
+                'WAIT FOR THE END 💀',
+                'WHAT HE SAID AT 0:20 😱',
+                'THE MOST UNHINGED MOMENT 🚀',
+                'HE ACTUALLY SAID THIS?! 🤯',
+                'WATCH HIS REACTION 👀',
+              ].map((p) => {
+                const isSelected = form.hook_headline === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-subtle'}`}
+                    style={{ fontSize: '0.78rem', padding: '3px 8px' }}
+                    onClick={() => set('hook_headline', isSelected ? '' : p)}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              id="gc-hook-headline"
+              type="text"
+              value={form.hook_headline}
+              onChange={(e) => set('hook_headline', e.target.value)}
+              placeholder="e.g. RICK ASKS MORTY TO DO WHAT?! 💀 (or click a viral preset above)"
+            />
+            <div className="hint">
+              Burns a high-contrast yellow hook banner with black outline in the top safe zone to stop users from swiping in the first 2 seconds.
+            </div>
+          </div>
+
+          <div className="grid cols-2" style={{ marginTop: 8 }}>
+            <div className="field">
+              <label htmlFor="gc-series-badge">Series / Episode Badge</label>
+              <div className="btn-row" style={{ margin: '4px 0 6px', gap: 4, flexWrap: 'wrap' }}>
+                {['PART 1', 'PART 2', 'EP 01', 'EP 02'].map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    className={`btn btn-sm ${form.series_badge === b ? 'btn-primary' : 'btn-subtle'}`}
+                    style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+                    onClick={() => set('series_badge', form.series_badge === b ? '' : b)}
+                  >
+                    {b}
+                  </button>
+                ))}
+              </div>
+              <input
+                id="gc-series-badge"
+                type="text"
+                value={form.series_badge}
+                onChange={(e) => set('series_badge', e.target.value)}
+                placeholder="e.g. PART 1, EP 05"
+              />
+              <div className="hint">
+                Displays a neat episodic badge in the top corner to encourage binge-watching across your channel.
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="gc-hook-dur">Banner Display Duration</label>
+              <select
+                id="gc-hook-dur"
+                value={form.hook_headline_duration_s || 0}
+                onChange={(e) => set('hook_headline_duration_s', Number(e.target.value))}
+              >
+                <option value={0}>Full Short (Persistent — Recommended for Shorts)</option>
+                <option value={3.5}>First 3.5 seconds (Hook Only)</option>
+                <option value={5}>First 5.0 seconds</option>
+                <option value={8}>First 8.0 seconds</option>
+              </select>
+              <div className="hint">
+                Persistent banners keep new viewers contextualized if they scroll in mid-way.
+              </div>
+            </div>
+          </div>
+        </fieldset>
+      )}
 
       <fieldset className="gen-config-group">
         <legend>Narration</legend>
@@ -1359,7 +1515,46 @@ export function GenerateConfigFields({
       </fieldset>
 
       <fieldset className="gen-config-group">
-        <legend>Audio</legend>
+        <legend>Audio & Voice</legend>
+        <div className="field">
+          <label>Audio & Voice Mode</label>
+          <div className="btn-row" style={{ margin: '4px 0 8px', gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${form.narration_preference === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+              style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+              onClick={() => {
+                const next = { ...form, narration_preference: 'original_audio' as const };
+                next.source_audio_volume = 1.0;
+                next.narration_audio_volume = 0.0;
+                next.bgm_volume = 0.08;
+                onChange(next);
+              }}
+            >
+              🎙️ Original Voice / Dialogue
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${form.narration_preference !== 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+              style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+              onClick={() => {
+                const next = { ...form, narration_preference: 'narrated' as const };
+                next.source_audio_volume = 0.06;
+                next.narration_audio_volume = 1.0;
+                next.bgm_volume = 0.12;
+                onChange(next);
+              }}
+            >
+              🤖 AI Voiceover Narration
+            </button>
+          </div>
+          <div className="hint">
+            {form.narration_preference === 'original_audio'
+              ? '🎙️ Original Voice: Preserves 100% of the character voices & scene dialogue. Subtitles highlight character words. Recommended BGM is subtle ambient at 8% volume.'
+              : '🤖 AI Voiceover: Synthesizes AI narration and auto-ducks original background sound down to 6%.'}
+          </div>
+        </div>
+
         <div className="field">
           <label htmlFor="gc-src">
             Source (original) audio: {Math.round(form.source_audio_volume * 100)}%
@@ -1368,13 +1563,48 @@ export function GenerateConfigFields({
             value={form.source_audio_volume}
             onChange={(e) => set('source_audio_volume', Number(e.target.value))} />
         </div>
-        <div className="field">
-          <label htmlFor="gc-nar">
-            Narration volume: {Math.round(form.narration_audio_volume * 100)}%
-          </label>
-          <input id="gc-nar" type="range" min={0} max={2} step={0.05}
-            value={form.narration_audio_volume}
-            onChange={(e) => set('narration_audio_volume', Number(e.target.value))} />
+
+        {form.narration_preference !== 'original_audio' && (
+          <div className="field">
+            <label htmlFor="gc-nar">
+              Narration volume: {Math.round(form.narration_audio_volume * 100)}%
+            </label>
+            <input id="gc-nar" type="range" min={0} max={2} step={0.05}
+              value={form.narration_audio_volume}
+              onChange={(e) => set('narration_audio_volume', Number(e.target.value))} />
+          </div>
+        )}
+
+        <div className="field" style={{ marginTop: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <label htmlFor="gc-bgm-vol">
+              Background Music (BGM): {Math.round((form.bgm_volume ?? 0.12) * 100)}%
+            </label>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {[
+                { label: 'Mute (0%)', val: 0 },
+                { label: 'Subtle 8% (Recommended)', val: 0.08 },
+                { label: 'Standard 12%', val: 0.12 },
+                { label: '20%', val: 0.20 },
+              ].map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  className={`chip ${form.bgm_volume === preset.val ? 'active' : 'ghost'}`}
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={() => set('bgm_volume', preset.val)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input id="gc-bgm-vol" type="range" min={0} max={0.5} step={0.01}
+            value={form.bgm_volume ?? 0.12}
+            onChange={(e) => set('bgm_volume', Number(e.target.value))} />
+          <div className="hint">
+            Auto-ducks automatically when character or voiceover speech is present.
+          </div>
         </div>
       </fieldset>
 

@@ -775,3 +775,38 @@ def test_smart_framing_layout_and_fallback_to_centered() -> None:
     assert "flags=lanczos,crop=1080:1920" not in graph
 
 
+def test_original_audio_generation_config(client: TestClient) -> None:
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.generation import GenerationConfig
+
+    # 1. GenerationConfig supports narration_preference
+    cfg = GenerationConfig(
+        narration_preference="original_audio",
+        source_audio_volume=1.0,
+        narration_audio_volume=0.0,
+        bgm_volume=0.08,
+    )
+    reqs = ShortRequirements()
+    merged = cfg.merged_requirements(reqs)
+    assert merged["narration_preference"] == "original_audio"
+
+    # 2. Endpoint accepts narration_preference
+    ids = _seed(client)
+    r = client.post("/shorts/", json={
+        "candidate_id": ids["candidate_id"],
+        "config": {
+            "narration_preference": "original_audio",
+            "source_audio_volume": 1.0,
+            "narration_audio_volume": 0.0,
+            "bgm_volume": 0.08,
+        },
+    })
+    assert r.status_code == 202
+    short_reqs = r.json()["short"]["requirements"]
+    assert short_reqs["narration_preference"] == "original_audio"
+    assert short_reqs["generation"]["narration_preference"] == "original_audio"
+    assert short_reqs["generation"]["source_audio_volume"] == 1.0
+    assert short_reqs["generation"]["narration_audio_volume"] == 0.0
+    assert short_reqs["generation"]["bgm_volume"] == 0.08
+
+

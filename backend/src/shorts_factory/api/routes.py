@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from .. import review as review_svc
 from ..candidates.model import Candidate
@@ -1037,6 +1037,135 @@ def run_provenance(run_id: str) -> list[dict[str, Any]]:
     return AiJobRepository(_db).list_for_run(run_id)
 
 
+
+# ---------------------------------------------------------------------------
+# Candidates & Viral Hooks
+# ---------------------------------------------------------------------------
+
+class SuggestHooksRequest(BaseModel):
+    series_part: int | None = None
+    total_parts: int | None = None
+    tone: str | None = None
+    custom_context: str | None = None
+
+
+class HookOption(BaseModel):
+    angle: str
+    headline: str
+    title: str
+    description_hook: str
+
+
+class SuggestHooksResponse(BaseModel):
+    candidate_id: str
+    transcript_preview: str
+    suggestions: list[HookOption]
+
+
+_candidates = APIRouter(prefix="/candidates", tags=["candidates"])
+
+
+@_candidates.post("/{candidate_id}/suggest-hooks", response_model=SuggestHooksResponse)
+def suggest_candidate_hooks(
+    candidate_id: str,
+    body: SuggestHooksRequest | None = None,
+) -> SuggestHooksResponse:
+    """Read transcript dialogue of the candidate and suggest 3 viral hook angles."""
+    assert _db is not None
+    cand = CandidateRepository(_db).get(candidate_id)
+    if cand is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Candidate {candidate_id} not found",
+        )
+    transcript_text = (cand.text or "").strip()
+    part_num = body.series_part if body and body.series_part else 1
+    total_parts = body.total_parts if body and body.total_parts else 1
+    tone = body.tone if body and body.tone else "viral_hook"
+
+    source_title = ""
+    try:
+        src = SourceVideoRepository(_db).get(cand.source_id)
+        if src and src.filename:
+            source_title = Path(src.filename).stem
+    except Exception:
+        pass
+
+    suggestions: list[HookOption] = []
+    if _settings is not None:
+        try:
+            from ..ai.router import AIRouter
+            from ..ai.routing import AITask
+            router_inst = _settings.build_router()
+            routed = router_inst.route(AITask.METADATA_GENERATION)
+            if routed and routed.selected:
+                llm = routed.selected
+                prompt = (
+                    f"You are a YouTube Shorts viral retention editor.\n"
+                    f"Clip Source: {source_title}\n"
+                    f"Transcript Dialogue:\n\"\"\"{transcript_text[:1200]}\"\"\"\n"
+                    f"Part Number: {part_num} of {total_parts}\n\n"
+                    f"Generate 3 viral hook options for this clip:\n"
+                    f"1. 'Curiosity Gap' (compelling mystery)\n"
+                    f"2. 'Shock & Drama' (high stakes/disbelief)\n"
+                    f"3. 'Comedic Punchline' (funny/witty)\n\n"
+                    f"Output strictly valid JSON with this shape:\n"
+                    f'{{"suggestions": ['
+                    f'{{"angle": "Curiosity Gap", "headline": "UPPERCASE MAX 35 CHARS 💀", "title": "[PART {part_num}] ... #shorts", "description_hook": "Part {part_num}! ..."}}, ...'
+                    f']}}'
+                )
+                res = llm.complete(prompt=prompt, system="You are an expert YouTube Shorts editor. Output only JSON.")
+                raw_text = res.text if hasattr(res, "text") else str(res)
+                from ..ai.schemas import extract_json_object
+                parsed = extract_json_object(raw_text)
+                if isinstance(parsed, dict) and "suggestions" in parsed and isinstance(parsed["suggestions"], list):
+                    for item in parsed["suggestions"]:
+                        if isinstance(item, dict) and item.get("headline"):
+                            suggestions.append(HookOption(
+                                angle=str(item.get("angle", "Viral Angle")),
+                                headline=str(item.get("headline", "")).strip().upper()[:40],
+                                title=str(item.get("title", "")).strip()[:90],
+                                description_hook=str(item.get("description_hook", "")).strip()[:300],
+                            ))
+        except Exception as exc:
+            log.warning("AI hook suggestion through LLM failed, using deterministic heuristics: %s", exc)
+
+    if len(suggestions) < 3:
+        words = [w for w in transcript_text.split() if len(w) > 1]
+        first_phrase = " ".join(words[:min(5, len(words))]).upper() if words else ""
+        part_prefix = f"[PART {part_num}]" if part_num else ""
+        source_label = source_title.replace("_", " ").title() if source_title else "Shorts"
+
+        opt1 = HookOption(
+            angle="Curiosity Gap",
+            headline="WAIT FOR WHAT HAPPENS NEXT 💀" if not first_phrase else f"WAIT FOR THIS... 💀",
+            title=f"{part_prefix} You Won't Believe What Happened Here! 💀 | {source_label} #shorts".strip(),
+            description_hook=f"Part {part_num} of this wild moment! Watch Part {part_num + 1} next on our channel!",
+        )
+        opt2 = HookOption(
+            angle="Shock & Drama",
+            headline=f"NO WAY HE SAID THAT! 😱" if not first_phrase else f"DID HE REALLY SAY: {first_phrase[:20]}?! 😱",
+            title=f"{part_prefix} The Wildest Scene Ever 😱 | {source_label} #shorts".strip(),
+            description_hook=f"Part {part_num}! Did you see this coming? Check our channel for Part {part_num + 1}!",
+        )
+        opt3 = HookOption(
+            angle="Comedic Punchline",
+            headline=f"{first_phrase[:26]} 🚀" if first_phrase else "BEST MOMENT OF THE EPISODE 🚀",
+            title=f"{part_prefix} {source_label} Gone Completely Wrong 🚀 #shorts".strip(),
+            description_hook=f"Part {part_num}! Check out our channel for the next part and more highlights!",
+        )
+        existing_angles = {s.angle for s in suggestions}
+        for opt in [opt1, opt2, opt3]:
+            if opt.angle not in existing_angles:
+                suggestions.append(opt)
+
+    return SuggestHooksResponse(
+        candidate_id=candidate_id,
+        transcript_preview=transcript_text[:200],
+        suggestions=suggestions[:3],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Shorts (Phase 4)
 # ---------------------------------------------------------------------------
@@ -1927,6 +2056,7 @@ router.include_router(_projects)
 router.include_router(_sources)
 router.include_router(_jobs)
 router.include_router(_runs)
+router.include_router(_candidates)
 router.include_router(_shorts)
 
 # YouTube OAuth + upload (Phase 8)

@@ -30,6 +30,32 @@ Hard rules:
    judgement). "recommendation" is one of: strong, worth_test, weak, reject.
 6. Respond with a single JSON object, no prose, no code fences.
 
+EDITORIAL SCORING CRITERIA FOR VIRAL SHORT-FORM RETENTION:
+Your mission is to identify the MOST CAPTIVATING, DRAMATIC, HIGH-STAKES, OR HILARIOUS moments from the episode and separate them from mundane conversational filler.
+
+1. "hook_strength" (0.0 to 1.0):
+   - 0.85 – 1.0 (ELITE HOOK): The opening lines contain an instant curiosity gap, an explosive confrontation, an unhinged statement, extreme danger, or a shocking premise that makes swiping away impossible in the first 3 seconds.
+   - 0.50 – 0.84 (MODERATE HOOK): Good dialogue that develops an interesting situation, but takes a few seconds to establish context.
+   - 0.00 – 0.49 (WEAK HOOK): Mundane greeting ("Hey", "Yeah", "What's up"), polite small talk, slow exposition, silence, or mundane everyday chatter.
+
+2. "relevance_score" & "narration_fit" (0.0 to 1.0):
+   - Score HIGH (0.80 – 1.0):
+     * High conflict, confrontation, arguments, threats, or betrayal.
+     * High curiosity / mystery: Characters discovering something bizarre, dangerous, or unexplainable.
+     * Suspense & Dramatic Cliffhangers: Intense interrogation, looming threat, life-or-death stakes, or scenes ending on an agonizing cliffhanger bridge.
+     * Comedy gold: Unhinged absurdity, dark humor, sharp wit, hilarious misunderstandings.
+     * Climax & high-stakes turning points where the plot takes a dramatic turn.
+   - Score LOW (0.10 – 0.45):
+     * Dry exposition: Characters explaining rules, logistics, directions, or backstory with zero emotional tension.
+     * Conversational filler: Greetings, agreement ("yeah", "okay", "alright"), rambling transitions.
+     * Incomplete sentence fragments where dialogue starts or cuts off mid-thought without resolution.
+
+3. "recommendation":
+   - "strong": High viral potential, intense suspense/conflict/humor, explosive cliffhanger, or irresistible curiosity gap.
+   - "worth_test": Promising scene with solid dialogue beats or rising tension.
+   - "weak": Ordinary scene, slow pacing.
+   - "reject": Boring filler, small talk, or disjointed fragments.
+
 Output shape:
 {"evaluations":[{"candidate_id":"<id>","relevance_score":0.0,"content_type_scores":{"<slug>":0.0},"hook_strength":0.0,"visual_interest":null,"context_completeness":0.0,"novelty":0.0,"narration_fit":0.0,"reasoning":"...","evidence_notes":"...","recommendation":"worth_test","confidence":0.0}],"notes":""}
 

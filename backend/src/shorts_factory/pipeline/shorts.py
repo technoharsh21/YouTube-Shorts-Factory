@@ -856,11 +856,23 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
     )
-    source_vol = (
-        0.0
-        if candidate.generation_method == "episode_recap"
-        else profile.audio_mix.source_volume
+    req_dict = short.get("requirements") or {}
+    is_original_audio = (
+        req_dict.get("narration_preference") == "original_audio"
+        or gen_cfg.get("narration_preference") == "original_audio"
+        or (script is not None and script.narration_disabled)
     )
+    if is_original_audio:
+        source_vol = float(gen_cfg.get("source_audio_volume", 1.0))
+        narration_vol = 0.0
+    else:
+        source_vol = (
+            0.0
+            if candidate.generation_method == "episode_recap"
+            else float(gen_cfg.get("source_audio_volume", profile.audio_mix.source_volume))
+        )
+        narration_vol = float(gen_cfg.get("narration_audio_volume", profile.audio_mix.narration_volume))
+
     paths = deps.storage.project_paths(short["project_id"])
 
     bgm_wav: Path | None = None
@@ -876,16 +888,17 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     elif (paths.root / "music" / "bgm.wav").is_file():
         bgm_wav = paths.root / "music" / "bgm.wav"
 
-    bgm_vol = float(gen_cfg.get("bgm_volume", getattr(profile.audio_mix, "bgm_volume", 0.12)))
+    bgm_vol = float(gen_cfg.get("bgm_volume", 0.08 if is_original_audio else getattr(profile.audio_mix, "bgm_volume", 0.12)))
 
     is_dramatic = (
         profile.name in ("viral_hook", "story_drama")
         or gen_cfg.get("tone") in ("karma_downfall", "suspense_mystery", "viral_hook")
+        or is_original_audio
     )
 
     mix_cfg = MixConfig(
         source_volume=source_vol,
-        narration_volume=profile.audio_mix.narration_volume,
+        narration_volume=narration_vol,
         bgm_volume=bgm_vol,
         ducking=profile.audio_mix.ducking if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0)) else False,
         ducking_threshold=0.06 if is_dramatic else 0.08,
@@ -1030,9 +1043,15 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     transcript = None
     tts_wav: Path | None = None
 
+    gen_cfg = _generation_config(short)
+    req_dict = short.get("requirements") or {}
     effective_caption_source = s.caption_source
     if effective_caption_source == "narration" and (
-        script is None or script.narration_disabled or not script.segments
+        script is None
+        or script.narration_disabled
+        or not script.segments
+        or req_dict.get("narration_preference") == "original_audio"
+        or gen_cfg.get("narration_preference") == "original_audio"
     ):
         effective_caption_source = "source"
 
@@ -1090,26 +1109,58 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or (short.get("requirements") or {}).get("tone", "").lower() in ("viral_hook", "viral")
     )
     cap_style = s.caption_style()
-    if is_recap or is_viral_hook:
-        cap_style = cap_style.model_copy(update={
-            "position": "bottom-bar",
-            "karaoke": True,
-            "highlight_color": "#FFE600",
-            "primary_color": "#FFFFFF",
-            "outline_color": "#000000",
-            "outline_width": 4,
-            "bold": True,
-        })
+    # Universal modern karaoke subtitle style across all shorts
+    cap_style = cap_style.model_copy(update={
+        "position": "bottom-bar",
+        "karaoke": True,
+        "highlight_color": "#FFE600",
+        "primary_color": "#FFFFFF",
+        "outline_color": "#000000",
+        "outline_width": 5,
+        "bold": True,
+    })
     if req_lang.startswith("hi"):
         cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
 
-    text_hook = ""
-    if is_viral_hook and script and script.segments:
+    req_dict = short.get("requirements") or {}
+    text_hook = (
+        req_dict.get("hook_headline")
+        or req_dict.get("text_hook")
+        or gen_cfg.get("hook_headline")
+        or gen_cfg.get("text_hook")
+        or ""
+    )
+    if not text_hook and is_viral_hook and script and script.segments:
         hook_words = script.segments[0].text.split()
         text_hook = " ".join(hook_words[:min(6, len(hook_words))])
 
+    # Hook banner duration: default to full video duration if not specified
+    raw_hook_dur = (
+        req_dict.get("hook_headline_duration_s")
+        or gen_cfg.get("hook_headline_duration_s")
+    )
+    hook_duration_s: float = eff_duration_s
+    if raw_hook_dur is not None:
+        try:
+            val = float(raw_hook_dur)
+            if val > 0:
+                hook_duration_s = min(val, eff_duration_s)
+        except (ValueError, TypeError):
+            pass
+
+    raw_hook_x = req_dict.get("hook_x") or gen_cfg.get("hook_x")
+    raw_hook_y = req_dict.get("hook_y") or gen_cfg.get("hook_y")
+    raw_badge_x = req_dict.get("series_badge_x") or gen_cfg.get("series_badge_x")
+    raw_badge_y = req_dict.get("series_badge_y") or gen_cfg.get("series_badge_y")
+    raw_caption_y = req_dict.get("caption_y") or gen_cfg.get("caption_y")
+    hook_x = int(raw_hook_x) if raw_hook_x is not None else None
+    hook_y = int(raw_hook_y) if raw_hook_y is not None else None
+    series_badge_x = int(raw_badge_x) if raw_badge_x is not None else None
+    series_badge_y = int(raw_badge_y) if raw_badge_y is not None else None
+    caption_y = int(raw_caption_y) if raw_caption_y is not None else None
+
     series_badge = (
-        (short.get("requirements") or {}).get("series_badge")
+        req_dict.get("series_badge")
         or gen_cfg.get("series_badge")
     )
     if not series_badge:
@@ -1147,7 +1198,13 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             job_id=job.id,
             tts_audio_path=tts_wav,
             text_hook=text_hook if text_hook else None,
+            hook_duration_s=hook_duration_s,
             series_badge=series_badge if series_badge else None,
+            hook_x=hook_x,
+            hook_y=hook_y,
+            series_badge_x=series_badge_x,
+            series_badge_y=series_badge_y,
+            caption_y=caption_y,
         )
     except CaptionError as exc:
         fail(str(exc))

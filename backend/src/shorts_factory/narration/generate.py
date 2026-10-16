@@ -24,6 +24,7 @@ from ..ai.registry import (
     NARRATE_PROMPT_PATH,
     SUSPENSE_MYSTERY_PROMPT_PATH,
     VIRAL_HOOK_PROMPT_PATH,
+    EPISODIC_SERIES_PROMPT_PATH,
     PromptSpec,
     load_prompt,
 )
@@ -127,6 +128,8 @@ def _build_payload(
             "target_language_code": requirements.language,
             "subject": requirements.subject or "",
             "topic": requirements.topic or "",
+            "series_badge": getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", ""),
+            "production_style": getattr(requirements, "production_style", ""),
             "custom_instruction": (
                 f"Write all narration text strictly in {language_display(requirements.language)}. "
                 + "If the transcript is in a foreign language (Japanese, French, Spanish, etc.), translate the story into the requested target language. "
@@ -161,8 +164,21 @@ def generate_narration(
     if prompt is None:
         tone_lower = (requirements.tone or "").lower()
         gen_method = getattr(candidate, "generation_method", "")
-        if (gen_method == "viral_hook"
-                or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")):
+        series_badge = getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", "")
+        prod_style = getattr(requirements, "production_style", "").lower()
+
+        if (series_badge.upper().startswith("PART")
+                or "part" in series_badge.lower()
+                or tone_lower in ("series", "episodic", "multi_part")
+                or prod_style in ("series", "episodic")
+                or gen_method in ("series", "episodic")):
+            prompt = load_prompt(EPISODIC_SERIES_PROMPT_PATH)
+            if words_per_minute == 150.0:
+                words_per_minute = 165.0
+                max_words_per_minute = 195.0
+        elif (gen_method == "viral_hook"
+                or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
+                or prod_style == "viral_hook"):
             prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 165.0

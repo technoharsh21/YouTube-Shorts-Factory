@@ -300,6 +300,47 @@ This file stores details needed by future coding agents.
   - Interactive 9:16 wireframe mockup dynamically scales and repositions the episode window cutout preview over the template background.
   - Implemented `CustomTemplateManager` with gallery card selector, 1-click drag-and-drop uploader, and real-time interactive sliders with quick presets (Centered 16:9, Top Half, Bottom Half, Square Center).
 
+### 10. Universal Modern Subtitles, Multi-Element Canvas Repositioning & Episodic Shorts Series Studio
+- **Universal Modern Karaoke Highlighting (`subtitles/ass.py`, `subtitles/service.py`, `pipeline/shorts.py`)**:
+  - Universal default for all generated Shorts: `karaoke=True`, `highlight_color="#FFE600"` (active word glow), 5px solid black outline (`outline_width=5`), pure white context words (`#FFFFFF`), bold (`bold=True`), bottom-bar layout.
+  - Deprecated plain non-karaoke subtitle paths across all production modes.
+  - Variable vertical placement: `hook_y` (distance from top: `top_mv = max(40, hook_y)`) and `caption_y` (distance from bottom: `mv = max(40, 1920 - caption_y)`).
+  - Stored in `caption_fingerprint` and passed to `write_ass` for deterministic caching.
+- **Multi-Element Interactive Canvas Repositioning (`watermark-positioner.tsx`, `generate-config.tsx`)**:
+  - Pointer-capture drag & drop on the 9:16 phone mockup canvas for:
+    - Channel Logo Watermark (`x`, `y`, `w`, `opacity`).
+    - Top Hook Headline Banner (`hook_y`, range 60–800px).
+    - Dynamic Karaoke Subtitles block (`caption_y`, range 800–1750px).
+  - Range sliders and quick preset chips for Hook Y (Top Safe 154px, Mid-Top 260px) and Subtitle Y (Lower-Third 1320px, Standard 1420px, Low 1560px).
+- **AI Dialogue-Aware Hook Suggester Endpoint (`api/routes.py`)**:
+  - `POST /candidates/{candidate_id}/suggest-hooks`: reads verbatim Whisper transcript dialogue of the candidate moment.
+  - Calls `AIRouter` (`METADATA_GENERATION` task) to generate 3 viral hook angles: Curiosity Gap, Shock & Drama, and Comedic / Punchline, plus formatted sequential YouTube titles (`[PART 1] ... #shorts`). Deterministic fallback heuristic when offline.
+- **Episodic Shorts Series Two-Stage Workflow (`components/wizard.tsx`)**:
+  - **Step 2 (Configure)**: Added `🎬 Episodic Shorts Series` style card (`mode: 'series'`) while preserving existing `recap`, `highlights`, and `pack` modes completely untouched. Only sets high-level parameters (part count: 2–5, length bounds, skip parameters).
+  - **Step 5 (Series Studio)**:
+    - Lists candidate moments as sequential parts (`[PART 1]`, `[PART 2]`, `[PART 3]`) with verbatim dialogue text.
+    - 1-click **"✨ AI Suggest Hook & Title"** generates hooks from dialogue.
+    - Embedded 9:16 canvas positioner allows interactive dragging of branding and captions.
+    - 1-click **"🚀 Generate Complete Series"** batch-renders all parts in parallel inside the **same project**, guaranteeing identical visual branding and sequential cross-linking.
+
+### 11. Step 2 Wizard Isolation, Viral Moment Discovery Rubrics & Serialized Curiosity Storytelling
+- **Step 2 Configure Cleanup (`generate-config.tsx`, `wizard.tsx`)**:
+  - `GenerateConfigFields` now takes `showViralRetention` (default `true`).
+  - Passed `showViralRetention={false}` in `wizard.tsx` Step 2.
+  - Step 2 remains clean and uncluttered (framing, backdrop, logo watermark, voice/language, audio ducking, and generation options only).
+  - Top hook headlines, series badges, and AI hook generation are presented cleanly in Step 5 where real dialogue transcript is available.
+- **Viral Moment Discovery Scoring Rubrics (`ai/prompts/moment-selection/evaluate-v1.md`)**:
+  - Enhanced candidate evaluation prompt with viral short-form retention criteria:
+    - `hook_strength`: 0.85–1.0 for instant 3-second curiosity gaps, conflict, or unhinged dialogue; 0.0–0.49 for mundane greetings, small talk, or silence.
+    - `relevance_score` & `narration_fit`: High scores for dramatic confrontation, bizarre reveals, comedic gold, or plot climaxes; low scores for dry exposition or sentence fragments.
+    - `recommendation`: "strong" for viral scenes, "reject" for boring filler.
+- **Narration Overhaul — Anti-"Reading Paragraph" & Curiosity Storytelling (`generate-v3.md`, `episodic-series-v1.md`)**:
+  - Eliminated passive synopsis and paragraph-reading voiceover across all narration generation.
+  - Strictly banned passive synopsis phrases: "In this scene...", "Rick tells Morty that...", "Here we see...", "This video shows...", "The dialogue begins with...".
+  - Mandated active curiosity-first hooks in the first 2 seconds, escalating narrative stakes, and climactic payoffs.
+  - Created dedicated `moment-narration/episodic-series-v1.md` prompt for serialized Shorts (`PART 1`, `PART 2`, etc.) with cliffhanger bridges between parts.
+  - Wired prompt routing in `routed_narration.py` and `narration/generate.py` via `ShortRequirements.series_badge` and `ShortRequirements.production_style`.
+
 ## Future implementation requirements
 
 ### Job idempotency

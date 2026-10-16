@@ -44,6 +44,7 @@ import {
   ScoreBar,
 } from '@/components/ui';
 import { useGenerateConfigForm, GenerateConfigFields } from '@/components/generate-config';
+import { WatermarkPositioner } from '@/components/watermark-positioner';
 import {
   SubtitleTrackFields,
   TRANSCRIBE_ID,
@@ -197,7 +198,7 @@ function Stepper({ phase, hasSource, flags, onJump }: {
 
 export type WizardStyleOption = {
   id: string;
-  mode: 'highlights' | 'recap' | 'pack';
+  mode: 'highlights' | 'recap' | 'pack' | 'series';
   renderProfile: string;
   defaultTone: string;
   title: string;
@@ -207,6 +208,16 @@ export type WizardStyleOption = {
 };
 
 export const WIZARD_STYLES: WizardStyleOption[] = [
+  {
+    id: 'series',
+    mode: 'series',
+    renderProfile: 'viral_hook',
+    defaultTone: 'viral_hook',
+    title: '🎬 Episodic Shorts Series',
+    badge: 'Multi-Part Viral Story',
+    description: 'Sequentially numbered series (Part 1, Part 2, Part 3) with verbatim dialogue review, AI hook generation, and shared branding.',
+    tags: ['Part 1, 2, 3...', 'Dialogue-Aware Hooks', 'Shared Branding', 'Batch Studio'],
+  },
   {
     id: 'recap',
     mode: 'recap',
@@ -335,13 +346,25 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
   const [source, setSource] = useState<Source | null>(null);
   const [selectedStyleId, setSelectedStyleId] = useState<string>('recap');
-  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack'>('recap');
+  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack' | 'series'>('series');
   const [recapS, setRecapS] = useState(75);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
   const [count, setCount] = useState(5);
   const [minS, setMinS] = useState(15);
   const [maxS, setMaxS] = useState(60);
+
+  // Episodic Series options & studio state
+  const [seriesPartsCount, setSeriesPartsCount] = useState<number>(3);
+  const [seriesHookHeadline, setSeriesHookHeadline] = useState<Record<string, string>>({});
+  const [seriesHookAngles, setSeriesHookAngles] = useState<
+    Record<string, Array<{ angle: string; headline: string; title: string; description_hook?: string }>>
+  >({});
+  const [loadingHooksFor, setLoadingHooksFor] = useState<Record<string, boolean>>({});
+  const [seriesPreviewCandidateId, setSeriesPreviewCandidateId] = useState<string | null>(null);
+  const [seriesVoiceMode, setSeriesVoiceMode] = useState<'original_audio' | 'narrated'>('original_audio');
+  const [seriesBgmVolume, setSeriesBgmVolume] = useState<number>(0.08); // 8% recommended subtle suspense ambient
+  const [seriesFocusTone, setSeriesFocusTone] = useState<string>('suspense_mystery');
 
   // Production pack options (when mode === 'pack')
   const [includeHindiMoments, setIncludeHindiMoments] = useState(true);
@@ -694,8 +717,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     setPicked(null);
     setSubSynced(false);
-    setSelectedStyleId('recap');
-    setMode('recap');
+    setSelectedStyleId('series');
+    setMode('series');
+    setSeriesHookHeadline({});
+    setSeriesHookAngles({});
+    setLoadingHooksFor({});
+    setSeriesPreviewCandidateId(null);
     setPhase('upload');
   }
 
@@ -865,16 +892,27 @@ export default function Wizard({ projectId }: { projectId: string }) {
     if (!source) return;
     setError(null);
     try {
+      const isSeries = mode === 'series' || selectedStyleId === 'series';
+      const isOriginalVoice = seriesVoiceMode === 'original_audio';
       const resp = await api<{ run: { id: string } }>('/candidate-runs/', {
         method: 'POST',
         json: {
           source_id: source.id,
           requirements: {
-            count,
+            count: isSeries ? Math.max(seriesPartsCount * 2, 6) : count,
             min_duration_s: minS,
             max_duration_s: maxS,
             intro_skip_s: introSkipS,
             outro_skip_s: outroSkipS,
+            tone: isSeries ? seriesFocusTone : (gen.form.tone || 'viral_hook'),
+            narration_preference: isSeries
+              ? (isOriginalVoice ? 'original_audio' : 'narrated')
+              : (gen.form.narration_preference || 'any'),
+            custom_instruction: isSeries
+              ? (isOriginalVoice
+                  ? 'Focus on finding high-suspense scenes with intense character dialogue or dramatic cliffhangers that leave viewers wanting the next part.'
+                  : 'Focus on finding high-suspense moments suitable for multi-part series.')
+              : (gen.form.custom_instruction || ''),
           },
         },
       });
@@ -915,6 +953,94 @@ export default function Wizard({ projectId }: { projectId: string }) {
       setError({
         message: e instanceof Error ? e.message : String(e),
         retry: () => void generateSelected(),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function fetchHooksForCandidate(candId: string, partIndex: number, totalParts: number) {
+    setLoadingHooksFor((prev) => ({ ...prev, [candId]: true }));
+    setError(null);
+    try {
+      const resp = await api<{
+        candidate_id: string;
+        transcript_preview: string;
+        suggestions: Array<{ angle: string; headline: string; title: string; description_hook?: string }>;
+      }>(`/candidates/${candId}/suggest-hooks`, {
+        method: 'POST',
+        json: {
+          series_part: partIndex + 1,
+          total_parts: totalParts,
+          tone: gen.form.tone || 'viral_hook',
+        },
+      });
+      if (resp && Array.isArray(resp.suggestions)) {
+        setSeriesHookAngles((prev) => ({ ...prev, [candId]: resp.suggestions }));
+        if (!seriesHookHeadline[candId] && resp.suggestions[0]?.headline) {
+          setSeriesHookHeadline((prev) => ({ ...prev, [candId]: resp.suggestions[0].headline }));
+        }
+      }
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : 'Could not fetch AI hook suggestions',
+        retry: () => void fetchHooksForCandidate(candId, partIndex, totalParts),
+      });
+    } finally {
+      setLoadingHooksFor((prev) => ({ ...prev, [candId]: false }));
+    }
+  }
+
+  async function generateSeriesBatch(parts: Candidate[]) {
+    if (!source || parts.length === 0) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const base = gen.build({ skipDuration: true }) ?? {};
+      const created: string[] = [];
+      const isOriginalVoice = seriesVoiceMode === 'original_audio';
+      for (let i = 0; i < parts.length; i++) {
+        const c = parts[i];
+        const partNum = i + 1;
+        const headline =
+          seriesHookHeadline[c.id] ||
+          seriesHookAngles[c.id]?.[0]?.headline ||
+          `PART ${partNum}`;
+        const cfg = {
+          ...base,
+          hook_headline: headline,
+          hook_x: gen.form.hook_x ?? 540,
+          hook_y: gen.form.hook_y ?? 154,
+          caption_y: gen.form.caption_y ?? 1420,
+          series_badge: `PART ${partNum}`,
+          series_badge_x: gen.form.series_badge_x ?? 65,
+          series_badge_y: gen.form.series_badge_y ?? 154,
+          production_style: 'viral_hook',
+          narration_preference: isOriginalVoice ? 'original_audio' : (gen.form.narration_preference ?? 'narrated'),
+          source_audio_volume: isOriginalVoice ? 1.0 : (gen.form.source_audio_volume ?? 0.06),
+          narration_audio_volume: isOriginalVoice ? 0.0 : (gen.form.narration_audio_volume ?? 1.0),
+          bgm_volume: isOriginalVoice ? seriesBgmVolume : (gen.form.bgm_volume ?? 0.12),
+          watermark_enabled: gen.form.watermark_enabled ?? true,
+          watermark_x: gen.form.watermark_x ?? 60,
+          watermark_y: gen.form.watermark_y ?? 130,
+          watermark_w: gen.form.watermark_w ?? 140,
+          watermark_opacity: gen.form.watermark_opacity ?? 0.85,
+        };
+        const resp = await api<{ short: { id: string } }>('/shorts/', {
+          method: 'POST',
+          json: { candidate_id: c.id, config: cfg },
+        });
+        created.push(resp.short.id);
+      }
+      setShortIds((prev) => [...prev, ...created]);
+      setShortsMap({});
+      setUsedCands((prev) => [...prev, ...parts.map((p) => p.id)]);
+      autoFlow.current = true;
+      setPhase('generate');
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : String(e),
+        retry: () => void generateSeriesBatch(parts),
       });
     } finally {
       setBusy(false);
@@ -1442,6 +1568,116 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 })}
               </div>
 
+              {/* Contextual Options for Episodic Shorts Series */}
+              {selectedStyleId === 'series' && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      marginBottom: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span>🎬 Episodic Shorts Series Settings</span>
+                  </div>
+                  <div className="grid cols-3" style={{ maxWidth: 650 }}>
+                    <div className="field">
+                      <label htmlFor="wz-series-parts">Number of Parts</label>
+                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                        {[2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`}
+                            style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
+                            onClick={() => setSeriesPartsCount(n)}
+                          >
+                            {n} Parts
+                          </button>
+                        ))}
+                      </div>
+                      <div className="hint" style={{ marginTop: 4 }}>
+                        Sequential [PART 1], [PART 2]... generated in this project.
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-min">Min length per part (s)</label>
+                      <input
+                        id="wz-series-min"
+                        type="number"
+                        min={15}
+                        max={120}
+                        value={minS}
+                        onChange={(e) => setMinS(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-max">Max length per part (s)</label>
+                      <input
+                        id="wz-series-max"
+                        type="number"
+                        min={20}
+                        max={180}
+                        value={maxS}
+                        onChange={(e) => setMaxS(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid cols-2" style={{ marginTop: 8, maxWidth: 650 }}>
+                    <div className="field">
+                      <label htmlFor="wz-series-intro">Skip intro / opening (s)</label>
+                      <input
+                        id="wz-series-intro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={introSkipS}
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">Skip opening theme & titles</div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-outro">Skip outro / credits (s)</label>
+                      <input
+                        id="wz-series-outro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={outroSkipS}
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
+                      />
+                      <div className="hint">Skip ending credits & preview</div>
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: '8px 10px',
+                      background: 'rgba(99, 102, 241, 0.08)',
+                      borderRadius: 6,
+                      border: '1px dashed rgba(99, 102, 241, 0.3)',
+                      fontSize: 11,
+                      color: 'var(--muted)',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    💡 <strong>Two-Stage Series Production:</strong> After Whisper transcribes the video in Step 3, you will review the actual spoken dialogue for each part in Step 5, get AI-suggested viral hooks & titles, reposition elements on the live 9:16 canvas, and batch render all parts into this project.
+                  </div>
+                </div>
+              )}
+
               {/* Contextual Options for Story Recap */}
               {selectedStyleId === 'recap' && (
                 <div
@@ -1913,6 +2149,163 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
               )}
 
+              {/* Contextual Options for Episodic Series */}
+              {(selectedStyleId === 'series' || mode === 'series') && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    marginBottom: 12,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      marginBottom: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span>🎬 Episodic Series Discovery & Voice Settings</span>
+                  </div>
+
+                  {/* Audio & Voice Mode Toggle */}
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
+                      Voice & Narration Mode:
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${seriesVoiceMode === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                        onClick={() => {
+                          setSeriesVoiceMode('original_audio');
+                          setSeriesBgmVolume(0.08);
+                        }}
+                      >
+                        🎙️ Original Voice (Clip Dialogue)
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${seriesVoiceMode === 'narrated' ? 'btn-primary' : 'btn-subtle'}`}
+                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                        onClick={() => {
+                          setSeriesVoiceMode('narrated');
+                          setSeriesBgmVolume(0.12);
+                        }}
+                      >
+                        🤖 AI Voiceover Narration
+                      </button>
+                    </div>
+                    <div className="hint" style={{ marginTop: 4 }}>
+                      {seriesVoiceMode === 'original_audio'
+                        ? '🎙️ Uses characters’ original spoken dialogue at 100% volume with animated subtitles. Recommended BGM is subtle ambient at 8%.'
+                        : '🤖 Synthesizes an AI voiceover script and ducks background video audio.'}
+                    </div>
+                  </div>
+
+                  {/* Moment Discovery Focus */}
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
+                      Moments Discovery Focus:
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'suspense_mystery', label: '⚡ Suspense & Cliffhangers (Recommended)', desc: 'Finds tense moments with cliffhanger breaks' },
+                        { id: 'viral_hook', label: '🚀 Viral Hooks', desc: 'Finds high curiosity gap moments' },
+                        { id: 'karma_downfall', label: '⚖️ Drama & Downfall', desc: 'Finds emotional peaks and turning points' },
+                        { id: 'energetic', label: '🔥 High Energy Action', desc: 'Finds peak action and fast-paced sequences' },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`chip ${seriesFocusTone === t.id ? 'active' : 'ghost'}`}
+                          style={{ padding: '3px 8px', fontSize: 11 }}
+                          onClick={() => setSeriesFocusTone(t.id)}
+                          title={t.desc}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Parts count and Duration range */}
+                  <div className="grid cols-3" style={{ gap: 8 }}>
+                    <div className="field">
+                      <label>Parts to discover</label>
+                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                        {[2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`}
+                            style={{ padding: '2px 7px', fontSize: 11, fontWeight: 700 }}
+                            onClick={() => setSeriesPartsCount(n)}
+                          >
+                            {n} Parts
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-min">Min Part Length (s)</label>
+                      <input
+                        id="wz-series-min"
+                        type="number"
+                        min={10}
+                        max={179}
+                        value={minS}
+                        onChange={(e) => setMinS(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-max">Max Part Length (s)</label>
+                      <input
+                        id="wz-series-max"
+                        type="number"
+                        min={15}
+                        max={180}
+                        value={maxS}
+                        onChange={(e) => setMaxS(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid cols-2" style={{ marginTop: 8 }}>
+                    <div className="field">
+                      <label htmlFor="wz-series-intro">Skip intro / opening (s)</label>
+                      <input
+                        id="wz-series-intro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={introSkipS}
+                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="wz-series-outro">Skip outro / credits (s)</label>
+                      <input
+                        id="wz-series-outro"
+                        type="number"
+                        min={0}
+                        max={600}
+                        step={5}
+                        value={outroSkipS}
+                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Contextual Options for Moments / Highlights Styles */}
               {(selectedStyleId === 'viral_hook' ||
                 selectedStyleId === 'story_drama' ||
@@ -2016,6 +2409,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 options={gen.options}
                 showDuration={false}
                 showProductionStyle={false}
+                showViralRetention={false}
                 durationHint="Length and skip boundaries are configured in the style settings above."
               />
             </fieldset>
@@ -2026,9 +2420,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
             {stepError}
             <div className="btn-row" style={{ marginTop: 12 }}>
               <button onClick={() => void startConfigure()}
-                disabled={busy || gen.error != null || (mode === 'highlights' && minS >= maxS) || (mode === 'pack' && packTotalCount <= 0)}>
+                disabled={busy || gen.error != null || ((mode === 'highlights' || mode === 'series') && minS >= maxS) || (mode === 'pack' && packTotalCount <= 0)}>
                 {busy ? 'Starting…'
                   : mode === 'pack' ? `🚀 Generate Production Pack (${packTotalCount} Shorts)`
+                  : mode === 'series' ? `🎬 Discover Moments for Series (${seriesPartsCount} Parts)`
                   : mode === 'recap' ? '📖 Generate Episode Recap' : '✨ Find Highlight Moments'}
               </button>
               <button className="ghost" onClick={() => setPhase('home')}
@@ -2120,96 +2515,653 @@ export default function Wizard({ projectId }: { projectId: string }) {
           </Card>
         )}
 
-        {/* ── 5. Pick (multi-select → many Shorts) ──────────────────────── */}
+        {/* ── 5. Pick / Series Studio ──────────────────────────────────── */}
         {phase === 'pick' && (
-          <Card title="Step 5 · Pick the moments to turn into Shorts">
-            <p className="muted" style={{ marginTop: 0 }}>
-              Tick any number of candidates — one Short is generated per tick.
-            </p>
-            {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
+          <Card
+            title={
+              mode === 'series'
+                ? `Step 5 · 🎬 Episodic Shorts Series Studio — ${source?.filename || ''}`
+                : 'Step 5 · Pick the moments to turn into Shorts'
+            }
+          >
+            {mode === 'series' ? (
+              <div>
+                {/* Header & Mode Switcher Bar */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginBottom: 14,
+                    padding: '10px 14px',
+                    background: 'var(--panel-2)',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 13, fontWeight: 700 }}>
+                      🎬 Series Multi-Part Studio
+                    </span>
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                      <span style={{ fontSize: 11, color: 'var(--muted)' }}>Parts:</span>
+                      {[2, 3, 4, 5].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 7px', fontSize: 10.5, fontWeight: 700 }}
+                          onClick={() => setSeriesPartsCount(n)}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Audio & Voice Mode Selector */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        borderLeft: '1px solid var(--border)',
+                        paddingLeft: 10,
+                        marginLeft: 4,
+                      }}
+                    >
+                      <span style={{ fontSize: 11, color: 'var(--muted)' }}>Voice:</span>
+                      <button
+                        type="button"
+                        className={`chip ${seriesVoiceMode === 'original_audio' ? 'active' : 'ghost'}`}
+                        style={{ padding: '2px 8px', fontSize: 11, fontWeight: 700 }}
+                        onClick={() => {
+                          setSeriesVoiceMode('original_audio');
+                          setSeriesBgmVolume(0.08);
+                        }}
+                        title="Keep characters' original voices & dialogue, word-by-word subtitles, and subtle 8% ambient BGM"
+                      >
+                        🎙️ Original Voice
+                      </button>
+                      <button
+                        type="button"
+                        className={`chip ${seriesVoiceMode === 'narrated' ? 'active' : 'ghost'}`}
+                        style={{ padding: '2px 8px', fontSize: 11, fontWeight: 700 }}
+                        onClick={() => {
+                          setSeriesVoiceMode('narrated');
+                          setSeriesBgmVolume(0.12);
+                        }}
+                        title="Generate synthesized AI voiceover narration"
+                      >
+                        🤖 AI Voiceover
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="ghost sm"
+                      onClick={() => setMode('highlights')}
+                      title="Switch to standard individual moment checkboxes"
+                    >
+                      Switch to Individual List Mode
+                    </button>
+                  </div>
+                </div>
+
+                {/* Audio Strategy & BGM Recommendation Banner */}
+                <div
+                  style={{
+                    padding: '9px 14px',
+                    marginBottom: 14,
+                    background: seriesVoiceMode === 'original_audio' ? 'rgba(59, 130, 246, 0.08)' : 'var(--panel-2)',
+                    border: seriesVoiceMode === 'original_audio' ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid var(--border)',
+                    borderRadius: 8,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 15 }}>
+                      {seriesVoiceMode === 'original_audio' ? '🎙️' : '🤖'}
+                    </span>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 700 }}>
+                        {seriesVoiceMode === 'original_audio'
+                          ? 'Original Character Voice & Dialogue Mode'
+                          : 'AI Voiceover Narration Mode'}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                        {seriesVoiceMode === 'original_audio'
+                          ? 'Source dialogue plays at 100% volume with animated dynamic subtitles.'
+                          : 'Synthesized AI narrator voiceover with ducked source audio.'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* BGM Recommendation & Tuning */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                      🎵 BGM Volume: <strong style={{ color: 'var(--text)' }}>{Math.round(seriesBgmVolume * 100)}%</strong>
+                    </div>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className={`chip ${seriesBgmVolume === 0 ? 'active' : 'ghost'}`}
+                        style={{ padding: '2px 6px', fontSize: 10 }}
+                        onClick={() => setSeriesBgmVolume(0)}
+                        title="Pure original audio only, no background music"
+                      >
+                        Mute (0%)
+                      </button>
+                      <button
+                        type="button"
+                        className={`chip ${seriesBgmVolume === 0.08 ? 'active' : 'ghost'}`}
+                        style={{ padding: '2px 6px', fontSize: 10, fontWeight: 700 }}
+                        onClick={() => setSeriesBgmVolume(0.08)}
+                        title="Recommended subtle ambient suspense at 8% volume, ducked under spoken dialogue"
+                      >
+                        Subtle 8% (Recommended)
+                      </button>
+                      <button
+                        type="button"
+                        className={`chip ${seriesBgmVolume === 0.15 ? 'active' : 'ghost'}`}
+                        style={{ padding: '2px 6px', fontSize: 10 }}
+                        onClick={() => setSeriesBgmVolume(0.15)}
+                        title="Punchier background music"
+                      >
+                        15%
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Body: when no selectable candidates */}
+                {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
+                  <>
+                    <EmptyState
+                      title="No candidates found for this video"
+                      hint="Run a moments search to discover candidate moments for the series."
+                    />
+                    <div className="btn-row" style={{ marginTop: 10 }}>
+                      <button onClick={() => void startMoments()} disabled={busy || !source}>
+                        Find moments now ({seriesPartsCount} parts, {minS}–{maxS}s)
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  (() => {
+                    const pickable = (Array.isArray(candidates) ? candidates : [])
+                      .filter((c) => c && SELECTABLE.has(c.status))
+                      .sort(
+                        (a, b) =>
+                          (b._runAt ?? '').localeCompare(a._runAt ?? '') ||
+                          (a.rank ?? 99) - (b.rank ?? 99)
+                      );
+                    const seriesParts = pickable.slice(0, seriesPartsCount);
+                    const activeCand =
+                      seriesParts.find((p) => p.id === seriesPreviewCandidateId) ?? seriesParts[0];
+                    const activeIndex = seriesParts.findIndex((p) => p.id === activeCand?.id);
+                    const activeHookText = activeCand
+                      ? seriesHookHeadline[activeCand.id] ||
+                        seriesHookAngles[activeCand.id]?.[0]?.headline ||
+                        `PART ${activeIndex >= 0 ? activeIndex + 1 : 1} OF ${seriesParts.length}`
+                      : 'WAIT FOR THE END 💀';
+                    const activeBadgeText = `PART ${activeIndex >= 0 ? activeIndex + 1 : 1}`;
+
+                    return (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'minmax(320px, 1.35fr) minmax(280px, 1fr)',
+                          gap: 18,
+                          alignItems: 'start',
+                        }}
+                      >
+                        {/* ── Left Column: Parts Dialogue & AI Hook Generation ── */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                          <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4 }}>
+                            Review the verbatim dialogue transcribed by Whisper for each sequential
+                            part. Click <strong>✨ AI Suggest Hook & Title</strong> to generate viral
+                            hook angles and titles based on the scene dialogue.
+                          </div>
+
+                          {seriesParts.map((cand, idx) => {
+                            const partNum = idx + 1;
+                            const isPreviewActive = cand.id === activeCand?.id;
+                            const hookText = seriesHookHeadline[cand.id] ?? '';
+                            const angles = seriesHookAngles[cand.id] ?? [];
+                            const isLoadingHook = loadingHooksFor[cand.id] ?? false;
+
+                            return (
+                              <div
+                                key={cand.id}
+                                style={{
+                                  padding: '14px 16px',
+                                  borderRadius: 8,
+                                  background: isPreviewActive
+                                    ? 'rgba(99, 102, 241, 0.07)'
+                                    : 'var(--panel-2)',
+                                  border: isPreviewActive
+                                    ? '2px solid var(--accent, #6366f1)'
+                                    : '1px solid var(--border)',
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 10,
+                                  transition: 'all 0.15s ease',
+                                }}
+                              >
+                                {/* Part Header */}
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    flexWrap: 'wrap',
+                                    gap: 6,
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <span
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: 800,
+                                        padding: '2px 8px',
+                                        borderRadius: 4,
+                                        background: '#FFE600',
+                                        color: '#000',
+                                        letterSpacing: 0.5,
+                                      }}
+                                    >
+                                      PART {partNum}
+                                    </span>
+                                    <span style={{ fontSize: 12, fontWeight: 700 }}>
+                                      {cand.start_s.toFixed(0)}s–{cand.end_s.toFixed(0)}s ({cand.duration_s.toFixed(0)}s)
+                                    </span>
+                                    <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                                      Rank #{cand.rank ?? '—'}
+                                    </span>
+                                  </div>
+
+                                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                    <button
+                                      type="button"
+                                      className={`chip ${isPreviewActive ? 'active' : 'ghost'}`}
+                                      style={{ padding: '2px 8px', fontSize: 10.5 }}
+                                      onClick={() => setSeriesPreviewCandidateId(cand.id)}
+                                    >
+                                      {isPreviewActive ? '👁️ In Preview' : '👁️ Preview on Canvas'}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Spoken Dialogue Transcript Box */}
+                                <div
+                                  style={{
+                                    background: 'rgba(0, 0, 0, 0.25)',
+                                    borderRadius: 6,
+                                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                                    padding: '8px 10px',
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      fontSize: 10,
+                                      fontWeight: 700,
+                                      textTransform: 'uppercase',
+                                      color: 'var(--muted)',
+                                      marginBottom: 4,
+                                      letterSpacing: 0.3,
+                                    }}
+                                  >
+                                    🗣️ Scene Spoken Dialogue (Whisper Transcript)
+                                  </div>
+                                  <div
+                                    style={{
+                                      fontSize: 12,
+                                      lineHeight: 1.45,
+                                      color: 'var(--text, #e2e8f0)',
+                                      maxHeight: 85,
+                                      overflowY: 'auto',
+                                    }}
+                                  >
+                                    {cand.text ? (
+                                      <span>&ldquo;{cand.text}&rdquo;</span>
+                                    ) : (
+                                      <em style={{ color: 'var(--muted)' }}>No dialogue speech detected in this scene.</em>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* AI Hook & Title Suggestions */}
+                                <div>
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      justifyContent: 'space-between',
+                                      alignItems: 'center',
+                                      marginBottom: 6,
+                                    }}
+                                  >
+                                    <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
+                                      Top Viral Hook Headline:
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => void fetchHooksForCandidate(cand.id, idx, seriesParts.length)}
+                                      disabled={isLoadingHook}
+                                      style={{
+                                        padding: '3px 8px',
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        borderRadius: 4,
+                                        background: 'linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%)',
+                                        color: '#fff',
+                                        border: 'none',
+                                        cursor: isLoadingHook ? 'not-allowed' : 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                      }}
+                                    >
+                                      {isLoadingHook ? 'Generating Hooks…' : '✨ AI Suggest Hook & Title'}
+                                    </button>
+                                  </div>
+
+                                  {/* Clickable AI Suggestion Chips */}
+                                  {angles.length > 0 && (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 6 }}>
+                                        {angles.map((ang) => {
+                                          const isSelectedAngle = hookText === ang.headline;
+                                          return (
+                                            <button
+                                              key={ang.angle}
+                                              type="button"
+                                              onClick={() => {
+                                                setSeriesHookHeadline((prev) => ({ ...prev, [cand.id]: ang.headline }));
+                                                setSeriesPreviewCandidateId(cand.id);
+                                              }}
+                                              style={{
+                                                padding: '6px 8px',
+                                                borderRadius: 6,
+                                                textAlign: 'left',
+                                                border: isSelectedAngle
+                                                  ? '1.5px solid #FFE600'
+                                                  : '1px solid var(--border)',
+                                                background: isSelectedAngle
+                                                  ? 'rgba(255, 230, 0, 0.12)'
+                                                  : 'var(--surface-2, rgba(255,255,255,0.03))',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: 2,
+                                              }}
+                                            >
+                                              <span style={{ fontSize: 9.5, fontWeight: 800, color: '#ec4899', textTransform: 'uppercase' }}>
+                                                {ang.angle}
+                                              </span>
+                                              <span style={{ fontSize: 11, fontWeight: 700, color: isSelectedAngle ? '#FFE600' : 'inherit' }}>
+                                                {ang.headline}
+                                              </span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                      {angles[0]?.title && (
+                                        <div style={{ fontSize: 10.5, color: 'var(--muted)', background: 'rgba(255,255,255,0.02)', padding: '4px 6px', borderRadius: 4 }}>
+                                          📺 Suggested Title: <strong style={{ color: '#38bdf8' }}>{angles[0].title}</strong>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Hook Headline Input Field */}
+                                  <input
+                                    type="text"
+                                    value={hookText}
+                                    placeholder={`e.g. WAIT TILL THE END 💀 or [PART ${partNum}]`}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setSeriesHookHeadline((prev) => ({ ...prev, [cand.id]: val }));
+                                      setSeriesPreviewCandidateId(cand.id);
+                                    }}
+                                    style={{
+                                      width: '100%',
+                                      padding: '6px 10px',
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      borderRadius: 6,
+                                      border: '1px solid var(--border)',
+                                      background: 'var(--surface, rgba(0,0,0,0.3))',
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* ── Right Column: Sticky Live Canvas Preview & Drag-and-Drop ── */}
+                        <div
+                          style={{
+                            position: 'sticky',
+                            top: 20,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 12,
+                          }}
+                        >
+                          <div
+                            style={{
+                              padding: '8px 12px',
+                              background: 'rgba(99, 102, 241, 0.1)',
+                              borderRadius: 6,
+                              border: '1px solid rgba(99, 102, 241, 0.3)',
+                              fontSize: 11,
+                              color: '#a5b4fc',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                            }}
+                          >
+                            <span>
+                              Previewing: <strong>{activeBadgeText}</strong>
+                            </span>
+                            <span style={{ fontSize: 10, color: 'var(--muted)' }}>
+                              Shared branding applied to all parts
+                            </span>
+                          </div>
+
+                          <WatermarkPositioner
+                            logoUrl={gen.options?.branding?.logo_url ?? undefined}
+                            channelName={gen.options?.branding?.channel_title ?? 'My Channel'}
+                            coords={{
+                              x: gen.form.watermark_x ?? 60,
+                              y: gen.form.watermark_y ?? 130,
+                              w: gen.form.watermark_w ?? 140,
+                              opacity: gen.form.watermark_opacity ?? 0.85,
+                            }}
+                            onChange={(coords) => {
+                              gen.setForm((prev) => ({
+                                ...prev,
+                                watermark_x: coords.x,
+                                watermark_y: coords.y,
+                                watermark_w: coords.w,
+                                watermark_opacity: coords.opacity,
+                              }));
+                            }}
+                            enabled={gen.form.watermark_enabled ?? true}
+                            onToggleEnabled={(en) => {
+                              gen.setForm((prev) => ({ ...prev, watermark_enabled: en }));
+                            }}
+                            framing={gen.form.render_framing ?? 'centered'}
+                            hookHeadline={activeHookText}
+                            hookX={gen.form.hook_x ?? 540}
+                            hookY={gen.form.hook_y ?? 154}
+                            onHookPosChange={(x, y) => {
+                              gen.setForm((prev) => ({ ...prev, hook_x: x, hook_y: y }));
+                            }}
+                            onHookYChange={(y) => {
+                              gen.setForm((prev) => ({ ...prev, hook_y: y }));
+                            }}
+                            captionY={gen.form.caption_y ?? 1420}
+                            onCaptionYChange={(y) => {
+                              gen.setForm((prev) => ({ ...prev, caption_y: y }));
+                            }}
+                            seriesBadge={activeBadgeText}
+                            seriesBadgeX={gen.form.series_badge_x ?? 65}
+                            seriesBadgeY={gen.form.series_badge_y ?? 154}
+                            onSeriesBadgePosChange={(x, y) => {
+                              gen.setForm((prev) => ({ ...prev, series_badge_x: x, series_badge_y: y }));
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()
+                )}
+
+                {/* Series Bottom Action Bar */}
+                {stepError}
+                <div className="btn-row" style={{ marginTop: 16 }}>
+                  {(() => {
+                    const pickable = (Array.isArray(candidates) ? candidates : [])
+                      .filter((c) => c && SELECTABLE.has(c.status))
+                      .sort(
+                        (a, b) =>
+                          (b._runAt ?? '').localeCompare(a._runAt ?? '') ||
+                          (a.rank ?? 99) - (b.rank ?? 99)
+                      );
+                    const seriesParts = pickable.slice(0, seriesPartsCount);
+
+                    return (
+                      <button
+                        onClick={() => void generateSeriesBatch(seriesParts)}
+                        disabled={busy || seriesParts.length === 0}
+                        style={{
+                          background: 'linear-gradient(135deg, var(--accent) 0%, #3b82f6 100%)',
+                          color: '#fff',
+                          fontWeight: 700,
+                          padding: '9px 18px',
+                          fontSize: 13,
+                        }}
+                      >
+                        {busy
+                          ? 'Starting Series Generation…'
+                          : `🚀 Generate Complete Series (${seriesParts.length} Parts)`}
+                      </button>
+                    );
+                  })()}
+                  <button
+                    className="ghost"
+                    onClick={() => void startMoments()}
+                    disabled={busy || !source}
+                  >
+                    Find more moments
+                  </button>
+                  <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
+                    Save and exit
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Existing Standard Highlight Candidate Pick UI (Untouched!) */
               <>
-                <EmptyState title="No candidates to pick"
-                  hint="This video has no ranked highlight candidates yet (an episode-recap run doesn't produce any). Run a moments search to rank the best segments, then tick any number of them here." />
-                <div className="btn-row" style={{ marginTop: 10 }}>
-                  <button onClick={() => void startMoments()} disabled={busy || !source}>
-                    Find moments now ({count} candidates, {minS}–{maxS}s)
+                <p className="muted" style={{ marginTop: 0 }}>
+                  Tick any number of candidates — one Short is generated per tick.
+                </p>
+                {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
+                  <>
+                    <EmptyState title="No candidates to pick"
+                      hint="This video has no ranked highlight candidates yet (an episode-recap run doesn't produce any). Run a moments search to rank the best segments, then tick any number of them here." />
+                    <div className="btn-row" style={{ marginTop: 10 }}>
+                      <button onClick={() => void startMoments()} disabled={busy || !source}>
+                        Find moments now ({count} candidates, {minS}–{maxS}s)
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="wizard-pick">
+                    {(() => {
+                      const pickable = (Array.isArray(candidates) ? candidates : [])
+                        .filter((c) => c && SELECTABLE.has(c.status))
+                        .sort((a, b) =>
+                          (b._runAt ?? '').localeCompare(a._runAt ?? '')
+                          || (a.rank ?? 99) - (b.rank ?? 99));
+                      const newest = pickable.length > 0 ? pickable[0]._runAt : null;
+                      const used = new Set([
+                        ...usedCands,
+                        ...Object.values(shortsMap || {})
+                          .map((s) => s?.candidate_id)
+                          .filter(Boolean) as string[],
+                      ]);
+                      let dividerShown = false;
+                      return pickable.map((c) => {
+                        const older = newest != null && c._runAt !== newest;
+                        const showDivider = older && !dividerShown;
+                        if (showDivider) dividerShown = true;
+                        const on = selectedIds.includes(c.id);
+                        return (
+                          <Fragment key={c.id}>
+                            {showDivider && (
+                              <div className="hint" style={{ marginTop: 8 }}>
+                                From earlier runs — badged ones already became a
+                                Short; ticking again makes another Short from the
+                                same moment.
+                              </div>
+                            )}
+                            <label
+                              className={`wizard-pick-row${on ? ' selected' : ''}`}>
+                              <input type="checkbox" checked={on}
+                                onChange={(e) => setSelectedIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, c.id]
+                                    : prev.filter((x) => x !== c.id))} />
+                              <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
+                              <span style={{ minWidth: 110 }}>
+                                {c.final_score != null
+                                  ? <ScoreBar value={c.final_score} label="score" />
+                                  : '—'}
+                              </span>
+                              <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
+                              {used.has(c.id) && <Chip>Short exists</Chip>}
+                              <span className="wizard-pick-text">
+                                {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
+                                {c.ai_evaluation?.reasoning && (
+                                  <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
+                                )}
+                              </span>
+                            </label>
+                          </Fragment>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
+                {stepError}
+                <div className="btn-row" style={{ marginTop: 12 }}>
+                  <button onClick={() => void generateSelected()}
+                    disabled={busy || selectedIds.length === 0}>
+                    {busy ? 'Starting…'
+                      : `Generate ${selectedIds.length || ''} Short${selectedIds.length === 1 ? '' : 's'}`}
+                  </button>
+                  <button className="ghost" onClick={() => void startMoments()}
+                    disabled={busy || !source}
+                    title="Run a fresh moments search; its candidates are added below">
+                    Find more moments
+                  </button>
+                  <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
+                    Save and exit
                   </button>
                 </div>
               </>
-            ) : (
-              <div className="wizard-pick">
-                {(() => {
-                  const pickable = (Array.isArray(candidates) ? candidates : [])
-                    .filter((c) => c && SELECTABLE.has(c.status))
-                    .sort((a, b) =>
-                      (b._runAt ?? '').localeCompare(a._runAt ?? '')
-                      || (a.rank ?? 99) - (b.rank ?? 99));
-                  const newest = pickable.length > 0 ? pickable[0]._runAt : null;
-                  const used = new Set([
-                    ...usedCands,
-                    ...Object.values(shortsMap || {})
-                      .map((s) => s?.candidate_id)
-                      .filter(Boolean) as string[],
-                  ]);
-                  let dividerShown = false;
-                  return pickable.map((c) => {
-                    const older = newest != null && c._runAt !== newest;
-                    const showDivider = older && !dividerShown;
-                    if (showDivider) dividerShown = true;
-                    const on = selectedIds.includes(c.id);
-                    return (
-                      <Fragment key={c.id}>
-                        {showDivider && (
-                          <div className="hint" style={{ marginTop: 8 }}>
-                            From earlier runs — badged ones already became a
-                            Short; ticking again makes another Short from the
-                            same moment.
-                          </div>
-                        )}
-                        <label
-                          className={`wizard-pick-row${on ? ' selected' : ''}`}>
-                          <input type="checkbox" checked={on}
-                            onChange={(e) => setSelectedIds((prev) =>
-                              e.target.checked
-                                ? [...prev, c.id]
-                                : prev.filter((x) => x !== c.id))} />
-                          <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
-                          <span style={{ minWidth: 110 }}>
-                            {c.final_score != null
-                              ? <ScoreBar value={c.final_score} label="score" />
-                              : '—'}
-                          </span>
-                          <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
-                          {used.has(c.id) && <Chip>Short exists</Chip>}
-                          <span className="wizard-pick-text">
-                            {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
-                            {c.ai_evaluation?.reasoning && (
-                              <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
-                            )}
-                          </span>
-                        </label>
-                      </Fragment>
-                    );
-                  });
-                })()}
-              </div>
             )}
-            {stepError}
-            <div className="btn-row" style={{ marginTop: 12 }}>
-              <button onClick={() => void generateSelected()}
-                disabled={busy || selectedIds.length === 0}>
-                {busy ? 'Starting…'
-                  : `Generate ${selectedIds.length || ''} Short${selectedIds.length === 1 ? '' : 's'}`}
-              </button>
-              <button className="ghost" onClick={() => void startMoments()}
-                disabled={busy || !source}
-                title="Run a fresh moments search; its candidates are added below">
-                Find more moments
-              </button>
-              <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
-                Save and exit
-              </button>
-            </div>
           </Card>
         )}
 

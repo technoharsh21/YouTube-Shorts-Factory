@@ -36,6 +36,24 @@ export interface WatermarkPositionerProps {
   /** Whether watermark overlay is currently enabled */
   enabled?: boolean;
   onToggleEnabled?: (enabled: boolean) => void;
+  /** Live preview for top viral hook headline banner */
+  hookHeadline?: string;
+  /** Horizontal X position for hook headline (default 540) */
+  hookX?: number;
+  /** Vertical Y position for hook headline (default 154) */
+  hookY?: number;
+  onHookPosChange?: (x: number, y: number) => void;
+  onHookYChange?: (y: number) => void;
+  /** Vertical Y position for karaoke subtitles (default 1420) */
+  captionY?: number;
+  onCaptionYChange?: (y: number) => void;
+  /** Live preview for top series badge */
+  seriesBadge?: string;
+  /** Horizontal X position for series badge (default 65) */
+  seriesBadgeX?: number;
+  /** Vertical Y position for series badge (default 154) */
+  seriesBadgeY?: number;
+  onSeriesBadgePosChange?: (x: number, y: number) => void;
 }
 
 const PRESETS = [
@@ -70,10 +88,36 @@ export function WatermarkPositioner({
   templateThumbnail,
   enabled = true,
   onToggleEnabled,
+  hookHeadline,
+  hookX,
+  hookY,
+  onHookPosChange,
+  onHookYChange,
+  captionY,
+  onCaptionYChange,
+  seriesBadge,
+  seriesBadgeX,
+  seriesBadgeY,
+  onSeriesBadgePosChange,
 }: WatermarkPositionerProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [activeResizeCorner, setActiveResizeCorner] = useState<ResizeCorner | null>(null);
+
+  const [isDraggingHook, setIsDraggingHook] = useState(false);
+  const dragHookStartRef = useRef<{ mouseX: number; mouseY: number; startX: number; startY: number } | null>(null);
+
+  const [isDraggingBadge, setIsDraggingBadge] = useState(false);
+  const dragBadgeStartRef = useRef<{ mouseX: number; mouseY: number; startX: number; startY: number } | null>(null);
+
+  const [isDraggingCaption, setIsDraggingCaption] = useState(false);
+  const dragCaptionStartRef = useRef<{ mouseY: number; startY: number } | null>(null);
+
+  const activeHookX = hookX ?? 540;
+  const activeHookY = hookY ?? 154;
+  const activeBadgeX = seriesBadgeX ?? 65;
+  const activeBadgeY = seriesBadgeY ?? 154;
+  const activeCaptionY = captionY ?? 1420;
 
   // Aspect ratio (width / height): auto-detected when logo image loads, defaults to 1.0 (square) or 2.0 (badge)
   const [aspectRatio, setAspectRatio] = useState<number>(1.0);
@@ -118,7 +162,7 @@ export function WatermarkPositioner({
     }
   };
 
-  /* ── 2. Translation Dragging ────────────────────────────────────────────── */
+  /* ── 2. Translation Dragging (Logo) ─────────────────────────────────────── */
   const handleLogoPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!enabled) return;
     e.stopPropagation();
@@ -129,6 +173,49 @@ export function WatermarkPositioner({
       mouseY: e.clientY,
       startX: x,
       startY: y,
+    };
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  /* ── 2b. Translation Dragging (Hook Banner) ─────────────────────────────── */
+  const handleHookPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onHookPosChange && !onHookYChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setIsDraggingHook(true);
+    dragHookStartRef.current = {
+      mouseX: e.clientX,
+      mouseY: e.clientY,
+      startX: activeHookX,
+      startY: activeHookY,
+    };
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  /* ── 2c. Translation Dragging (Series / Episode Badge) ───────────────────── */
+  const handleBadgePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onSeriesBadgePosChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setIsDraggingBadge(true);
+    dragBadgeStartRef.current = {
+      mouseX: e.clientX,
+      mouseY: e.clientY,
+      startX: activeBadgeX,
+      startY: activeBadgeY,
+    };
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  /* ── 2d. Translation Dragging (Subtitles Block) ─────────────────────────── */
+  const handleCaptionPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onCaptionYChange) return;
+    e.stopPropagation();
+    e.preventDefault();
+    setIsDraggingCaption(true);
+    dragCaptionStartRef.current = {
+      mouseY: e.clientY,
+      startY: activeCaptionY,
     };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -205,9 +292,64 @@ export function WatermarkPositioner({
         );
 
         onChange({ x: newX, y: newY, w, opacity });
+        return;
+      }
+
+      // Handle Hook Banner dragging (freely in X and Y)
+      if (isDraggingHook && dragHookStartRef.current) {
+        const deltaMouseX = e.clientX - dragHookStartRef.current.mouseX;
+        const deltaMouseY = e.clientY - dragHookStartRef.current.mouseY;
+        const deltaRefX = (deltaMouseX / canvasW) * 1080;
+        const deltaRefY = (deltaMouseY / canvasH) * 1920;
+        const newX = Math.round(Math.max(60, Math.min(1020, dragHookStartRef.current.startX + deltaRefX)));
+        const newY = Math.round(Math.max(40, Math.min(1850, dragHookStartRef.current.startY + deltaRefY)));
+        if (onHookPosChange) {
+          onHookPosChange(newX, newY);
+        } else if (onHookYChange) {
+          onHookYChange(newY);
+        }
+        return;
+      }
+
+      // Handle Series Badge dragging (freely in X and Y, completely independent from hook banner)
+      if (isDraggingBadge && dragBadgeStartRef.current && onSeriesBadgePosChange) {
+        const deltaMouseX = e.clientX - dragBadgeStartRef.current.mouseX;
+        const deltaMouseY = e.clientY - dragBadgeStartRef.current.mouseY;
+        const deltaRefX = (deltaMouseX / canvasW) * 1080;
+        const deltaRefY = (deltaMouseY / canvasH) * 1920;
+        const newX = Math.round(Math.max(20, Math.min(1000, dragBadgeStartRef.current.startX + deltaRefX)));
+        const newY = Math.round(Math.max(40, Math.min(1850, dragBadgeStartRef.current.startY + deltaRefY)));
+        onSeriesBadgePosChange(newX, newY);
+        return;
+      }
+
+      // Handle Subtitles Block dragging
+      if (isDraggingCaption && dragCaptionStartRef.current && onCaptionYChange) {
+        const deltaMouseY = e.clientY - dragCaptionStartRef.current.mouseY;
+        const deltaRefY = (deltaMouseY / canvasH) * 1920;
+        const newY = Math.round(Math.max(700, Math.min(1720, dragCaptionStartRef.current.startY + deltaRefY)));
+        onCaptionYChange(newY);
+        return;
       }
     },
-    [activeResizeCorner, isDragging, x, y, w, opacity, refH, effectiveAspect, onChange]
+    [
+      activeResizeCorner,
+      isDragging,
+      isDraggingHook,
+      isDraggingBadge,
+      isDraggingCaption,
+      x,
+      y,
+      w,
+      opacity,
+      refH,
+      effectiveAspect,
+      onChange,
+      onHookPosChange,
+      onHookYChange,
+      onSeriesBadgePosChange,
+      onCaptionYChange,
+    ]
   );
 
   /* ── 5. Pointer Up Handler ──────────────────────────────────────────────── */
@@ -215,6 +357,33 @@ export function WatermarkPositioner({
     if (isDragging) {
       setIsDragging(false);
       dragStartRef.current = null;
+      try {
+        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (isDraggingHook) {
+      setIsDraggingHook(false);
+      dragHookStartRef.current = null;
+      try {
+        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (isDraggingBadge) {
+      setIsDraggingBadge(false);
+      dragBadgeStartRef.current = null;
+      try {
+        (e.target as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (isDraggingCaption) {
+      setIsDraggingCaption(false);
+      dragCaptionStartRef.current = null;
       try {
         (e.target as HTMLElement).releasePointerCapture(e.pointerId);
       } catch {
@@ -248,24 +417,7 @@ export function WatermarkPositioner({
     }
   };
 
-  /* ── 7. Direct Click Placement ──────────────────────────────────────────── */
-  const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (isDragging || activeResizeCorner || !canvasRef.current || !enabled) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const clickY = e.clientY - rect.top;
-
-    const targetX = Math.round(
-      Math.max(0, Math.min(1080 - w, (clickX / rect.width) * 1080 - w / 2))
-    );
-    const targetY = Math.round(
-      Math.max(0, Math.min(1920 - refH, (clickY / rect.height) * 1920 - refH / 2))
-    );
-
-    onChange({ x: targetX, y: targetY, w, opacity });
-  };
-
-  /* ── 8. Zoom In & Zoom Out Buttons ──────────────────────────────────────── */
+  /* ── 7. Zoom In & Zoom Out Buttons ──────────────────────────────────────── */
   const handleZoomIn = () => {
     const newW = Math.round(Math.min(450, Math.min(1080 - x, w + 20)));
     const computedH = Math.round(newW / effectiveAspect);
@@ -311,7 +463,6 @@ export function WatermarkPositioner({
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
         <div
           ref={canvasRef}
-          onClick={handleCanvasClick}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           style={{
@@ -321,13 +472,13 @@ export function WatermarkPositioner({
             boxShadow: '0 0 0 2px rgba(255,255,255,0.22), 0 8px 26px rgba(0,0,0,0.6)',
             position: 'relative',
             overflow: 'hidden',
-            cursor: enabled ? 'crosshair' : 'default',
+            cursor: 'default',
             userSelect: 'none',
             background: '#090d16',
           }}
           title={
             enabled
-              ? 'Click or drag logo to reposition • Scroll mouse wheel or drag corner handles to zoom'
+              ? 'Drag logo, top banner, or subtitles to reposition • Scroll mouse wheel or drag corners to zoom logo'
               : 'Watermark is disabled'
           }
         >
@@ -547,28 +698,69 @@ export function WatermarkPositioner({
             </div>
           )}
 
-          {/* ── Subtitles Safe Zone Indicator ───────────────────────────────── */}
+          {/* ── Draggable Dynamic Karaoke Subtitles Block ───────────────────── */}
           <div
+            onPointerDown={handleCaptionPointerDown}
+            onClick={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
-              bottom: `${(320 / 1920) * 100}%`,
+              top: `${(activeCaptionY / 1920) * 100}%`,
               left: '8%',
               right: '8%',
-              zIndex: 6,
-              background: 'rgba(0,0,0,0.8)',
-              borderRadius: 4,
-              padding: '3px 6px',
+              zIndex: 18,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              border: '1px dashed rgba(253, 224, 71, 0.6)',
-              pointerEvents: 'none',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.5)',
+              cursor: onCaptionYChange ? (isDraggingCaption ? 'grabbing' : 'grab') : 'default',
+              userSelect: 'none',
+              touchAction: 'none',
             }}
+            title={onCaptionYChange ? 'Click and drag vertically to reposition Subtitles' : undefined}
           >
-            <span style={{ fontSize: 7.5, color: '#fde047', fontWeight: 700, letterSpacing: 0.3 }}>
-              Karaoke Word Captions Zone
-            </span>
+            <div
+              style={{
+                background: 'rgba(0, 0, 0, 0.75)',
+                padding: '4px 10px',
+                borderRadius: 5,
+                border: isDraggingCaption
+                  ? '1.5px dashed #4ade80'
+                  : '1px solid rgba(255, 255, 255, 0.25)',
+                boxShadow: isDraggingCaption
+                  ? '0 0 10px rgba(74, 222, 128, 0.5)'
+                  : '0 2px 8px rgba(0,0,0,0.6)',
+                textAlign: 'center',
+                maxWidth: '100%',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 900,
+                  textTransform: 'uppercase',
+                  letterSpacing: 0.3,
+                  lineHeight: 1.25,
+                  textShadow: '0 2px 4px #000, 0 0 2px #000',
+                }}
+              >
+                <span style={{ color: '#FFFFFF' }}>TALKING ABOUT </span>
+                <span style={{ color: '#FFE600', textShadow: '0 0 6px rgba(255,230,0,0.7)' }}>
+                  EVERYTHING
+                </span>
+                <span style={{ color: '#FFFFFF' }}> HERE</span>
+              </div>
+              {onCaptionYChange && (
+                <div
+                  style={{
+                    fontSize: 7,
+                    color: isDraggingCaption ? '#4ade80' : 'rgba(255,255,255,0.4)',
+                    marginTop: 2,
+                    fontWeight: 700,
+                  }}
+                >
+                  {isDraggingCaption ? `Y: ${activeCaptionY}px` : 'DRAG TO REPOSITION'}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* ── Top Header / Safe Zone Guide ────────────────────────────────── */}
@@ -597,6 +789,120 @@ export function WatermarkPositioner({
               }}
             />
           </div>
+
+          {/* ── Draggable Top Hook Headline Banner Preview ───────────────────────── */}
+          {hookHeadline ? (
+            <div
+              onPointerDown={handleHookPointerDown}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                top: `${(activeHookY / 1920) * 100}%`,
+                left: `${(activeHookX / 1080) * 100}%`,
+                transform: 'translateX(-50%)',
+                maxWidth: '88%',
+                width: 'max-content',
+                zIndex: 19,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                textAlign: 'center',
+                cursor: (onHookPosChange || onHookYChange) ? (isDraggingHook ? 'grabbing' : 'grab') : 'default',
+                userSelect: 'none',
+                touchAction: 'none',
+              }}
+              title={(onHookPosChange || onHookYChange) ? 'Click and drag anywhere to reposition Hook Banner' : undefined}
+            >
+              <div
+                style={{
+                  background: 'rgba(0, 0, 0, 0.85)',
+                  padding: '3px 8px',
+                  borderRadius: 4,
+                  border: isDraggingHook
+                    ? '1.5px dashed #FFE600'
+                    : '1px solid rgba(253, 224, 71, 0.6)',
+                  boxShadow: isDraggingHook
+                    ? '0 0 10px rgba(253, 224, 71, 0.5)'
+                    : '0 2px 8px rgba(0,0,0,0.6)',
+                  maxWidth: '100%',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: 8.5,
+                    fontWeight: 900,
+                    color: '#FFE600',
+                    textTransform: 'uppercase',
+                    letterSpacing: 0.2,
+                    lineHeight: 1.15,
+                    display: 'block',
+                    textShadow: '0 1px 2px #000',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {hookHeadline}
+                </span>
+                {(onHookPosChange || onHookYChange) && (
+                  <div
+                    style={{
+                      fontSize: 6.5,
+                      color: isDraggingHook ? '#FFE600' : 'rgba(255,230,0,0.4)',
+                      marginTop: 1,
+                      fontWeight: 700,
+                    }}
+                  >
+                    {isDraggingHook ? `X: ${activeHookX}px • Y: ${activeHookY}px` : 'DRAG TO REPOSITION'}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : null}
+
+          {/* ── Live Series / Episode Badge Preview (Independently Draggable) ────── */}
+          {seriesBadge ? (
+            <div
+              onPointerDown={handleBadgePointerDown}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                top: `${(activeBadgeY / 1920) * 100}%`,
+                left: `${(activeBadgeX / 1080) * 100}%`,
+                zIndex: 21,
+                background: 'rgba(0, 0, 0, 0.88)',
+                padding: '3px 8px',
+                borderRadius: 4,
+                border: isDraggingBadge
+                  ? '1.5px dashed #38bdf8'
+                  : '1px solid rgba(255, 255, 255, 0.75)',
+                boxShadow: isDraggingBadge
+                  ? '0 0 10px rgba(56, 189, 248, 0.6)'
+                  : '0 2px 8px rgba(0,0,0,0.6)',
+                cursor: onSeriesBadgePosChange ? (isDraggingBadge ? 'grabbing' : 'grab') : 'default',
+                userSelect: 'none',
+                touchAction: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+              }}
+              title={onSeriesBadgePosChange ? 'Click and drag anywhere to freely reposition Episode/Part Badge' : undefined}
+            >
+              <span style={{ fontSize: 7.5, fontWeight: 800, color: '#FFFFFF', textTransform: 'uppercase', letterSpacing: 0.3 }}>
+                [{seriesBadge}]
+              </span>
+              {onSeriesBadgePosChange && (
+                <div
+                  style={{
+                    fontSize: 6,
+                    color: isDraggingBadge ? '#38bdf8' : 'rgba(255,255,255,0.45)',
+                    marginTop: 1,
+                    fontWeight: 700,
+                  }}
+                >
+                  {isDraggingBadge ? `X:${activeBadgeX} Y:${activeBadgeY}` : 'DRAG'}
+                </div>
+              )}
+            </div>
+          ) : null}
 
           {/* ── Bottom YouTube Shorts UI Safe Zone ──────────────────────────── */}
           <div
@@ -645,6 +951,7 @@ export function WatermarkPositioner({
           {enabled ? (
             <div
               onPointerDown={handleLogoPointerDown}
+              onClick={(e) => e.stopPropagation()}
               onWheel={handleWheelZoom}
               style={{
                 position: 'absolute',
@@ -1147,6 +1454,259 @@ export function WatermarkPositioner({
             </div>
           </div>
         </div>
+
+        {/* ── Hook Banner, Series Badge & Subtitles Position Controls ──── */}
+        {(onHookPosChange || onHookYChange || onSeriesBadgePosChange || onCaptionYChange) && (
+          <div
+            style={{
+              padding: '10px 12px',
+              background: 'var(--surface-2, rgba(255,255,255,0.03))',
+              borderRadius: 6,
+              border: '1px solid var(--border, rgba(255,255,255,0.08))',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                color: 'var(--muted)',
+                letterSpacing: 0.5,
+              }}
+            >
+              Overlay Elements Free Placement
+            </div>
+
+            {/* Hook Headline Banner Position */}
+            {(onHookPosChange || onHookYChange) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label style={{ fontSize: 11, color: 'var(--muted)' }}>
+                    🎯 Top Hook Banner: <strong className="mono" style={{ color: '#FFE600' }}>X: {activeHookX}px • Y: {activeHookY}px</strong>
+                  </label>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onHookPosChange) onHookPosChange(540, 154);
+                        else if (onHookYChange) onHookYChange(154);
+                      }}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeHookY === 154 && activeHookX === 540 ? '1px solid #FFE600' : '1px solid var(--border)',
+                        background: activeHookY === 154 && activeHookX === 540 ? 'rgba(255,230,0,0.15)' : 'transparent',
+                        color: activeHookY === 154 && activeHookX === 540 ? '#FFE600' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Top-Center (154px)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onHookPosChange) onHookPosChange(540, 260);
+                        else if (onHookYChange) onHookYChange(260);
+                      }}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeHookY === 260 ? '1px solid #FFE600' : '1px solid var(--border)',
+                        background: activeHookY === 260 ? 'rgba(255,230,0,0.15)' : 'transparent',
+                        color: activeHookY === 260 ? '#FFE600' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Mid-Top (260px)
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div>
+                    <span style={{ fontSize: 9.5, color: 'var(--muted)', display: 'block', marginBottom: 2 }}>
+                      Horizontal X: <span className="mono">{activeHookX}px</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={60}
+                      max={1020}
+                      step={5}
+                      value={activeHookX}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (onHookPosChange) onHookPosChange(val, activeHookY);
+                      }}
+                      disabled={!onHookPosChange}
+                      style={{ width: '100%', accentColor: '#FFE600' }}
+                    />
+                  </div>
+                  <div>
+                    <span style={{ fontSize: 9.5, color: 'var(--muted)', display: 'block', marginBottom: 2 }}>
+                      Vertical Y: <span className="mono">{activeHookY}px</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={40}
+                      max={1850}
+                      step={5}
+                      value={activeHookY}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (onHookPosChange) onHookPosChange(activeHookX, val);
+                        else if (onHookYChange) onHookYChange(val);
+                      }}
+                      style={{ width: '100%', accentColor: '#FFE600' }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Series / Episode Badge Position (Independently movable) */}
+            {seriesBadge && onSeriesBadgePosChange && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px dashed var(--border, rgba(255,255,255,0.08))' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label style={{ fontSize: 11, color: 'var(--muted)' }}>
+                    🏷️ Series Badge [{seriesBadge}]: <strong className="mono" style={{ color: '#38bdf8' }}>X: {activeBadgeX}px • Y: {activeBadgeY}px</strong>
+                  </label>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => onSeriesBadgePosChange(65, 154)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeBadgeX === 65 && activeBadgeY === 154 ? '1px solid #38bdf8' : '1px solid var(--border)',
+                        background: activeBadgeX === 65 && activeBadgeY === 154 ? 'rgba(56,189,248,0.15)' : 'transparent',
+                        color: activeBadgeX === 65 && activeBadgeY === 154 ? '#38bdf8' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Top-Left (65, 154)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSeriesBadgePosChange(880, 154)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeBadgeX === 880 && activeBadgeY === 154 ? '1px solid #38bdf8' : '1px solid var(--border)',
+                        background: activeBadgeX === 880 && activeBadgeY === 154 ? 'rgba(56,189,248,0.15)' : 'transparent',
+                        color: activeBadgeX === 880 && activeBadgeY === 154 ? '#38bdf8' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Top-Right
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div>
+                    <span style={{ fontSize: 9.5, color: 'var(--muted)', display: 'block', marginBottom: 2 }}>
+                      Horizontal X: <span className="mono">{activeBadgeX}px</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={20}
+                      max={1000}
+                      step={5}
+                      value={activeBadgeX}
+                      onChange={(e) => onSeriesBadgePosChange(Number(e.target.value), activeBadgeY)}
+                      style={{ width: '100%', accentColor: '#38bdf8' }}
+                    />
+                  </div>
+                  <div>
+                    <span style={{ fontSize: 9.5, color: 'var(--muted)', display: 'block', marginBottom: 2 }}>
+                      Vertical Y: <span className="mono">{activeBadgeY}px</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={40}
+                      max={1850}
+                      step={5}
+                      value={activeBadgeY}
+                      onChange={(e) => onSeriesBadgePosChange(activeBadgeX, Number(e.target.value))}
+                      style={{ width: '100%', accentColor: '#38bdf8' }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {onCaptionYChange && (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label style={{ fontSize: 11, color: 'var(--muted)' }}>
+                    💬 Dynamic Karaoke Subtitles Y: <strong className="mono" style={{ color: '#4ade80' }}>{activeCaptionY}px</strong>
+                  </label>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      type="button"
+                      onClick={() => onCaptionYChange(1320)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeCaptionY === 1320 ? '1px solid #4ade80' : '1px solid var(--border)',
+                        background: activeCaptionY === 1320 ? 'rgba(74,222,128,0.15)' : 'transparent',
+                        color: activeCaptionY === 1320 ? '#4ade80' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Lower-Third (1320px)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCaptionYChange(1420)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeCaptionY === 1420 ? '1px solid #4ade80' : '1px solid var(--border)',
+                        background: activeCaptionY === 1420 ? 'rgba(74,222,128,0.15)' : 'transparent',
+                        color: activeCaptionY === 1420 ? '#4ade80' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Standard (1420px)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCaptionYChange(1560)}
+                      style={{
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: activeCaptionY === 1560 ? '1px solid #4ade80' : '1px solid var(--border)',
+                        background: activeCaptionY === 1560 ? 'rgba(74,222,128,0.15)' : 'transparent',
+                        color: activeCaptionY === 1560 ? '#4ade80' : 'var(--muted)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Low (1560px)
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={800}
+                  max={1750}
+                  step={5}
+                  value={activeCaptionY}
+                  onChange={(e) => onCaptionYChange(Number(e.target.value))}
+                  style={{ width: '100%', accentColor: '#4ade80' }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Footer actions */}
         <div

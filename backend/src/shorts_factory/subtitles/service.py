@@ -76,9 +76,15 @@ def caption_fingerprint(
     canvas_width: int,
     canvas_height: int,
     text_hook: str | None = None,
+    hook_duration_s: float | None = None,
     series_badge: str | None = None,
+    hook_x: int | None = None,
+    hook_y: int | None = None,
+    series_badge_x: int | None = None,
+    series_badge_y: int | None = None,
+    caption_y: int | None = None,
 ) -> str:
-    return stable_fingerprint({
+    d: dict[str, object] = {
         "schema": 1,
         "caption_source": caption_source,
         "language": language,
@@ -89,7 +95,20 @@ def caption_fingerprint(
         "canvas": [canvas_width, canvas_height],
         "text_hook": text_hook or "",
         "series_badge": series_badge or "",
-    })
+    }
+    if hook_duration_s is not None:
+        d["hook_duration_s"] = round(hook_duration_s, 2)
+    if hook_x is not None:
+        d["hook_x"] = hook_x
+    if hook_y is not None:
+        d["hook_y"] = hook_y
+    if series_badge_x is not None:
+        d["series_badge_x"] = series_badge_x
+    if series_badge_y is not None:
+        d["series_badge_y"] = series_badge_y
+    if caption_y is not None:
+        d["caption_y"] = caption_y
+    return stable_fingerprint(d)
 
 
 def resolve_font(style: CaptionStyle) -> str:
@@ -146,6 +165,11 @@ def ensure_captions(
     text_hook: str | None = None,
     hook_duration_s: float = 2.5,
     series_badge: str | None = None,
+    hook_x: int | None = None,
+    hook_y: int | None = None,
+    series_badge_x: int | None = None,
+    series_badge_y: int | None = None,
+    caption_y: int | None = None,
 ) -> CaptionArtifacts:
     """Produce (or reuse) validated ASS + SRT sidecars for one short."""
     if caption_source == "none":
@@ -155,7 +179,11 @@ def ensure_captions(
         duration_s=duration_s, timing_fingerprint=timing_fingerprint,
         grouping=grouping, style=style,
         canvas_width=canvas_width, canvas_height=canvas_height,
-        text_hook=text_hook, series_badge=series_badge)
+        text_hook=text_hook, hook_duration_s=hook_duration_s,
+        series_badge=series_badge,
+        hook_x=hook_x, hook_y=hook_y,
+        series_badge_x=series_badge_x, series_badge_y=series_badge_y,
+        caption_y=caption_y)
 
     # Reuse: newest artifact whose fingerprint matches exactly, both files
     # still present. (Scan, not latest_for_source: a sibling short may own
@@ -236,7 +264,10 @@ def ensure_captions(
         write_ass(document, style, str(ass_path),
                   canvas_width=canvas_width, canvas_height=canvas_height,
                   text_hook=text_hook, hook_duration_s=hook_duration_s,
-                  series_badge=series_badge)
+                  series_badge=series_badge,
+                  hook_x=hook_x, hook_y=hook_y,
+                  series_badge_x=series_badge_x, series_badge_y=series_badge_y,
+                  caption_y=caption_y)
         write_srt(document, str(srt_path))
         # Machine-readable document beside the sidecars: reuse and the API
         # read the validated model, not a re-parse of the ASS file.

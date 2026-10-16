@@ -1,10 +1,78 @@
 # Project Status
 
 ## Current Phase
-Channel Branding & Transformative Watermark System — COMPLETE
+Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Generation — COMPLETE
 
 ## Current Task
-Watermark Position Pipeline & Config Alignment — COMPLETE:
+Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Generation — COMPLETE:
+1. **Original Character Voice & Dialogue Mode for Episodic Series (`wizard.tsx`, `generate-config.tsx`)**:
+   - Added dedicated **Audio & Voice Mode toggle** directly to the Episodic Series Studio header and Step 3 Moments Discovery bounds:
+     - `🎙️ Original Voice (Clip Dialogue)`: Keeps 100% of the character voices, scene audio, and dialogue from the source video, with dynamic animated karaoke subtitles tracking character speech.
+     - `🤖 AI Voiceover Narration`: Synthesizes AI narrator commentary with automated background sound ducking.
+   - Automatically sets `narration_preference: 'original_audio'`, `source_audio_volume: 1.0`, and `narration_audio_volume: 0.0` when Original Voice is active.
+2. **Recommended Background Music (BGM) Strategy (`wizard.tsx`, `generate-config.tsx`, `pipeline/shorts.py`)**:
+   - Implemented the recommended BGM preset for Original Voice: **8% subtle suspense ambient (`0.08`)** with auto-ducking under character dialogue, ensuring 100% speech intelligibility while preserving cinematic tension.
+   - Added quick BGM preset chips (`Mute 0%`, `Subtle 8% [Recommended]`, `12%`, `15%`, `20%`) and volume slider controls in both Episodic Series Studio and `GenerateConfigFields`.
+3. **Suspense & Cliffhanger Moment Discovery (`evaluate-v1.md`, `wizard.tsx`, `candidates/requirements.py`)**:
+   - Enhanced candidate evaluation prompt (`evaluate-v1.md`) with explicit scoring for **Suspense & Dramatic Cliffhangers** (scenes with looming threats, intense character confrontations, and natural dialogue cliffhangers where stopping leaves viewers desperate for PART 2).
+   - Wired `startMoments()` in `wizard.tsx` to pass `tone: 'suspense_mystery'`, `narration_preference`, and `custom_instruction` focused on finding high-suspense scenes for episodic multi-part series.
+4. **Backend Pipeline & Subtitle Routing (`pipeline/shorts.py`, `generation.py`)**:
+   - `_h_compose` automatically defaults source audio to 1.0 (100%), narration volume to 0.0, and BGM to 0.08 when `narration_preference == "original_audio"`.
+   - `_h_caption` automatically routes `effective_caption_source = "source"` when `narration_preference == "original_audio"`, generating verbatim karaoke ASS subtitles highlighting character speech from the Whisper transcript.
+   - `_h_narrate` and `_h_tts` cleanly bypass TTS when `narration_preference == "original_audio"`.
+5. **Testing & Server Verification**:
+   - TypeScript validation 100% clean (`tsc --noEmit`).
+   - Unit tests added and passing in `backend/tests/test_generation_config.py` (`test_original_audio_generation_config`).
+   - All factory daemons gracefully restarted and healthy (API: port 8750, Web: port 3000, Worker).
+
+## Previous Tasks
+Free 2D Independent Positioning for Series/Part Badge & Hook Headline Banner — COMPLETE:
+1. **Decoupled Series/Episode Badge from Hook Banner**:
+   - Resolved user issue where moving one element also moved the other.
+   - Part 1 badge (`seriesBadge`) and Hook Headline banner now have completely independent positions and drag interactions on both X and Y axes.
+2. **2D Free Movement Anywhere on Screen**:
+   - Both Part badge (`series_badge_x`, `series_badge_y`) and Hook Banner (`hook_x`, `hook_y`) can now be dragged freely in both horizontal and vertical directions across the 1080x1920 reference canvas.
+   - Added live coordinate tooltips (`X: ... • Y: ...`) and dashed active highlights during dragging.
+   - Added dedicated X & Y sliders and preset buttons in the control panel.
+   - Karaoke Subtitles remain centered with vertical adjustment (`caption_y`).
+3. **Pipeline & ASS Subtitle Generation**:
+   - Added `hook_x`, `series_badge_x`, and `series_badge_y` to `GenerationConfig`, `caption_fingerprint()`, and ASS dialogue tags (`{\pos(x,y)}`).
+4. **Testing & Server Verification**:
+   - All 1272 backend tests pass (`pytest backend/tests`).
+   - Web UI typecheck passes (`tsc --noEmit`).
+   - All services (API, Worker, Web) restarted and verified healthy.
+
+## Previous Tasks
+Step 2 Cleanup, Viral Moment Discovery Rubrics & Serialized Curiosity Storytelling — COMPLETE:
+1. **Step 2 (Configure) Wizard Cleanup (`generate-config.tsx`, `wizard.tsx`)**:
+   - Resolved creator feedback: hook headlines and retention badges were inappropriately showing in Step 2 before transcription had occurred.
+   - Added `showViralRetention` prop (default `true`) to `GenerateConfigFields` and wrapped `<fieldset className="gen-config-group"><legend>🔥 Viral Retention & Top Hook Banner</legend>...</fieldset>`.
+   - Wired `showViralRetention={false}` in `wizard.tsx` Step 2 so the pre-transcription configure screen stays uncluttered (framing, backdrop, logo watermark, voice/language, and audio ducking only).
+   - In Step 5 (Episodic Shorts Series Studio / moment picking), full AI dialogue-aware hook generation, sequential Part cards, and multi-element canvas positioner are fully active.
+2. **Viral Moment Discovery Scoring Rubrics (`ai/prompts/moment-selection/evaluate-v1.md`)**:
+   - Strengthened moment evaluation prompt with explicit editorial rubrics for short-form retention:
+     - `hook_strength`: 0.85–1.0 for instant 3-second curiosity gaps, explosive confrontations, or unhinged dialogue; 0.0–0.49 for mundane greetings, small talk, or silence.
+     - `relevance_score` & `narration_fit`: High scores for high conflict, bizarre discoveries, unhinged comedy, or plot turning points; low scores for dry exposition, administrative logistics, or incomplete sentence fragments.
+     - `recommendation`: "strong" for viral scenes, "reject" for boring filler.
+3. **Narration Overhaul — Anti-"Reading Paragraph" & Curiosity Storytelling (`generate-v3.md`, `episodic-series-v1.md`)**:
+   - Addressed user feedback where narration sounded like an outside observer reading a descriptive synopsis paragraph.
+   - Enforced strict BANNED phrases: "In this scene...", "In this video...", "Here we see...", "The dialogue starts with...", "Character X tells Character Y that...", and dry blow-by-blow summaries.
+   - Upgraded `generate-v3.md` to require active curiosity-first hooks in the first 2 seconds, escalating tension, and climactic payoffs.
+   - Created `moment-narration/episodic-series-v1.md` specifically for serialized Shorts (`PART 1`, `PART 2`, etc.):
+     - Part 1 sets up the explosive catalyst and ends on an agonizing cliffhanger bridge into Part 2.
+     - Part 2 immediately hooks back into the cliffhanger, escalates stakes, and resolves or sets up the next episode.
+   - Integrated `series_badge` and `production_style` into `ShortRequirements` and wired routing in both `routed_narration.py` and `narration/generate.py`.
+4. **Canvas Direct-Click Accidental Logo Jump Fixed (`watermark-positioner.tsx`)**:
+   - Resolved creator feedback: dragging subtitles or hook banner, or clicking anywhere on the phone preview canvas, was triggering `handleCanvasClick` which inadvertently teleported the logo watermark to the clicked coordinate.
+   - Removed `handleCanvasClick` and `onClick={handleCanvasClick}` from `canvasRef`.
+   - Added `onClick={(e) => e.stopPropagation()}` to Subtitle block, Hook banner, and Logo containers.
+   - Updated canvas cursor from `crosshair` to `default`. The logo now strictly moves only when explicitly dragged, when using the position presets (Top-Left, Top-Right, Center, Bottom-Left), or via the position sliders.
+5. **Verification & Quality Gates**:
+   - 210 backend tests passing (including `test_hook_banner.py`, `test_candidates.py`, `test_phase13_routing.py`, `test_generation_config.py`).
+   - Web UI typecheck 100% green (`tsc --noEmit` exited 0).
+   - Active daemons restarted and verified healthy: `ssf-api` (task-4554 on port 8750), `ssf-worker` (task-4557), Next.js web UI (task-4289 on port 3000).
+
+Previous: Viral Retention & Hook Banner System — COMPLETE:
 1. **Per-Short Generation Config Resolution (`pipeline/shorts.py`)**:
    - Fixed an issue where custom watermark coordinates chosen in Stage 2 of the wizard (`watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity`) were ignored during FFmpeg render compositing.
    - Added `_generation_config(short)` to extract parameters directly from `short["requirements"]["generation"]` (where `_merge_generation()` stores them), rather than checking empty `short["meta"]["generation_config"]`.

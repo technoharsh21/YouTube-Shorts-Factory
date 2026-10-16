@@ -531,6 +531,18 @@ def generation_config_options() -> dict[str, Any]:
             "watermark_x": default_wm_x,
             "watermark_y": default_wm_y,
             "watermark_w": default_wm_w,
+            "hook_headline": "",
+            "hook_headline_duration_s": None,
+            "hook_x": 540,
+            "hook_y": 154,
+            "caption_y": 1420,
+            "series_badge": "",
+            "series_badge_x": 65,
+            "series_badge_y": 154,
+            "production_style": "",
+            "narration_preference": "narrated",
+            "bgm_track": "",
+            "bgm_volume": 0.12,
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }

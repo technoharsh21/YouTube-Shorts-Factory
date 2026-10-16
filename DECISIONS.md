@@ -659,6 +659,123 @@ Status: Accepted (2026-10-14)
    - Creators can reposition the watermark with full live feedback in the browser.
    - Watermark coordinates are seamlessly passed down to FFmpeg rendering without breaking deterministic cache fingerprints.
 
+## ADR-052 — Viral Retention Hook Headline Banner, Episodic Series Badges, and WYSIWYG Phone Preview
+Status: Accepted (2026-10-15)
+
+1. **Context & Motivation**:
+   - YouTube Shorts distribution relies heavily on the **Viewed vs. Swiped Away Rate (VVSA > 75%)** and **Average Percentage Viewed (APV > 100%)**.
+   - Raw dialogue/original-audio clips and story recaps risk early viewer drop-off within the first 1-2 seconds if viewers are not immediately given context or an intriguing pattern interrupt.
+   - Professional creator Shorts standardly use a high-contrast top hook banner (e.g. `WAIT TILL THE END 💀`) and episodic series badges (`[PART 1]`) to hook attention and drive channel binge-watching.
+2. **Decision**:
+   - **ASS HookBanner & SeriesBadge Subtitle Styling**:
+     - Implement `Style: HookBanner` in `subtitles/ass.py` with bold yellow text (`&H0000FFFF&`), solid black outline (`outline_width=5`), top safe-area vertical margin (`154px`), and dynamic font sizing (54pt for >35 chars, 62pt otherwise).
+     - Implement balanced two-line line wrapping for long hook titles without awkward 3-line breaks.
+     - Implement `Style: SeriesBadge` with compact top-corner pill styling (`[PART 1]`).
+   - **GenerationConfig & Pipeline Alignment**:
+     - Extend `GenerationConfig` with `hook_headline`, `hook_headline_duration_s`, `series_badge`, `production_style`, `bgm_track`, and `bgm_volume`.
+     - Update `caption_fingerprint()` to bind `text_hook`, `hook_duration_s`, and `series_badge` to preserve deterministic artifact caching.
+     - Automatically feed `hook_headline` into `metadata_builder.py` so YouTube upload titles incorporate high-CTR lead text.
+   - **Frontend WYSIWYG Phone Preview**:
+     - Add dedicated `🔥 Viral Retention & Top Hook Banner` fieldset in Stage 2 with quick viral preset chips (`WAIT FOR THE END 💀`, `WHAT HE SAID AT 0:20 😱`, `THE MOST UNHINGED MOMENT 🚀`, `HE ACTUALLY SAID THIS?! 🤯`, `WATCH HIS REACTION 👀`).
+     - Render live WYSIWYG preview of both the Hook Headline Banner and Series Badge directly on the interactive 9:16 phone mockup canvas in `WatermarkPositioner`.
+3. **Consequences**:
+   - Creators can visually design their hook headlines and badges in the UI and preview their placement alongside their watermark and video crop before rendering.
+   - Dramatically increases viewer retention in the critical 0-2 second window of Shorts playback.
+
+## ADR-053 — Universal Modern Subtitles, Multi-Element Repositioning & Episodic Shorts Series Studio
+Status: Accepted (2026-10-15)
+
+1. **Context & Motivation**:
+   - Old plain subtitle styles were monotonous and lacked visual punch. Modern viral Shorts demand word-by-word karaoke highlighting with high-contrast outlines.
+   - Creators required the ability to freely drag, reposition, and customize not only the logo watermark, but also the Top Hook Headline Banner (`hook_y`) and the Subtitles block (`caption_y`) on the live 9:16 canvas.
+   - For multi-part videos, creating Part 1 in one project and Part 2 in another scattered assets and broke continuity. Creators needed a unified episodic workflow where all parts belong to the same project with matching visual branding, sequential `[PART 1]`, `[PART 2]`, `[PART 3]` badges, and cross-linked descriptions.
+   - Crucially, hook titles cannot be reliably guessed before Whisper has transcribed the video. Configuration must follow a clean two-stage model: high-level parameters in Step 2, and scene dialogue review with AI-suggested hooks in Step 5.
+
+2. **Decision**:
+   - **Universal Modern Karaoke Subtitles**:
+     - Standardized on word-by-word dynamic karaoke highlighting as the universal default across all generated Shorts (`highlight_color="#FFE600"`, 5px solid black outline, pure white context words, bottom-bar layout).
+     - Bound `hook_y` (distance from top: `max(40, hook_y)`) and `caption_y` (distance from bottom: `max(40, 1920 - caption_y)`) into ASS rendering, fingerprint caching, and FFmpeg filter chains.
+   - **Multi-Element Interactive Canvas Repositioning**:
+     - Upgraded `WatermarkPositioner` with direct pointer drag handlers and slider controls for:
+       - Channel Logo Watermark (`x`, `y`, `w`, `opacity`).
+       - Top Hook Headline Banner (`hook_y`, 60–800px range, Top Safe 154px & Mid-Top 260px presets).
+       - Dynamic Karaoke Subtitles block (`caption_y`, 800–1750px range, Lower-Third 1320px, Standard 1420px, Low 1560px presets).
+   - **AI Dialogue-Aware Hook Suggester Endpoint**:
+     - Implemented `POST /candidates/{candidate_id}/suggest-hooks` reading actual Whisper transcript dialogue of candidate moments.
+     - Invokes the AI Router (`METADATA_GENERATION` task) to produce 3 viral angles (Curiosity Gap, Shock & Drama, Comedic / Punchline) and sequential YouTube titles, with deterministic fallback heuristic.
+   - **Two-Stage Episodic Series Studio**:
+     - **Step 2 (Configure)**: Added `🎬 Episodic Shorts Series` style card (`mode: 'series'`) alongside existing styles (`recap`, `highlights`, `pack` remain 100% untouched). Sets high-level parameters (part count: 2–5, duration bounds, intro/outro skips).
+     - **Step 5 (Series Studio)**: Once Whisper transcription completes, the creator enters the dedicated **Series Studio**:
+       - Lists candidate moments as sequential parts (`[PART 1]`, `[PART 2]`, `[PART 3]`) with verbatim dialogue text.
+       - 1-click **"✨ AI Suggest Hook & Title"** generates hooks from dialogue.
+       - Embedded 9:16 canvas positioner allows interactive dragging of branding and captions.
+       - 1-click **"🚀 Generate Complete Series"** renders all parts in parallel inside the **same project**.
+
+3. **Consequences**:
+   - All generated Shorts feature modern, dynamic karaoke subtitles.
+   - Multi-part series are organized cohesively in a single project with shared branding and cross-promotion.
+   - Eliminates blind hook guessing by deriving viral angles directly from transcribed speech.
+
+## ADR-054: Step 2 Configure Isolation, Viral Moment Discovery Rubrics & Serialized Curiosity Storytelling
+
+1. **Context**:
+   - Feedback from creators identified three key issues:
+     1. In Step 2 (Configure), before video transcription had run, the Viral Retention & Top Hook Banner fieldset was still visible, requiring the user to guess hook headlines prematurely.
+     2. Candidate moment evaluation (`evaluate-v1.md`) lacked qualitative editorial guidance for viral short-form videos, occasionally ranking mundane conversational filler over dramatic or comedic scenes.
+     3. Narration commentary sounded like an outside observer reading a descriptive synopsis paragraph ("In this scene, Rick pulls Morty out of bed... Rick explains that..."). Creators required gripping, curiosity-driven storytelling that speaks directly to the viewer with escalating tension and cliffhanger bridges between parts.
+
+2. **Decision**:
+   - **Step 2 Cleanliness**:
+     - Added `showViralRetention` prop to `GenerateConfigFields` (default `true`) and wrapped the Viral Retention fieldset.
+     - Passed `showViralRetention={false}` in `wizard.tsx` Step 2. Hook headline and badge configuration is strictly deferred to Step 5 (Series Studio / moment picking) where real Whisper transcripts and AI hook suggestions are available.
+   - **Viral Moment Discovery Rubrics**:
+     - Upgraded `ai/prompts/moment-selection/evaluate-v1.md` with explicit editorial criteria for short-form video retention:
+       - `hook_strength`: 0.85–1.0 for instant 3-second curiosity gaps, high-stakes conflict, or unhinged statements; 0.0–0.49 for mundane greetings, small talk, or silence.
+       - `relevance_score` & `narration_fit`: High scores for high conflict, bizarre discoveries, unhinged comedy, or plot turning points; low scores for dry exposition or sentence fragments.
+       - `recommendation`: "strong" for viral scenes, "reject" for boring filler.
+   - **Narration Overhaul — Anti-"Reading Paragraph" & Curiosity Storytelling**:
+     - Upgraded `generate-v3.md`: strictly banned passive synopsis phrases ("In this scene...", "Rick tells Morty that...", "Here we see..."). Mandated curiosity-first hooks in the first 2 seconds, escalating narrative stakes, and climactic payoffs.
+     - Created `ai/prompts/moment-narration/episodic-series-v1.md` specifically for multi-part series (`PART 1`, `PART 2`, etc.):
+       - Part 1 builds the crisis to an agonizing cliffhanger bridge into Part 2.
+       - Part 2 immediately hooks back into the unresolved cliffhanger and escalates danger/stakes.
+     - Extended `ShortRequirements` with `production_style` and `series_badge`, and wired `EPISODIC_SERIES_PROMPT_PATH` in `routed_narration.py` and `narration/generate.py`.
+
+3. **Consequences**:
+   - Step 2 Configure is uncluttered and intuitive.
+   - Moment discovery actively prioritizes viral, dramatic, and humorous scenes over slow exposition.
+   - Narration is transformed from passive synopsis into active, curiosity-driven serialized storytelling.
+
+## ADR-055: Original Character Voice & Suspense/Cliffhanger Moment Discovery for Episodic Series
+
+1. **Context**:
+   - Creators often produce multi-part episodic Shorts directly from source videos where the characters' actual spoken dialogue and original audio are the primary draw, rather than an AI-synthesized narration voiceover.
+   - When generating multi-part episodic clips (`PART 1`, `PART 2`), creators need:
+     1. An explicit toggle between Original Character Voice / Dialogue vs. AI Voiceover Narration.
+     2. Candidate moment discovery focused on high suspense, tension, and natural dialogue cliffhangers.
+     3. An optimal background music (BGM) strategy that complements original spoken dialogue without muddying intelligibility.
+
+2. **Decision**:
+   - **Original Voice vs AI Voiceover Mode**:
+     - Added `narration_preference: 'original_audio' | 'narrated'` to `GenerationConfig`, `ShortRequirements`, and `GenerateConfigFields`.
+     - In `wizard.tsx`, added a prominent Audio & Voice toggle (`[🎙️ Original Voice (Clip Dialogue)]` vs `[🤖 AI Voiceover]`) in both Step 3 and the Step 5 Episodic Series Studio header.
+     - When `Original Voice` is selected: `narration_preference` is set to `'original_audio'`, `source_audio_volume` defaults to 1.0 (100%), and `narration_audio_volume` is set to 0.0.
+   - **Audio Mixing & Pipeline Routing**:
+     - In `pipeline/shorts.py`: `_h_narrate` and `_h_tts` cleanly bypass TTS synthesis when `narration_preference == "original_audio"`.
+     - `_h_caption` automatically routes `effective_caption_source = "source"`, reading Whisper transcribed segments for the candidate window and burning dynamic word-highlighting karaoke ASS subtitles.
+   - **Background Music (BGM) Strategy**:
+     - For Original Voice clips, dialogue clarity is paramount. Background music defaults to **8% subtle suspense ambient (`0.08`)** with auto-ducking under character speech.
+     - Added quick volume preset chips (`Mute 0%`, `Subtle 8% [Recommended]`, `12%`, `15%`) and slider controls directly in the Episodic Series Studio and `GenerateConfigFields`.
+   - **Suspense & Cliffhanger Scoring**:
+     - Enhanced `ai/prompts/moment-selection/evaluate-v1.md` with explicit editorial criteria rewarding scenes with unresolved narrative tension, looming threats, and dramatic cliffhanger breaks between consecutive parts.
+     - Wired `startMoments()` to request `tone: "suspense_mystery"` and custom instruction to prioritize cliffhangers when in Series mode.
+
+3. **Consequences**:
+   - Creators can generate authentic character dialogue clips with professional subtitles and suspenseful background ambiance with a single click.
+   - Series generation seamlessly transitions between character dialogue and AI commentary based on the creator's choice.
+
+
+
+
 
 
 

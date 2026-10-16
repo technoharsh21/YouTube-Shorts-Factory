@@ -56,6 +56,8 @@ class ShortRequirements(BaseModel):
     custom_instruction: str = ""
     narration_preference: Literal["any", "narrated", "original_audio"] = "any"
     tone: str = ""
+    production_style: str = ""
+    series_badge: str = ""
     #: Things the user explicitly does not want (e.g. "long exposition").
     exclude: list[str] = Field(default_factory=list, max_length=20)
     #: Relative signal weights for deterministic candidate scoring. The
