@@ -857,9 +857,12 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
     )
     req_dict = short.get("requirements") or {}
-    is_original_audio = (
+    is_original_voice = (
         req_dict.get("narration_preference") == "original_audio"
         or gen_cfg.get("narration_preference") == "original_audio"
+    )
+    is_original_audio = (
+        is_original_voice
         or (script is not None and script.narration_disabled)
     )
     if is_original_audio:
@@ -876,8 +879,20 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     paths = deps.storage.project_paths(short["project_id"])
 
     bgm_wav: Path | None = None
-    bgm_spec = gen_cfg.get("bgm_path") or gen_cfg.get("bgm_file") or short_meta.get("bgm_path")
-    if bgm_spec:
+    bgm_spec = gen_cfg.get("bgm_track") or gen_cfg.get("bgm_path") or gen_cfg.get("bgm_file") or short_meta.get("bgm_path")
+    
+    # Auto-resolve or library track resolution
+    from ..audio.bgm_selector import resolve_bgm_track
+    candidate_dict = candidate.model_dump(mode="json") if hasattr(candidate, "model_dump") else {}
+    auto_bgm = "auto" if (is_original_voice and _has_audio(source)) else None
+    resolved_path, _ = resolve_bgm_track(
+        bgm_spec if bgm_spec else auto_bgm,
+        tone=gen_cfg.get("tone") or req_dict.get("tone"),
+        candidate_data=candidate_dict,
+    )
+    if resolved_path and resolved_path.is_file():
+        bgm_wav = resolved_path
+    elif bgm_spec:
         candidate_bgm = Path(bgm_spec)
         if not candidate_bgm.is_absolute():
             candidate_bgm = paths.root / candidate_bgm
@@ -889,6 +904,9 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         bgm_wav = paths.root / "music" / "bgm.wav"
 
     bgm_vol = float(gen_cfg.get("bgm_volume", 0.08 if is_original_audio else getattr(profile.audio_mix, "bgm_volume", 0.12)))
+    anti_copyright_shield = bool(
+        gen_cfg.get("anti_copyright_shield", True if is_original_audio else False)
+    )
 
     is_dramatic = (
         profile.name in ("viral_hook", "story_drama")
@@ -909,6 +927,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         target_lufs=-11.0,
         target_lra=1.0,
         target_tp=-1.5,
+        anti_copyright_shield=anti_copyright_shield,
     )
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     compose_end_s = candidate.start_s + eff_duration_s

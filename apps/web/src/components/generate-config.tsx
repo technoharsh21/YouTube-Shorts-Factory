@@ -75,6 +75,7 @@ export type GenerationConfig = {
   narration_preference?: 'any' | 'narrated' | 'original_audio';
   bgm_track?: string;
   bgm_volume?: number;
+  anti_copyright_shield?: boolean;
 };
 
 type ProfileOption = {
@@ -191,6 +192,7 @@ const DEFAULT_FORM: FormState = {
   narration_preference: 'narrated',
   bgm_track: '',
   bgm_volume: 0.12,
+  anti_copyright_shield: true,
 };
 
 export function useGenerationOptions() {
@@ -271,6 +273,8 @@ export function buildConfig(
     cfg.bgm_track = form.bgm_track || undefined;
   if (form.bgm_volume !== d.bgm_volume)
     cfg.bgm_volume = form.bgm_volume;
+  if (form.anti_copyright_shield !== d.anti_copyright_shield)
+    cfg.anti_copyright_shield = form.anti_copyright_shield;
   // Drop undefined keys (e.g. preset cleared back to "server default").
   for (const k of Object.keys(cfg) as (keyof GenerationConfig)[]) {
     if (cfg[k] === undefined) delete cfg[k];
@@ -1604,6 +1608,46 @@ export function GenerateConfigFields({
             onChange={(e) => set('bgm_volume', Number(e.target.value))} />
           <div className="hint">
             Auto-ducks automatically when character or voiceover speech is present.
+          </div>
+        </div>
+
+        {/* BGM Track Selector */}
+        <div className="field" style={{ marginTop: 10 }}>
+          <label htmlFor="gc-bgm-track">Background Music Track</label>
+          <select
+            id="gc-bgm-track"
+            value={form.bgm_track || ''}
+            onChange={(e) => set('bgm_track', e.target.value)}
+          >
+            <option value="">🤖 Auto (AI Scene Mood Match — Recommended)</option>
+            <option value="none">🔇 None / Mute BGM</option>
+            <optgroup label="Curated Royalty-Free Catalog (CC0 / YouTube Safe)">
+              <option value="suspense_dark_drone">⚡ Dark Ambient Tension Drone (Suspense)</option>
+              <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Subtle Pulse (Urgency)</option>
+              <option value="drama_melancholy_pad">🎭 Dramatic Ambient Pad (Emotion)</option>
+              <option value="action_driving_synth">🔥 Driving Action Synth Pulse (High Energy)</option>
+              <option value="neutral_warm_lofi">☕ Warm Lo-Fi Ambient Pad (Chill)</option>
+            </optgroup>
+          </select>
+          <div className="hint">
+            Auto mode automatically analyzes the scene tone and binds the matching royalty-free music track on-the-fly.
+          </div>
+        </div>
+
+        {/* Anti-Copyright Dialogue Shield */}
+        <div className="field" style={{ marginTop: 10, padding: '10px 12px', background: 'var(--panel-2)', borderRadius: 6, border: '1px solid var(--border)' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
+            <input
+              type="checkbox"
+              checked={form.anti_copyright_shield ?? true}
+              onChange={(e) => set('anti_copyright_shield', e.target.checked)}
+            />
+            🛡️ Anti-Copyright Dialogue Shield (Default ON)
+          </label>
+          <div className="hint" style={{ marginTop: 4 }}>
+            {form.anti_copyright_shield ?? true
+              ? 'ACTIVE: Isolates character dialogue frequency band, suppresses original soundtrack/OST, and shifts acoustic fingerprint to prevent YouTube Content ID claims.'
+              : 'DISABLED: Raw original source audio is passed through without voice bandpass or acoustic fingerprint shifting.'}
           </div>
         </div>
       </fieldset>

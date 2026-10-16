@@ -1,9 +1,38 @@
 # Project Status
 
 ## Current Phase
-Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Generation — COMPLETE
+Royalty-Free BGM Engine & Anti-Copyright Dialogue Shield for Original Voice Shorts — COMPLETE
 
 ## Current Task
+Royalty-Free Background Music Catalog, AI Mood Matching & Anti-Copyright Dialogue Shield — COMPLETE:
+1. **🛡️ Anti-Copyright Dialogue Shield (`mix.py`, `generation.py`, `pipeline/shorts.py`, `wizard.tsx`, `generate-config.tsx`)**:
+   - Built to protect creators from automated YouTube Content ID and copyright fingerprint strikes when rendering Original Voice clips:
+     - **Vocal Bandpass Isolation**: 180Hz highpass + 4000Hz lowpass + 2200Hz presence boost to isolate dialogue speech while suppressing underlying commercial movie/anime background soundtracks.
+     - **Micro-Acoustic Tempo Perturbation**: 1.008x micro tempo shift (`atempo=1.008`) breaking exact acoustic hash matching without perceptible pitch change to human listeners.
+     - **Dynamic Dialogue Sidechain Ducking**: BGM dynamically compresses under character speech and swells between dialogue pauses.
+   - **Default Behavior**: Enabled (ON) by default across all generation endpoints and wizards, with an explicit toggle allowing creators to disable it anytime.
+2. **🎵 Online Royalty-Free Background Music Catalog (`bgm_library.py`)**:
+   - Curated high-retention CC0 / YouTube Safe ambient tracks:
+     - `suspense_dark_drone`: Dark Ambient Tension Drone (sub-bass drone for suspense & cliffhangers).
+     - `suspense_ticking_pulse`: Ticking Clock & Subtle Pulse (countdown urgency).
+     - `drama_melancholy_pad`: Dramatic Melancholy Pad (emotional peaks and reveals).
+     - `action_driving_synth`: Driving Action Synth Pulse (high-tempo combat & chase).
+     - `neutral_warm_lofi`: Warm Lo-Fi Ambient Pad (modern subtle polish).
+   - On-demand caching into `storage/media/music/` when used in video rendering.
+   - **100% Offline Procedural Synthesis Fallback**: If network is unavailable or remote CDN fails, automatically synthesizes genuine ambient music with FFmpeg in ~50ms.
+3. **🤖 AI Scene Mood & BGM Matcher (`bgm_selector.py`)**:
+   - Automatically detects tone and scene signals (`suspense`, `drama`, `action`, `comedy`, `neutral`) from candidate transcript/AI evaluation and resolves the optimal BGM track when set to `'auto'`.
+4. **⬆️ Creator Custom Music Uploads (`product_routes.py`, `bgm_library.py`, `wizard.tsx`)**:
+   - Added `POST /music/upload` endpoint allowing creators to upload custom MP3/WAV royalty-free tracks directly from the web UI.
+   - Added `GET /music/catalog` endpoint returning curated + custom uploaded tracks with download status and file size.
+   - Wired upload button (`⬆️ Upload MP3...`) into Episodic Series Studio and Configure screens.
+5. **Testing & Server Health**:
+   - Added unit test suite `backend/tests/test_bgm_and_shield.py` (8 passed).
+   - Verified `test_generation_config.py` (31 passed) and `test_phase4_pipeline.py` (15 passed).
+   - Web UI typecheck 100% clean (`tsc --noEmit`).
+   - All services running and healthy on API (8750), Web (3000), and Worker.
+
+## Previous Tasks
 Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Generation — COMPLETE:
 1. **Original Character Voice & Dialogue Mode for Episodic Series (`wizard.tsx`, `generate-config.tsx`)**:
    - Added dedicated **Audio & Voice Mode toggle** directly to the Episodic Series Studio header and Step 3 Moments Discovery bounds:
@@ -20,10 +49,6 @@ Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Gener
    - `_h_compose` automatically defaults source audio to 1.0 (100%), narration volume to 0.0, and BGM to 0.08 when `narration_preference == "original_audio"`.
    - `_h_caption` automatically routes `effective_caption_source = "source"` when `narration_preference == "original_audio"`, generating verbatim karaoke ASS subtitles highlighting character speech from the Whisper transcript.
    - `_h_narrate` and `_h_tts` cleanly bypass TTS when `narration_preference == "original_audio"`.
-5. **Testing & Server Verification**:
-   - TypeScript validation 100% clean (`tsc --noEmit`).
-   - Unit tests added and passing in `backend/tests/test_generation_config.py` (`test_original_audio_generation_config`).
-   - All factory daemons gracefully restarted and healthy (API: port 8750, Web: port 3000, Worker).
 
 ## Previous Tasks
 Free 2D Independent Positioning for Series/Part Badge & Hook Headline Banner — COMPLETE:

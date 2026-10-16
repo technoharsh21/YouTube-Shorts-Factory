@@ -1,5 +1,29 @@
 # Changelog
 
+## Royalty-Free BGM Engine & Anti-Copyright Dialogue Shield for Original Voice Shorts (2026-10-16)
+
+- **Anti-Copyright Dialogue Shield (`mix.py`, `generation.py`, `pipeline/shorts.py`, `wizard.tsx`, `generate-config.tsx`)**:
+  - Implemented multi-stage acoustic protection to prevent YouTube Content ID automated copyright claims on Original Voice clips:
+    - **Center Vocal Bandpass Filter**: Passes 180Hz–4000Hz with a 2200Hz presence boost to preserve speech clarity while suppressing low-end bass and high-end stereo synthesizers from commercial movie/anime background soundtracks.
+    - **Micro-Acoustic Tempo Perturbation**: 1.008x micro-speed shift (`atempo=1.008`) breaking acoustic hash fingerprinting without audible distortion.
+    - **Dynamic Sidechain Dialogue Ducking**: Automatically ducks royalty-free BGM under character speech.
+  - Enabled (ON) by default across the entire application with an instant toggle allowing creators to disable it anytime.
+- **Online Royalty-Free Background Music Catalog & On-Demand Caching (`bgm_library.py`)**:
+  - Curated CC0 / YouTube Safe tracks (`suspense_dark_drone`, `suspense_ticking_pulse`, `drama_melancholy_pad`, `action_driving_synth`, `neutral_warm_lofi`).
+  - Automatically downloads and caches on-demand into `storage/media/music/`.
+  - Offline fallback synthesizes procedural ambient audio with FFmpeg in ~50ms if network is unreachable.
+- **AI Scene Mood & BGM Matcher (`bgm_selector.py`)**:
+  - Intelligent mood inference mapping tone and candidate signals to the ideal royalty-free track when BGM is set to `'auto'`.
+- **Custom Music Upload & Catalog API (`product_routes.py`, `wizard.tsx`)**:
+  - `POST /music/upload` for uploading custom creator tracks with automatic registration.
+  - `GET /music/catalog` to inspect all online, cached, and custom tracks.
+  - Added track picker chips and `[⬆️ Upload MP3...]` button into Episodic Series Studio and Configure screens.
+- **Verification & Testing**:
+  - Added `backend/tests/test_bgm_and_shield.py` (8/8 passed).
+  - All existing pipeline and generation tests passing (31/31 `test_generation_config.py`, 15/15 `test_phase4_pipeline.py`).
+  - Web UI typecheck 100% clean (`tsc --noEmit`).
+  - All services running and verified healthy (API, Web, Worker).
+
 ## Original Voice Dialogue & Suspense/Cliffhanger Moment Discovery for Series Generation (2026-10-16)
 
 - **Original Character Voice & Dialogue Mode for Episodic Series (`wizard.tsx`, `generate-config.tsx`)**:

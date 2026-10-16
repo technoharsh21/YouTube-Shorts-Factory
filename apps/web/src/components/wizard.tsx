@@ -22,6 +22,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmProjectDelete, type DeletableProject } from '@/components/confirm-delete-modal';
 
 import {
+  API_URL,
   ApiError,
   api,
   fmtBytes,
@@ -365,6 +366,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [seriesVoiceMode, setSeriesVoiceMode] = useState<'original_audio' | 'narrated'>('original_audio');
   const [seriesBgmVolume, setSeriesBgmVolume] = useState<number>(0.08); // 8% recommended subtle suspense ambient
   const [seriesFocusTone, setSeriesFocusTone] = useState<string>('suspense_mystery');
+  const [seriesAntiCopyrightShield, setSeriesAntiCopyrightShield] = useState<boolean>(true);
+  const [seriesBgmTrack, setSeriesBgmTrack] = useState<string>('auto');
+  const [musicUploading, setMusicUploading] = useState<boolean>(false);
+  const [customMusicList, setCustomMusicList] = useState<Array<{ id: string; title: string }>>([]);
+  const musicFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Production pack options (when mode === 'pack')
   const [includeHindiMoments, setIncludeHindiMoments] = useState(true);
@@ -696,6 +702,17 @@ export default function Wizard({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, shortsMap, idsKey, reviewable.length]);
 
+  useEffect(() => {
+    fetch(`${API_URL}/music/catalog`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.custom)) {
+          setCustomMusicList(data.custom.map((t: any) => ({ id: t.id, title: t.title })));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const activeId = (activeShortId && reviewable.includes(activeShortId))
     ? activeShortId
     : reviewable[0] ?? null;
@@ -991,6 +1008,33 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
   }
 
+  const handleMusicUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setMusicUploading(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`${API_URL}/music/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.detail || 'Music upload failed');
+      }
+      const data = await res.json();
+      const track = data.track;
+      setCustomMusicList((prev) => [...prev, { id: track.id, title: track.title }]);
+      setSeriesBgmTrack(track.id);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setMusicUploading(false);
+      if (musicFileInputRef.current) musicFileInputRef.current.value = '';
+    }
+  };
+
   async function generateSeriesBatch(parts: Candidate[]) {
     if (!source || parts.length === 0) return;
     setError(null);
@@ -1020,6 +1064,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
           source_audio_volume: isOriginalVoice ? 1.0 : (gen.form.source_audio_volume ?? 0.06),
           narration_audio_volume: isOriginalVoice ? 0.0 : (gen.form.narration_audio_volume ?? 1.0),
           bgm_volume: isOriginalVoice ? seriesBgmVolume : (gen.form.bgm_volume ?? 0.12),
+          bgm_track: seriesBgmTrack !== 'auto' ? seriesBgmTrack : undefined,
+          anti_copyright_shield: isOriginalVoice ? seriesAntiCopyrightShield : (gen.form.anti_copyright_shield ?? true),
           watermark_enabled: gen.form.watermark_enabled ?? true,
           watermark_x: gen.form.watermark_x ?? 60,
           watermark_y: gen.form.watermark_y ?? 130,
@@ -2303,6 +2349,22 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       />
                     </div>
                   </div>
+
+                  {/* Anti-Copyright Dialogue Shield Toggle */}
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={seriesAntiCopyrightShield}
+                        onChange={(e) => setSeriesAntiCopyrightShield(e.target.checked)}
+                        style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                      />
+                      <span>🛡️ Anti-Copyright Dialogue Shield (Default ON)</span>
+                    </label>
+                    <div className="hint" style={{ marginTop: 3, fontSize: 11, color: 'var(--muted)' }}>
+                      Center vocal bandpass isolation (180Hz–4kHz), micro acoustic tempo shift (1.008x), and dynamic BGM sidechain ducking to protect against YouTube Content ID strikes.
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -2611,73 +2673,192 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   </div>
                 </div>
 
-                {/* Audio Strategy & BGM Recommendation Banner */}
+                {/* Audio Strategy, BGM & Anti-Copyright Protection Suite */}
                 <div
                   style={{
-                    padding: '9px 14px',
+                    padding: '12px 14px',
                     marginBottom: 14,
                     background: seriesVoiceMode === 'original_audio' ? 'rgba(59, 130, 246, 0.08)' : 'var(--panel-2)',
                     border: seriesVoiceMode === 'original_audio' ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid var(--border)',
                     borderRadius: 8,
                     display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
+                    flexDirection: 'column',
                     gap: 10,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ fontSize: 15 }}>
-                      {seriesVoiceMode === 'original_audio' ? '🎙️' : '🤖'}
-                    </span>
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 700 }}>
-                        {seriesVoiceMode === 'original_audio'
-                          ? 'Original Character Voice & Dialogue Mode'
-                          : 'AI Voiceover Narration Mode'}
+                  {/* Top row: Mode + Anti-Copyright Shield Toggle */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ fontSize: 16 }}>
+                        {seriesVoiceMode === 'original_audio' ? '🎙️' : '🤖'}
+                      </span>
+                      <div>
+                        <div style={{ fontSize: 12, fontWeight: 700 }}>
+                          {seriesVoiceMode === 'original_audio'
+                            ? 'Original Character Voice & Spoken Dialogue'
+                            : 'AI Voiceover Narration Mode'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                          {seriesVoiceMode === 'original_audio'
+                            ? 'Source dialogue plays at 100% volume with synchronized dynamic subtitles.'
+                            : 'Synthesized AI narrator voiceover with ducked source audio.'}
+                        </div>
                       </div>
-                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
-                        {seriesVoiceMode === 'original_audio'
-                          ? 'Source dialogue plays at 100% volume with animated dynamic subtitles.'
-                          : 'Synthesized AI narrator voiceover with ducked source audio.'}
+                    </div>
+
+                    {/* Anti-Copyright Dialogue Shield Toggle (Default ON, user toggleable) */}
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        cursor: 'pointer',
+                        background: seriesAntiCopyrightShield ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.1)',
+                        border: seriesAntiCopyrightShield ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(239, 68, 68, 0.3)',
+                        borderRadius: 6,
+                        padding: '5px 10px',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: seriesAntiCopyrightShield ? '#10b981' : 'var(--muted)',
+                      }}
+                      title="Isolates vocal frequency band, perturbs micro-tempo (1.008x) and ducks background music to evade Content ID strikes."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={seriesAntiCopyrightShield}
+                        onChange={(e) => setSeriesAntiCopyrightShield(e.target.checked)}
+                        style={{ width: 15, height: 15, cursor: 'pointer', accentColor: '#10b981' }}
+                      />
+                      <span>🛡️ Anti-Copyright Dialogue Shield {seriesAntiCopyrightShield ? '(ON)' : '(OFF)'}</span>
+                    </label>
+                  </div>
+
+                  {/* Middle row: Royalty-free BGM Track Selector + Custom Upload */}
+                  <div
+                    style={{
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--border)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)' }}>
+                        🎵 Background Music:
+                      </span>
+                      {[
+                        { id: 'auto', label: '🤖 Auto (AI Mood Match)', title: 'AI automatically selects best track based on scene tension' },
+                        { id: 'suspense_dark_drone', label: '⚡ Dark Tension', title: 'Deep sub-bass drone for suspense and cliffhangers' },
+                        { id: 'suspense_ticking_pulse', label: '⏱️ Ticking Pulse', title: 'Rhythmic pulse driving urgency' },
+                        { id: 'drama_melancholy_pad', label: '🎭 Drama Pad', title: 'Melancholy emotion pad' },
+                        { id: 'action_driving_synth', label: '🔥 Action Synth', title: 'Driving synth rhythm' },
+                        { id: 'neutral_warm_lofi', label: '☕ Warm Lo-Fi', title: 'Subtle ambient lofi bed' },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`chip ${seriesBgmTrack === t.id ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 7px', fontSize: 10.5 }}
+                          onClick={() => setSeriesBgmTrack(t.id)}
+                          title={t.title}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+
+                      {/* Custom Uploaded Music Tracks */}
+                      {customMusicList.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`chip ${seriesBgmTrack === t.id ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 7px', fontSize: 10.5, borderColor: '#8b5cf6' }}
+                          onClick={() => setSeriesBgmTrack(t.id)}
+                          title="Custom uploaded royalty-free audio"
+                        >
+                          🎵 {t.title}
+                        </button>
+                      ))}
+
+                      {/* Upload MP3 Button */}
+                      <button
+                        type="button"
+                        className="chip ghost"
+                        style={{ padding: '2px 8px', fontSize: 10.5, borderStyle: 'dashed' }}
+                        disabled={musicUploading}
+                        onClick={() => musicFileInputRef.current?.click()}
+                        title="Upload your own royalty-free MP3 or WAV audio track"
+                      >
+                        {musicUploading ? '⏳ Uploading...' : '⬆️ Upload MP3...'}
+                      </button>
+                      <input
+                        type="file"
+                        ref={musicFileInputRef}
+                        accept="audio/*"
+                        style={{ display: 'none' }}
+                        onChange={handleMusicUpload}
+                      />
+                    </div>
+
+                    {/* Volume Controls */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                        Volume: <strong style={{ color: 'var(--text)' }}>{Math.round(seriesBgmVolume * 100)}%</strong>
+                      </span>
+                      <div style={{ display: 'flex', gap: 3 }}>
+                        <button
+                          type="button"
+                          className={`chip ${seriesBgmVolume === 0 ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 6px', fontSize: 10 }}
+                          onClick={() => setSeriesBgmVolume(0)}
+                          title="Pure original audio only, no background music"
+                        >
+                          Mute
+                        </button>
+                        <button
+                          type="button"
+                          className={`chip ${seriesBgmVolume === 0.08 ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 6px', fontSize: 10, fontWeight: 700 }}
+                          onClick={() => setSeriesBgmVolume(0.08)}
+                          title="Recommended subtle ambient suspense at 8% volume"
+                        >
+                          8% (Rec)
+                        </button>
+                        <button
+                          type="button"
+                          className={`chip ${seriesBgmVolume === 0.15 ? 'active' : 'ghost'}`}
+                          style={{ padding: '2px 6px', fontSize: 10 }}
+                          onClick={() => setSeriesBgmVolume(0.15)}
+                          title="15% volume"
+                        >
+                          15%
+                        </button>
                       </div>
                     </div>
                   </div>
 
-                  {/* BGM Recommendation & Tuning */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                      🎵 BGM Volume: <strong style={{ color: 'var(--text)' }}>{Math.round(seriesBgmVolume * 100)}%</strong>
-                    </div>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      <button
-                        type="button"
-                        className={`chip ${seriesBgmVolume === 0 ? 'active' : 'ghost'}`}
-                        style={{ padding: '2px 6px', fontSize: 10 }}
-                        onClick={() => setSeriesBgmVolume(0)}
-                        title="Pure original audio only, no background music"
-                      >
-                        Mute (0%)
-                      </button>
-                      <button
-                        type="button"
-                        className={`chip ${seriesBgmVolume === 0.08 ? 'active' : 'ghost'}`}
-                        style={{ padding: '2px 6px', fontSize: 10, fontWeight: 700 }}
-                        onClick={() => setSeriesBgmVolume(0.08)}
-                        title="Recommended subtle ambient suspense at 8% volume, ducked under spoken dialogue"
-                      >
-                        Subtle 8% (Recommended)
-                      </button>
-                      <button
-                        type="button"
-                        className={`chip ${seriesBgmVolume === 0.15 ? 'active' : 'ghost'}`}
-                        style={{ padding: '2px 6px', fontSize: 10 }}
-                        onClick={() => setSeriesBgmVolume(0.15)}
-                        title="Punchier background music"
-                      >
-                        15%
-                      </button>
-                    </div>
+                  {/* Shield Status Note */}
+                  <div style={{ fontSize: 10.5, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {seriesAntiCopyrightShield ? (
+                      <span style={{ color: '#10b981' }}>
+                        ✓ Shield Active: Bandpass filter (180Hz–4kHz) suppresses background score + 1.008x micro-tempo shift disrupts Content ID matching + BGM dynamic sidechain ducking.
+                      </span>
+                    ) : (
+                      <span style={{ color: '#f59e0b' }}>
+                        ⚠️ Shield Disabled: Original audio rendered unperturbed. Content ID algorithms may match commercial soundtracks.
+                      </span>
+                    )}
                   </div>
                 </div>
 

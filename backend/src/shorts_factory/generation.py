@@ -135,6 +135,8 @@ class GenerationConfig(BaseModel):
     bgm_track: str | None = None
     #: Background music volume multiplier (0.0 to 1.0).
     bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
+    #: Anti-copyright audio defense (suppresses original OST, isolates voice, shifts acoustic hash).
+    anti_copyright_shield: bool | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> GenerationConfig:
@@ -200,6 +202,8 @@ class GenerationConfig(BaseModel):
             updates["bgm_track"] = self.bgm_track
         if self.bgm_volume is not None:
             updates["bgm_volume"] = self.bgm_volume
+        if self.anti_copyright_shield is not None:
+            updates["anti_copyright_shield"] = self.anti_copyright_shield
         if self.output_language is not None:
             updates["language"] = self.output_language
         elif self.narration_voice and self.narration_voice.startswith("hi"):

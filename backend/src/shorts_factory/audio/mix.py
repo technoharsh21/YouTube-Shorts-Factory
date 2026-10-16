@@ -46,6 +46,8 @@ class MixConfig:
     target_lufs: float = -11.0
     target_lra: float = 1.0
     target_tp: float = -1.5
+    anti_copyright_shield: bool = False
+    atempo_shift: float = 1.008
 
 
 def compose_audio(
@@ -96,11 +98,16 @@ def compose_audio(
         if cfg.loudness_norm else ""
     )
 
+    shield_filters = (
+        f",highpass=f=180,lowpass=f=4000,equalizer=f=2200:t=q:w=1.5:g=2.0,atempo={cfg.atempo_shift:.4f}"
+        if cfg.anti_copyright_shield else ""
+    )
+
     if has_narration and has_bgm:
         bgm_idx = 2
         if cfg.ducking:
             filter_str = (
-                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
                 f"[voice]asplit=3[voice_out][voice_side1][voice_side2];"
@@ -118,7 +125,7 @@ def compose_audio(
             )
         else:
             filter_str = (
-                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
                 f"[bed][bgm][voice]amix=inputs=3:duration=longest:normalize=0{norm_filter}[mix]"
@@ -127,7 +134,7 @@ def compose_audio(
     elif has_narration and source_has_audio and cfg.source_volume > 0.0:
         if cfg.ducking:
             filter_str = (
-                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
                 f"[voice]asplit=2[voice_out][voice_side];"
                 f"[bed][voice_side]sidechaincompress="
@@ -139,7 +146,7 @@ def compose_audio(
             )
         else:
             filter_str = (
-                f"[0:a]volume={cfg.source_volume:.4f}[bed];"
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
                 f"[bed][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
@@ -148,11 +155,38 @@ def compose_audio(
         args += ["-filter_complex",
                  f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}{norm_filter}[voice]",
                  "-map", "[voice]"]
+    elif has_bgm and source_has_audio:
+        # Original Dialogue + BGM (Narration disabled)
+        bgm_idx = 1
+        if cfg.ducking:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[dialogue];"
+                f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[dialogue]asplit=2[dialogue_out][dialogue_side];"
+                f"[bgm][dialogue_side]sidechaincompress="
+                f"threshold={cfg.ducking_threshold:.4f}:"
+                f"ratio={cfg.ducking_ratio:.2f}:"
+                f"attack={cfg.ducking_attack_ms:.1f}:"
+                f"release={cfg.ducking_release_ms:.1f}[ducked_bgm];"
+                f"[dialogue_out][ducked_bgm]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        else:
+            filter_str = (
+                f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[dialogue];"
+                f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[dialogue][bgm]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        args += ["-filter_complex", filter_str, "-map", "[mix]"]
+    elif has_bgm:
+        # Pure BGM only (no source audio, no narration)
+        args += ["-filter_complex",
+                 f"[1:a]volume={cfg.bgm_volume:.4f}{norm_filter}[bgm]",
+                 "-map", "[bgm]"]
     else:
-        # Narration disabled: source audio is primary — full volume.
-        if cfg.loudness_norm:
+        # Narration disabled, no BGM: source audio only.
+        if cfg.anti_copyright_shield or cfg.loudness_norm or cfg.source_volume != 1.0:
             args += ["-filter_complex",
-                     f"[0:a]volume=1.0{norm_filter}[out]",
+                     f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}{norm_filter}[out]",
                      "-map", "[out]"]
         else:
             args += ["-map", "0:a"]

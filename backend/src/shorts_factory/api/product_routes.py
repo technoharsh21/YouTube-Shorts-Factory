@@ -543,6 +543,7 @@ def generation_config_options() -> dict[str, Any]:
             "narration_preference": "narrated",
             "bgm_track": "",
             "bgm_volume": 0.12,
+            "anti_copyright_shield": True,
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }
@@ -663,3 +664,75 @@ def short_preview(short_id: str) -> FileResponse:
                            f"preview failed: {exc}") from exc
     fp_sidecar.write_text(preview_fp)
     return FileResponse(out, media_type="video/mp4")
+
+
+# ---------------------------------------------------------------------------
+# Background Music (BGM) Library & Anti-Copyright Audio Endpoints
+# ---------------------------------------------------------------------------
+
+@router.get("/music/catalog")
+def list_music_catalog() -> dict[str, Any]:
+    """List curated online and locally cached royalty-free BGM tracks."""
+    from ..audio.bgm_library import BGMLibrary
+    lib = BGMLibrary()
+    tracks = lib.list_tracks()
+    return {"tracks": tracks, "count": len(tracks)}
+
+
+@router.post("/music/upload")
+async def upload_music_track(
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Upload custom royalty-free music track into the local library."""
+    if not file.filename:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Filename required")
+    ext = Path(file.filename).suffix.lower()
+    if ext not in (".mp3", ".wav", ".ogg", ".aac", ".m4a", ".flac"):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Unsupported audio format {ext}. Allowed: .mp3, .wav, .ogg, .aac, .m4a, .flac",
+        )
+    content = await file.read()
+    if len(content) > 50 * 1024 * 1024:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Audio file exceeds 50MB limit")
+    if len(content) < 1024:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Audio file is too small or empty")
+
+    from ..audio.bgm_library import BGMLibrary
+    lib = BGMLibrary()
+    track_info = lib.add_custom_track(content, file.filename)
+    return {"track": track_info.__dict__}
+
+
+@router.post("/music/download/{track_id}")
+def download_music_track(track_id: str) -> dict[str, Any]:
+    """Download and cache an online royalty-free track locally."""
+    from ..audio.bgm_library import BGMLibrary
+    lib = BGMLibrary()
+    local_path = lib.ensure_track_available(track_id)
+    track = lib.get_track(track_id)
+    return {
+        "track_id": track_id,
+        "downloaded": True,
+        "local_path": str(local_path.resolve()),
+        "file_size_bytes": local_path.stat().st_size if local_path.is_file() else 0,
+        "title": track.title if track else track_id,
+    }
+
+
+@router.get("/music/stream/{track_id}")
+def stream_music_track(track_id: str) -> FileResponse:
+    """Stream audio track for in-browser preview player."""
+    from ..audio.bgm_library import BGMLibrary
+    lib = BGMLibrary()
+    track = lib.get_track(track_id)
+    if not track:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Track {track_id} not found")
+    local_path = lib.ensure_track_available(track_id)
+    if not local_path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Track audio file not available")
+
+    ext = local_path.suffix.lower()
+    media_type = "audio/mpeg" if ext == ".mp3" else "audio/wav" if ext == ".wav" else "audio/ogg"
+    return FileResponse(local_path, media_type=media_type)
+
