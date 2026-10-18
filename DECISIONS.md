@@ -809,6 +809,32 @@ Status: Accepted (2026-10-15)
    - Users retain complete manual control to turn off the shield, change tracks, adjust volume, or upload their own music.
    - All tests pass, offline resilience is guaranteed.
 
+## ADR-057: Automatic Default Channel Watermark Branding Across All Video Types
+Status: Accepted
+
+1. **Context & Motivation**:
+   - The user requested that the channel branding logo/watermark be automatically enabled by default across all video generation modes (Recap, Episodic Series, Viral Hook, Highlights, Autopilot, etc.), using the channel's saved default placement from Settings (`storage/branding/branding.json`), while still allowing creators to toggle it off or reposition it in the UI when desired.
+   - Previously, `watermark_enabled` defaulted to `false` in `DEFAULT_FORM`, `GenerationConfig`, and `GET /generation/config-options`, meaning newly generated shorts did not burn the logo unless manually toggled on every time.
+
+2. **Decision**:
+   - **Backend Pipeline Default (`pipeline/shorts.py`)**:
+     - In `_h_render`, if `watermark_enabled` is omitted or `None` in `gen_cfg`, automatically default `wm_enabled` to `True` whenever a channel logo exists on disk (`storage/branding/logo.png`).
+     - Default coordinates fallback to `storage/branding/branding.json` (`x: 12, y: 663, w: 140, opacity: 0.6`).
+   - **API Options Default (`product_routes.py`)**:
+     - In `generation_config_options()` (`GET /generation/config-options`), set `defaults.watermark_enabled = s.watermark_enabled or logo_file.is_file()`, ensuring the UI initializes with the toggle checked whenever a logo exists.
+     - Set default watermark coordinates to values from `branding.json` (`x: 12, y: 663, w: 140, opacity: 0.6`).
+   - **Frontend Form State & Minimal Config Diff (`generate-config.tsx`)**:
+     - Initialized `DEFAULT_FORM` with `watermark_enabled: true, watermark_x: 12, watermark_y: 663, watermark_w: 140, watermark_opacity: 0.6`.
+     - In `buildConfig()`, when `form.watermark_enabled` is unchecked/false, explicitly transmit `cfg.watermark_enabled = false` so the backend knows the user explicitly opted out.
+   - **Episodic Series & Positioner Sync (`wizard.tsx`, `watermark-positioner.tsx`, `settings/page.tsx`)**:
+     - Updated batch generation in `generateSeriesBatch` and `WatermarkPositioner` props fallback from `60, 130` to `12, 663`.
+     - Added "Channel Default (x=12, y=663)" quick placement preset and updated the reset button to restore the channel default.
+
+3. **Consequences**:
+   - All newly created shorts now burn the channel branding logo automatically without requiring manual action on every generation.
+   - Creators retain complete freedom to toggle the watermark off or drag/zoom it to custom positions.
+   - Explicit opt-out (`watermark_enabled: false`) is preserved and respected across all pipelines.
+
 
 
 

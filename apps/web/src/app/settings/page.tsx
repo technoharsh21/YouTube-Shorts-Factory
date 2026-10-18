@@ -521,8 +521,8 @@ function ChannelBrandingCard() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [coords, setCoords] = useState<WatermarkCoords>({
-    x: 60,
-    y: 130,
+    x: 12,
+    y: 663,
     w: 140,
     opacity: 0.6,
   });
@@ -533,8 +533,8 @@ function ChannelBrandingCard() {
   useEffect(() => {
     if (branding) {
       setCoords({
-        x: branding.default_x ?? 60,
-        y: branding.default_y ?? 130,
+        x: branding.default_x ?? 12,
+        y: branding.default_y ?? 663,
         w: branding.default_w ?? 140,
         opacity: branding.default_opacity ?? 0.6,
       });

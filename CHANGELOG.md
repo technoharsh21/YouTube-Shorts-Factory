@@ -1,5 +1,19 @@
 # Changelog
 
+## Automatic Default Channel Branding Watermark Across All Video Types (2026-10-18)
+
+- **Universal Default Watermark Enablement**:
+  - Automatically burns the channel branding logo (`storage/branding/logo.png`) by default onto all generated shorts (recap, episodic series, viral hook, highlights, autopilot, and manual generation) whenever a logo asset exists on disk.
+  - Automatically loads default coordinates from `storage/branding/branding.json` (`x: 12, y: 663, w: 140, opacity: 0.6`).
+- **Backend Pipeline & Route Defaults**:
+  - [`backend/src/shorts_factory/pipeline/shorts.py`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/pipeline/shorts.py): In `_h_render`, if `watermark_enabled` is omitted/`None`, defaults to `True` when `storage/branding/logo.png` is present, with fallback coordinates resolving from `branding.json`.
+  - [`backend/src/shorts_factory/api/product_routes.py`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/api/product_routes.py): In `GET /generation/config-options`, returns `defaults.watermark_enabled = True` when a logo file exists, mirroring server-side behavior in UI initialization.
+- **Frontend Controls & Preset Positioning**:
+  - [`apps/web/src/components/generate-config.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/generate-config.tsx): Initialized `DEFAULT_FORM` with `watermark_enabled: true` and `(12, 663)` coordinates. In `buildConfig()`, unchecking the toggle explicitly passes `cfg.watermark_enabled = false` to guarantee user opt-out is respected.
+  - [`apps/web/src/components/wizard.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/wizard.tsx): Updated `generateSeriesBatch` and `WatermarkPositioner` props fallback from `(60, 130)` to `(12, 663)`.
+  - [`apps/web/src/components/watermark-positioner.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/components/watermark-positioner.tsx): Added `Channel Default (x=12, y=663)` quick preset and updated reset button to restore channel default placement.
+  - [`apps/web/src/app/settings/page.tsx`](file:///home/web-lp-044/Documents/youtube-shorts-factory/apps/web/src/app/settings/page.tsx): Updated branding positioner state fallbacks to `(12, 663)`.
+
 ## Viral Retention Overhaul: Comedic Roasting, Curiosity Gaps & Replay Loops for All Modes (2026-10-16)
 
 - **Comprehensive Narrative Scripting Overhaul Across All Modes**:

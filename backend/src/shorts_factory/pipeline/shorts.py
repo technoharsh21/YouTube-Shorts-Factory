@@ -1593,19 +1593,20 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     # Channel branding watermark (opt-in via Settings or GenerationConfig)
     watermark_meta: dict[str, Any] = {}
+    default_wm = getattr(deps.settings, "branding_dir", Path("storage/branding")) / "logo.png"
+    has_default_logo = default_wm.is_file()
+
     wm_enabled = gen_cfg.get("watermark_enabled")
     if wm_enabled is None:
-        wm_enabled = getattr(deps.settings, "watermark_enabled", False)
+        wm_enabled = getattr(deps.settings, "watermark_enabled", False) or has_default_logo
 
     if wm_enabled:
         wm_path: Path | None = None
         cand_path = gen_cfg.get("watermark_path") or getattr(deps.settings, "watermark_path", None)
         if cand_path and Path(cand_path).is_file():
             wm_path = Path(cand_path)
-        else:
-            default_wm = getattr(deps.settings, "branding_dir", Path("storage/branding")) / "logo.png"
-            if default_wm.is_file():
-                wm_path = default_wm
+        elif default_wm.is_file():
+            wm_path = default_wm
 
         if wm_path is not None:
             cfg_file = Path(getattr(deps.settings, "branding_dir", Path("storage/branding"))) / "branding.json"
@@ -1626,11 +1627,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
             wm_x = gen_cfg.get("watermark_x")
             if wm_x is None:
-                wm_x = cfg_pos.get("x") if "x" in cfg_pos else getattr(deps.settings, "watermark_x", 60)
+                wm_x = cfg_pos.get("x") if "x" in cfg_pos else getattr(deps.settings, "watermark_x", 12)
 
             wm_y = gen_cfg.get("watermark_y")
             if wm_y is None:
-                wm_y = cfg_pos.get("y") if "y" in cfg_pos else getattr(deps.settings, "watermark_y", 130)
+                wm_y = cfg_pos.get("y") if "y" in cfg_pos else getattr(deps.settings, "watermark_y", 663)
 
             wm_w = gen_cfg.get("watermark_w")
             if wm_w is None:

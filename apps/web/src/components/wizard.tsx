@@ -1067,10 +1067,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
           bgm_track: seriesBgmTrack !== 'auto' ? seriesBgmTrack : undefined,
           anti_copyright_shield: isOriginalVoice ? seriesAntiCopyrightShield : (gen.form.anti_copyright_shield ?? true),
           watermark_enabled: gen.form.watermark_enabled ?? true,
-          watermark_x: gen.form.watermark_x ?? 60,
-          watermark_y: gen.form.watermark_y ?? 130,
+          watermark_x: gen.form.watermark_x ?? 12,
+          watermark_y: gen.form.watermark_y ?? 663,
           watermark_w: gen.form.watermark_w ?? 140,
-          watermark_opacity: gen.form.watermark_opacity ?? 0.85,
+          watermark_opacity: gen.form.watermark_opacity ?? 0.6,
         };
         const resp = await api<{ short: { id: string } }>('/shorts/', {
           method: 'POST',
@@ -3163,10 +3163,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
                             logoUrl={gen.options?.branding?.logo_url ?? undefined}
                             channelName={gen.options?.branding?.channel_title ?? 'My Channel'}
                             coords={{
-                              x: gen.form.watermark_x ?? 60,
-                              y: gen.form.watermark_y ?? 130,
+                              x: gen.form.watermark_x ?? 12,
+                              y: gen.form.watermark_y ?? 663,
                               w: gen.form.watermark_w ?? 140,
-                              opacity: gen.form.watermark_opacity ?? 0.85,
+                              opacity: gen.form.watermark_opacity ?? 0.6,
                             }}
                             onChange={(coords) => {
                               gen.setForm((prev) => ({

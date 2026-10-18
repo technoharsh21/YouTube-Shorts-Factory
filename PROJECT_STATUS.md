@@ -1,9 +1,27 @@
 # Project Status
 
 ## Current Phase
-Viral Retention Overhaul: Comedic Roasting, Curiosity Gaps & Replay Loops for All Modes — COMPLETE
+Automatic Default Channel Branding Watermark Across All Video Types — COMPLETE
 
 ## Current Task
+Automatic Default Channel Branding Watermark Across All Video Types — COMPLETE:
+1. **Universal Backend Default Pipeline (`shorts.py`)**:
+   - In `_h_render`, if `watermark_enabled` is omitted or `None`, automatically defaults to `True` whenever a channel logo exists (`storage/branding/logo.png`).
+   - Resolves placement coordinates from `storage/branding/branding.json` (`x: 12, y: 663, w: 140, opacity: 0.6`).
+2. **API Generation Options (`product_routes.py`)**:
+   - `GET /generation/config-options` returns `defaults.watermark_enabled = True` whenever `logo.png` is present.
+   - Populates `defaults.watermark_x`, `watermark_y`, `watermark_w`, `watermark_opacity` from `branding.json`.
+3. **Frontend Forms & Batch Generators (`generate-config.tsx`, `wizard.tsx`, `watermark-positioner.tsx`, `settings/page.tsx`)**:
+   - `DEFAULT_FORM` initializes `watermark_enabled: true` with coordinates `(12, 663)`.
+   - `buildConfig()` diffing explicitly sends `watermark_enabled: false` on manual opt-out, ensuring user intent is strictly respected.
+   - Batch generation in Episodic Series Studio and `WatermarkPositioner` props fall back to `12, 663`.
+   - Added `📍 Channel Default` preset button and updated reset button to `(x=12, y=663, w=140)`.
+4. **Verification**:
+   - Web typecheck clean (`tsc --noEmit`).
+   - Pytest suites `test_branding_watermark.py` (9/9) and `test_generation_config.py` (31/31) passed.
+   - Dev services (API, Worker, Web) restarted and running healthy.
+
+## Previous Tasks
 Comedic Roasting, Curiosity Hooks, Acoustic Background Life & Safe-Area Captions Across All Modes — COMPLETE:
 1. **Upgraded Prompt Registry Templates**:
    - `anime-recap-v1.md`, `generate-v3.md`, `viral-hook-v1.md`, `episodic-series-v1.md` upgraded to ban passive play-by-play summaries and enforce witty comedic reaction commentary, sarcastic roasts of bad character choices, and high-energy curiosity hooks.

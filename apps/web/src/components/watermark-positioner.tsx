@@ -57,6 +57,7 @@ export interface WatermarkPositionerProps {
 }
 
 const PRESETS = [
+  { label: 'Channel Default', x: 12, y: 663 },
   { label: 'Top-Left', x: 60, y: 130 },
   { label: 'Top-Right', x: 880, y: 130 },
   { label: 'Center', x: 470, y: 890 },
@@ -1721,7 +1722,7 @@ export function WatermarkPositioner({
         >
           <button
             type="button"
-            onClick={() => onChange({ x: 60, y: 130, w: 140, opacity })}
+            onClick={() => onChange({ x: 12, y: 663, w: 140, opacity })}
             disabled={!enabled}
             style={{
               fontSize: 11,
@@ -1733,7 +1734,7 @@ export function WatermarkPositioner({
               padding: 0,
             }}
           >
-            Reset to Standard (x=60, y=130, w=140)
+            Reset to Channel Default (x=12, y=663, w=140)
           </button>
 
           {onSaveDefault && (

@@ -175,10 +175,10 @@ const DEFAULT_FORM: FormState = {
   bg_window_y: 656,
   bg_window_w: 1080,
   bg_window_h: 608,
-  watermark_enabled: false,
+  watermark_enabled: true,
   watermark_opacity: 0.6,
-  watermark_x: 60,
-  watermark_y: 130,
+  watermark_x: 12,
+  watermark_y: 663,
   watermark_w: 140,
   hook_headline: '',
   hook_headline_duration_s: 0,
@@ -228,11 +228,11 @@ export function buildConfig(
   if (form.captions_enabled !== d.captions_enabled) cfg.captions_enabled = form.captions_enabled;
   if (form.watermark_enabled) {
     cfg.watermark_enabled = true;
-    cfg.watermark_opacity = form.watermark_opacity;
-    cfg.watermark_x = form.watermark_x;
-    cfg.watermark_y = form.watermark_y;
-    cfg.watermark_w = form.watermark_w;
-  } else if (d.watermark_enabled) {
+    cfg.watermark_opacity = form.watermark_opacity ?? 0.6;
+    cfg.watermark_x = form.watermark_x ?? 12;
+    cfg.watermark_y = form.watermark_y ?? 663;
+    cfg.watermark_w = form.watermark_w ?? 140;
+  } else {
     cfg.watermark_enabled = false;
   }
   if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
@@ -1068,8 +1068,8 @@ export function GenerateConfigFields({
       await api('/branding/logo/position', {
         method: 'POST',
         json: {
-          x: form.watermark_x ?? 60,
-          y: form.watermark_y ?? 130,
+          x: form.watermark_x ?? 12,
+          y: form.watermark_y ?? 663,
           w: form.watermark_w ?? 140,
           opacity: form.watermark_opacity ?? 0.6,
         },
@@ -1248,8 +1248,8 @@ export function GenerateConfigFields({
               }
               channelName={options?.branding?.channel_title || 'Harsh Gaming'}
               coords={{
-                x: form.watermark_x ?? 60,
-                y: form.watermark_y ?? 130,
+                x: form.watermark_x ?? 12,
+                y: form.watermark_y ?? 663,
                 w: form.watermark_w ?? 140,
                 opacity: form.watermark_opacity ?? 0.6,
               }}

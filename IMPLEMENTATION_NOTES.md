@@ -4,6 +4,24 @@ This file stores details needed by future coding agents.
 
 ## Current baseline
 
+## Automatic Default Channel Branding Watermark System (2026-10-18)
+
+- **Default Watermark Auto-Enforcement Precedence**:
+  1. Per-short request payload explicitly specifying `watermark_enabled: boolean`:
+     - If `true`: Logo is burned using coordinates provided or falling back to channel defaults.
+     - If `false`: Explicit opt-out. Logo is NOT burned.
+  2. Per-short request omitting `watermark_enabled` (or `None`):
+     - Evaluates `deps.settings.watermark_enabled or storage/branding/logo.png.is_file()`.
+     - When `storage/branding/logo.png` exists, automatically enables watermark rendering (`True`).
+  3. Coordinates Precedence:
+     - Form explicit coordinates $\rightarrow$ `storage/branding/branding.json` $\rightarrow$ settings/dataclass defaults (`x: 12, y: 663, w: 140, opacity: 0.6`).
+- **Minimal Config Diff & Opt-Out Invariant**:
+  - `buildConfig()` in `generate-config.tsx` diffs the UI form against defaults.
+  - When `form.watermark_enabled` is unchecked (`false`), it explicitly outputs `cfg.watermark_enabled = false` to guarantee the backend does not apply the omission fallback.
+- **Storage Locations**:
+  - Logo asset: `storage/branding/logo.png`
+  - Placement coordinates: `storage/branding/branding.json` (`{"x": 12, "y": 663, "w": 140, "opacity": 0.6}`)
+
 ## Universal Autopilot Review Routing & Centralized Release Workflow (2026-10-13)
 
 - **Review Queue State Contract**:

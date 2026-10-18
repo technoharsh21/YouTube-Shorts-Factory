@@ -487,8 +487,8 @@ def generation_config_options() -> dict[str, Any]:
             pass
 
     default_wm_op = float(b_cfg.get("opacity", s.watermark_opacity))
-    default_wm_x = int(b_cfg.get("x", getattr(s, "watermark_x", 60)))
-    default_wm_y = int(b_cfg.get("y", getattr(s, "watermark_y", 130)))
+    default_wm_x = int(b_cfg.get("x", getattr(s, "watermark_x", 12)))
+    default_wm_y = int(b_cfg.get("y", getattr(s, "watermark_y", 663)))
     default_wm_w = int(b_cfg.get("w", getattr(s, "watermark_width", 140)))
 
     return {
@@ -526,7 +526,7 @@ def generation_config_options() -> dict[str, Any]:
             "bg_window_y": s.bg_window_y if s.bg_window_y is not None else 656,
             "bg_window_w": s.bg_window_w if s.bg_window_w is not None else 1080,
             "bg_window_h": s.bg_window_h if s.bg_window_h is not None else 608,
-            "watermark_enabled": s.watermark_enabled,
+            "watermark_enabled": s.watermark_enabled or logo_file.is_file(),
             "watermark_opacity": default_wm_op,
             "watermark_x": default_wm_x,
             "watermark_y": default_wm_y,
