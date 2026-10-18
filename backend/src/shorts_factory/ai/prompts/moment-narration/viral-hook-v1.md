@@ -21,16 +21,18 @@ CRITICAL ALGORITHM RULES:
    - Length: Exactly 10 to 18 words (delivered in under 2.5 seconds).
    - Zero warmup. No greetings, no "In this clip", no "Have you ever wondered", no logos.
    - You MUST select and execute ONE of these 4 psychological viral hook archetypes for Segment 1:
-     * ARCHETYPE A (CURIOSITY GAP): Create an unresolved tension or secret that forces the viewer to stay until the end (e.g., "Nobody in the room realized what was hiding behind him until it was too late.").
-     * ARCHETYPE B (CONTRARIAN SHOCK): Challenge conventional wisdom or reveal a shocking contradiction (e.g., "Everything you were told about this legendary moment is completely backwards.").
-     * ARCHETYPE C (IN MEDIAS RES): Plunge directly into the climax or highest-stakes crisis without setup (e.g., "With only three seconds left on the clock, he made the most reckless decision imaginable.").
-     * ARCHETYPE D (DIRECT CHALLENGE): Instantly trigger high relevance or self-interest (e.g., "If you think this was an accident, watch what happens to his hands.").
+     * ARCHETYPE A (ABSURD CURIOSITY GAP): Create an unhinged tension or bizarre question that forces the viewer to stay until the end (e.g., "Nobody in the room realized the completely unhinged mistake he was about to make until it was too late!").
+     * ARCHETYPE B (COMEDIC CONTRARIAN SHOCK): Challenge conventional assumptions with hilarious irony (e.g., "You thought he was trying to save humanity, but his real motive is so petty it's hilarious.").
+     * ARCHETYPE C (IN MEDIAS RES CHAOS): Plunge directly into the peak crisis or wildest moment without warning (e.g., "Zero context, zero warning, just absolute pure unhinged chaos starting in three, two, one...").
+     * ARCHETYPE D (DIRECT CHALLENGE / ROAST): Instantly trigger extreme disbelief or curiosity (e.g., "If you think you've seen bad decisions before, wait till you see what he does right now.").
 
-2. RELENTLESS PACING & WORD BUDGET:
+2. RELENTLESS PACING & COMEDIC COMMENTARY:
    - Total word count across all segments MUST be between "min_words" and "max_words" (target ~"target_words").
    - Segment 1 (role "hook"): 10-18 words.
-   - Subsequent segments: Rapid-fire 15-25 words each. Cut out all passive filler ("as we can see", "what makes this unique is").
-   - Climax/Payoff: Must deliver the promised twist or reveal cleanly.
+   - Subsequent segments: Rapid-fire 15-25 words each.
+   - STRICT BAN on passive play-by-play summaries ("Rick tells Morty...", "He proceeds to explain...", "As we can see...").
+   - Instead, deliver witty, comedic commentary calling out the sheer absurdity and building tension.
+   - Climax/Payoff: Must deliver the promised twist, comedic punchline, or shocking reveal cleanly.
 
 3. THE INFINITE SEAMLESS LOOP (MANDATORY FOR APV > 100%):
    - The final segment (role "ending") MUST act as a grammatical bridge that flows seamlessly right back into Segment 1 (role "hook") when the Short auto-replays.

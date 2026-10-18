@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 #: Bump whenever any preset's effective configuration changes. The render
 #: fingerprint includes this so preset edits never silently reuse stale
 #: artifacts, and unchanged presets keep reusing existing renders.
-RENDER_PROFILE_VERSION = 1
+RENDER_PROFILE_VERSION = 2
 
 
 class RenderProfileError(ValueError):
@@ -218,7 +218,7 @@ class RenderProfile:
         the profile architecture.
         """
         return (self.name == "default_shorts"
-                and self.version == 1
+                and self.version in (1, RENDER_PROFILE_VERSION)
                 and self.layout in (LayoutName.CENTERED, LayoutName.SMART,
                                     LayoutName.BLURRED_BACKGROUND)
                 and self.caption_profile.bottom_margin_px == 480
@@ -289,9 +289,9 @@ _EPISODE_RECAP = RenderProfile(
         top_margin_px=144,
     ),
     audio_mix=AudioMix(
-        source_volume=0.0,
+        source_volume=0.18,
         narration_volume=1.0,
-        ducking=False,
+        ducking=True,
     ),
 )
 
@@ -300,11 +300,11 @@ _ANIME_RECAP = RenderProfile(
     layout=LayoutName.BLURRED_BACKGROUND,
     caption_profile=CaptionProfileRef(
         enabled=True,
-        bottom_margin_px=220,
+        bottom_margin_px=480,
         top_margin_px=144,
     ),
     audio_mix=AudioMix(
-        source_volume=0.08,
+        source_volume=0.18,
         narration_volume=1.0,
         ducking=True,
     ),
@@ -315,11 +315,11 @@ _VIRAL_HOOK = RenderProfile(
     layout=LayoutName.BLURRED_BACKGROUND,
     caption_profile=CaptionProfileRef(
         enabled=True,
-        bottom_margin_px=220,
+        bottom_margin_px=480,
         top_margin_px=144,
     ),
     audio_mix=AudioMix(
-        source_volume=0.10,
+        source_volume=0.20,
         narration_volume=1.0,
         ducking=True,
     ),
@@ -331,11 +331,11 @@ _STORY_DRAMA = RenderProfile(
     fps=24,
     caption_profile=CaptionProfileRef(
         enabled=True,
-        bottom_margin_px=220,
+        bottom_margin_px=480,
         top_margin_px=144,
     ),
     audio_mix=AudioMix(
-        source_volume=0.08,
+        source_volume=0.18,
         narration_volume=1.0,
         ducking=True,
     ),

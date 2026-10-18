@@ -1,9 +1,21 @@
 # Project Status
 
 ## Current Phase
-Royalty-Free BGM Engine & Anti-Copyright Dialogue Shield for Original Voice Shorts — COMPLETE
+Viral Retention Overhaul: Comedic Roasting, Curiosity Gaps & Replay Loops for All Modes — COMPLETE
 
 ## Current Task
+Comedic Roasting, Curiosity Hooks, Acoustic Background Life & Safe-Area Captions Across All Modes — COMPLETE:
+1. **Upgraded Prompt Registry Templates**:
+   - `anime-recap-v1.md`, `generate-v3.md`, `viral-hook-v1.md`, `episodic-series-v1.md` upgraded to ban passive play-by-play summaries and enforce witty comedic reaction commentary, sarcastic roasts of bad character choices, and high-energy curiosity hooks.
+   - Enforced mandatory infinite loop bridge ending on all narration templates to push APV > 110%.
+2. **Preset Render Profiles & Acoustic Life (`profile.py`)**:
+   - Bumped `RENDER_PROFILE_VERSION = 2`.
+   - Updated `_EPISODE_RECAP`, `_ANIME_RECAP`, `_VIRAL_HOOK`, and `_STORY_DRAMA` to keep `source_volume: 0.18 - 0.20` with dynamic sidechain ducking (so characters' voices, screams, and sound effects breathe in the background instead of dead silence).
+   - Enforced `bottom_margin_px = 480` across all presets so subtitles never collide with YouTube Shorts UI overlays.
+3. **Verification**:
+   - All 48 tests in `test_phase14_renderer.py` and 169 tests across phase 4/13 suites pass cleanly.
+   - Web UI typecheck completely clean (`tsc --noEmit`).
+   - Background servers (API, Worker, Web) running and verified healthy.
 Royalty-Free Background Music Catalog, AI Mood Matching & Anti-Copyright Dialogue Shield — COMPLETE:
 1. **🛡️ Anti-Copyright Dialogue Shield (`mix.py`, `generation.py`, `pipeline/shorts.py`, `wizard.tsx`, `generate-config.tsx`)**:
    - Built to protect creators from automated YouTube Content ID and copyright fingerprint strikes when rendering Original Voice clips:

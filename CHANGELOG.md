@@ -1,5 +1,33 @@
 # Changelog
 
+## Viral Retention Overhaul: Comedic Roasting, Curiosity Gaps & Replay Loops for All Modes (2026-10-16)
+
+- **Comprehensive Narrative Scripting Overhaul Across All Modes**:
+  - Upgraded prompt templates ([`anime-recap-v1.md`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md), [`generate-v3.md`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/ai/prompts/moment-narration/generate-v3.md), [`viral-hook-v1.md`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md), [`episodic-series-v1.md`](file:///home/web-lp-044/Documents/youtube-shorts-factory/backend/src/shorts_factory/ai/prompts/moment-narration/episodic-series-v1.md)):
+    - **Strict Ban on Boring Play-by-Play Synopsis**: Prohibited passive descriptions ("Rick tells Morty...", "This clip shows...", "In the beginning...", "Soon after...").
+    - **Comedic Roast & Witty Host Commentary**: Narrator now acts as a funny, fast-talking reaction co-host calling out bad decisions, highlighting comedic irony, and roasting absurd plot holes.
+    - **Absurd WTF Curiosity Hooks**: Enforces shock curiosity questions in the first 2.5 seconds (VVSA > 80%).
+    - **Mandatory Infinite Replay Loops**: Final segment concludes with an open grammatical half-clause bridging directly back into the opening hook upon auto-replay (driving APV > 110%).
+- **Render Profile & Acoustic Balancing Upgrade (`profile.py`)**:
+  - Bumped `RENDER_PROFILE_VERSION = 2`.
+  - **Acoustic Background Life**: Raised `source_volume` to `0.18 - 0.20` with dynamic sidechain ducking in `episode_recap`, `anime_recap`, `viral_hook`, and `story_drama` so character reactions, laughs, and sound effects remain subtly audible during narration rather than dead silence.
+  - **YouTube Vertical Safe Area**: Enforced `bottom_margin_px = 480` across all presets, preventing captions from colliding with YouTube Shorts title overlays, channel handles, and subscribe buttons.
+- **Verification & Test Suite**:
+  - Ran `test_phase14_renderer.py` (48/48 passed).
+  - Ran full suite `test_phase4_units.py`, `test_phase4_pipeline.py`, `test_phase4_api.py`, `test_phase13_routing.py` (169/169 passed).
+  - Web UI typecheck completely clean (`tsc --noEmit`).
+
+## Viral Dialogue Shorts Playbook & 10K-View Production Blueprint (2026-10-16)
+
+- **Production Performance Analysis & Reverse-Engineering**:
+  - Analyzed live channel metrics across 17 published Shorts on `@gamingharsh21`. Identified top performers [`BU7CPE7h2T0`](https://youtube.com/shorts/BU7CPE7h2T0) (9,909 views) and [`sLGL0vlGPpE`](https://youtube.com/shorts/sLGL0vlGPpE) (7,484 views).
+  - Extracted exact configuration parameters: `narration_preference: original_audio` (AI voiceover disabled), `category: popular_dialogue`, `source_audio_volume: 0.85`, `render_framing: centered`, `duration: 30.3s - 31.0s`, and curiosity-gap metadata.
+- **Created Comprehensive Guide & Flowchart (`docs/VIRAL_DIALOGUE_SHORTS_PLAYBOOK.md`)**:
+  - Step-by-step UI selection walkthrough covering every button, slider, and toggle in the Web UI.
+  - Mermaid end-to-end flowchart from single 20-minute episode ingest to YouTube auto-scheduling.
+  - Multi-clip extraction strategy for harvesting 5 to 8 viral moments from one source video.
+  - Pre-flight quality checklist.
+
 ## Royalty-Free BGM Engine & Anti-Copyright Dialogue Shield for Original Voice Shorts (2026-10-16)
 
 - **Anti-Copyright Dialogue Shield (`mix.py`, `generation.py`, `pipeline/shorts.py`, `wizard.tsx`, `generate-config.tsx`)**:
