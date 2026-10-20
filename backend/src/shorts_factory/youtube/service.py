@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
+import json
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -330,6 +331,42 @@ class YouTubeUploadService:
         token = self.get_access_token()
         return self.client.post_comment_thread(token, video_id, str(text).strip())
 
+    def sync_upload_status(self, upload_id: str) -> dict[str, Any]:
+        """Check live YouTube status for an upload. If the video was deleted on YouTube,
+        update the local database status so the local UI stays synchronized."""
+        record = self.upload_repo.get(upload_id)
+        if not record:
+            raise KeyError(f"upload {upload_id} not found")
+        vid = record.get("youtube_video_id")
+        if not vid or record.get("status") != "uploaded":
+            return self.upload_repo.get(upload_id) or record
+
+        token = self.get_access_token()
+        try:
+            status = self.client.get_video_status(token, vid)
+            if getattr(status, "upload_status", None) == "deleted":
+                self.upload_repo.set_status(
+                    upload_id, "failed",
+                    failure_reason="Video was deleted on YouTube",
+                    error_kind="deleted",
+                )
+        except Exception as exc:
+            err_msg = str(exc).lower()
+            if (
+                "no resource" in err_msg
+                or "not found" in err_msg
+                or "notfound" in err_msg
+                or "unknown video" in err_msg
+            ):
+                self.upload_repo.set_status(
+                    upload_id, "failed",
+                    failure_reason="Video was deleted on YouTube",
+                    error_kind="deleted",
+                )
+            else:
+                raise
+        return self.upload_repo.get(upload_id) or record
+
 
     # ------------------------------------------------------------------
     # Upload request (API → queue)
@@ -416,6 +453,46 @@ class YouTubeUploadService:
                 "fingerprint": fingerprint,
             }
 
+        # Guard against duplicate scene or duplicate title from suppressing channel reach
+        if not force:
+            cand_id = short.get("candidate_id")
+            source_id = short.get("source_id")
+            if cand_id and source_id:
+                from ..db.repos import CandidateRepository
+                cand = CandidateRepository(self.db).get(cand_id)
+                if cand:
+                    with self.db.connect() as conn:
+                        prev_scenes = conn.execute(
+                            """
+                            SELECT yu.id, yu.title, c.start_s, c.end_s
+                            FROM youtube_upload yu
+                            JOIN shorts s ON s.id = yu.short_id
+                            JOIN candidates c ON c.id = s.candidate_id
+                            WHERE yu.status = 'uploaded' AND (c.source_sha256 = ? OR s.source_id = ?) AND s.id != ?
+                            """,
+                            (cand.source_sha256, source_id, short_id),
+                        ).fetchall()
+                        for prev in prev_scenes:
+                            p_start = prev["start_s"]
+                            p_end = prev["end_s"]
+                            inter = max(0.0, min(cand.end_s, p_end) - max(cand.start_s, p_start))
+                            smaller = min(cand.end_s - cand.start_s, p_end - p_start)
+                            if smaller > 0 and (inter / smaller) >= 0.40:
+                                raise UploadNotAllowed([
+                                    f"Scene overlap ({int((inter / smaller) * 100)}%) with already uploaded YouTube video '{prev['title']}'. Repetitive scenes are suppressed by YouTube."
+                                ])
+
+            with self.db.connect() as conn:
+                dup_title = conn.execute(
+                    "SELECT yu.title FROM youtube_upload yu JOIN shorts s ON s.id = yu.short_id"
+                    " WHERE yu.status = 'uploaded' AND s.id != ? AND lower(trim(yu.title)) = lower(trim(?))",
+                    (short_id, metadata.title),
+                ).fetchone()
+                if dup_title:
+                    raise UploadNotAllowed([
+                        f"Title '{metadata.title}' has already been uploaded to YouTube. Duplicate titles are suppressed by YouTube."
+                    ])
+
         effective_made_for_kids = (
             self_declared_made_for_kids
             if self_declared_made_for_kids is not None
@@ -431,6 +508,18 @@ class YouTubeUploadService:
             self_declared_made_for_kids=effective_made_for_kids,
             video_checksum_sha256=checksum,
         )
+
+        # Auto-cancel any active schedule for this short to prevent duplicate publication
+        with contextlib.suppress(Exception):
+            active_sched = self.schedule_repo.find_active_for_short(short_id)
+            if active_sched:
+                self.schedule_repo.set_state(active_sched["id"], "cancelled")
+                log.info(
+                    "auto-cancelled active schedule %s for short %s because direct upload was requested",
+                    active_sched["id"],
+                    short_id,
+                )
+
         job_key = f"youtube:{record['id']}:video"
         with contextlib.suppress(ValueError):
             self.queue.enqueue(
@@ -522,6 +611,12 @@ class YouTubeUploadService:
                 f"short already has an active schedule "
                 f"(id {active['id']}, state {active['state']!r});"
                 f" cancel it before scheduling again")
+
+        # Deduplication guard: reject scheduling if already uploaded to YouTube
+        uploads = self.upload_repo.list_for_short(short_id)
+        if any(u.get("status") == "uploaded" and u.get("youtube_video_id") for u in uploads):
+            raise ScheduleConflictError(
+                "short has already been uploaded to YouTube; cannot schedule an already uploaded short")
 
         schedule = self.schedule_repo.create(
             short_id=short_id,
@@ -806,6 +901,21 @@ class YouTubeUploadService:
             "status": "uploaded",
             "youtube_video_id": yt_id,
         })
+
+        # Auto-cancel any active schedule for this short once upload is committed
+        record = self.upload_repo.get(upload_id)
+        if record and record.get("short_id"):
+            with contextlib.suppress(Exception):
+                active_sched = self.schedule_repo.find_active_for_short(record["short_id"])
+                if active_sched:
+                    self.schedule_repo.set_state(active_sched["id"], "cancelled")
+                    log.info(
+                        "auto-cancelled active schedule %s for short %s after direct upload %s succeeded",
+                        active_sched["id"],
+                        record["short_id"],
+                        upload_id,
+                    )
+
         self._enqueue_thumbnail(upload_id)
 
     # ------------------------------------------------------------------
@@ -973,6 +1083,28 @@ class YouTubeUploadService:
         short = short_repo.get(schedule["short_id"])
         if not short:
             raise ValueError(f"short {schedule['short_id']} not found")
+
+        # Deduplication guard: verify short has not already been uploaded directly
+        short_uploads = self.upload_repo.list_for_short(schedule["short_id"])
+        already_uploaded = next(
+            (u for u in short_uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")),
+            None,
+        )
+        if already_uploaded:
+            log.warning(
+                "schedule upload %s skipped: short %s was already uploaded to YouTube as %s",
+                schedule["id"],
+                schedule["short_id"],
+                already_uploaded["youtube_video_id"],
+            )
+            with contextlib.suppress(Exception):
+                self.schedule_repo.set_state(schedule["id"], "cancelled")
+            queue.complete(job.id, {
+                "schedule_id": schedule["id"],
+                "skipped": True,
+                "reason": f"short already uploaded directly as {already_uploaded['youtube_video_id']}",
+            })
+            return
 
         # Version lock: reject if the scheduled version is no longer current.
         version_meta = (short.get("meta") or {}).get("version") or {}

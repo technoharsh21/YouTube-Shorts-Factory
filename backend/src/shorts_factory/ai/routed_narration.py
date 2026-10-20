@@ -198,6 +198,19 @@ def generate_narration_routed(
                     f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
                     f"target {target_words} words) — expand the narrative commentary "
                     "across more segments to cover the full duration")
+            if collected.segments:
+                last_seg = collected.segments[-1]
+                last_text = last_seg.text.strip()
+                if last_text.endswith(("...", "…")):
+                    errors.append(
+                        f"the final segment ({last_seg.segment_id}) must be a complete sentence "
+                        "and must not trail off with ellipses (...) — provide a complete final punchline or closing line"
+                    )
+                elif any(last_text.lower().endswith(w) for w in (" that", " of", " because", " which is why", " and", " with")):
+                    errors.append(
+                        f"the final segment ({last_seg.segment_id}) ends on an unfinished half-clause "
+                        f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
+                    )
             last_errors = errors
             if not errors:
                 break
@@ -225,12 +238,18 @@ def generate_narration_routed(
 
     # Normalize: recompute word counts
     norm_segments: list[NarrationSegment] = []
-    for raw_seg in collected.segments:
-        words = count_words(raw_seg.text)
+    for i, raw_seg in enumerate(collected.segments):
+        cleaned_text = raw_seg.text.strip()
+        if i == len(collected.segments) - 1:
+            while cleaned_text.endswith((".", "…")):
+                cleaned_text = cleaned_text.rstrip(".…").strip()
+            if cleaned_text and not cleaned_text.endswith(("!", "?", ".")):
+                cleaned_text += "."
+        words = count_words(cleaned_text)
         norm_segments.append(
             NarrationSegment(
                 segment_id=raw_seg.segment_id,
-                text=raw_seg.text,
+                text=cleaned_text,
                 role=raw_seg.role,
                 relative_start_s=0.0,
                 relative_end_s=0.0,

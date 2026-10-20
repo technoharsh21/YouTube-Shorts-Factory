@@ -1,5 +1,237 @@
 # Changelog
 
+## Elimination of Dead Video Tails & Narration Pacing Synchronization (2026-10-20)
+
+- **Elimination of Dead Video Tails After Narration Completes (`pipeline/shorts.py`)**:
+  - Resolved issue where videos continued playing with dead background footage for 4–11 seconds after AI voiceover narration had already concluded.
+  - In `_get_effective_recap_duration`: for any narrated Short (`tts_dur_s > 0`), the video duration now directly synchronizes to `round(tts_dur_s + 0.4, 3)` (bounded by available source media `max_avail_s`).
+  - Removed `max(candidate.duration_s, needed_narration_s)` which previously forced videos to play to the candidate's full duration even when narration had finished much earlier.
+  - For un-narrated shorts (`narration_preference == 'original_audio'` or no TTS), preserves the full `candidate.duration_s` for original scene dialogue.
+- **Narration Word Budget & Speech Rate Natural Alignment (`narration/generate.py`, `pipeline/shorts.py`)**:
+  - Calibrated `target_word_budget()` to natural duration scaling (`round((candidate.duration_s - 0.6) * (wpm / 60.0))`), removing artificial 0.90 reduction factor and excessive headroom subtraction so narration smoothly and naturally fills the full candidate moment.
+  - Adjusted Piper TTS speed for viral hooks to natural energetic pacing (`eff_length_scale = 0.95`, `eff_sentence_silence = 0.10s`), preventing rushed audio that finished prematurely.
+- **Clean Project Workspace**:
+  - Cleared all 8 previous shorts with dead video tails from Project `75093f538af5443e9f0578d64a064c17` and reset candidate moments to clean `ranked` state, ready for fresh generation.
+
+## Interactive 9:16 Canvas Overlay Selection, 1-Button Delete & Quick Restore (2026-10-20)
+
+- **Interactive Selection & 1-Button Deletion on 9:16 Canvas (`watermark-positioner.tsx`)**:
+  - Implemented click-to-select interaction for all four draggable video overlay elements on the phone frame:
+    1. **Logo Watermark** (`logo`)
+    2. **Viral Hook Title Banner** (`hook`)
+    3. **Episodic Series Badge** (`badge`, e.g. `[PART 1]`)
+    4. **Karaoke Subtitles / Captions Block** (`caption`)
+  - Added dedicated **Selection & Delete Action Bar** directly above the 9:16 canvas showing live selection state and an active red `🗑️ Delete` button.
+  - Added floating contextual mini pill tags above each active selected overlay containing element type tag and mini `🗑️ Delete` button.
+  - Added keyboard shortcuts: `Delete` / `Backspace` to delete currently selected element, `Escape` to deselect.
+  - Added canvas backdrop click-to-deselect (`ref={canvasRef}`) with `e.stopPropagation()` on all draggable overlay containers.
+- **Quick-Restore Action Pills & Active Selection Inspector (`watermark-positioner.tsx`)**:
+  - Added dynamic **Quick Restore Pills** beneath the canvas (`+ Logo`, `+ Title`, `+ Part 1`, `+ Subtitles`) that appear when any element is deleted or disabled, enabling instantaneous one-click restoration.
+  - Added **Active Selection Inspector Card** in the right control panel displaying the selected element's coordinates (X, Y, Width) and a red `🗑️ Delete Selected` button.
+- **Workflow & Form State Synchronization (`generate-config.tsx`, `wizard.tsx`)**:
+  - Wired `onDeleteLogo`, `onDeleteHookHeadline`, `onAddHookHeadline`, `captionEnabled`, `onToggleCaptionEnabled`, `onDeleteCaption`, `onDeleteSeriesBadge`, `onAddSeriesBadge` across `<WatermarkPositioner />` in both `generate-config.tsx` and episodic series studio in `wizard.tsx`.
+  - Added `seriesBadgeDisabled` and `seriesHookDisabled` state tracking in `wizard.tsx`, allowing users to selectively omit badges or hook titles when creating episodic batch shorts while retaining full drag-and-drop and restore functionality.
+- **Clean Project 2 Video State**:
+  - Removed old short videos, audio tracks, and subtitles for Project 2 and reset candidate moments to clean `ranked` state, ready for new short generation.
+
+## Transcript Speech Completion & Video Truncation Resolution (2026-10-20)
+
+- **Preserve Full Scene Dialogue for Clips & Moments (`pipeline/shorts.py`)**:
+  - Resolved video scene truncation bug in `_get_effective_recap_duration`: clips, moments, and viral hooks (`generation_method != "episode_recap"`) now preserve the full candidate scene duration (`candidate.duration_s`), ensuring scene dialogue, reactions, and comedic punchlines play out completely rather than being truncated early when voiceover completes.
+  - Episode Recaps retain dynamic duration bounding (`round(tts_dur_s + 0.4, 3)`) to eliminate non-voice silent video tails across synthetic montages.
+  - Added source boundary bounding so if neural TTS speech takes slightly longer than candidate duration, duration automatically extends up to source video availability, preventing mid-word speech clipping.
+  - Added multi-shot montage proportional scaling (`abs(eff_duration_s - total_orig_s) > 0.35`) in `_h_render` for bidirectional duration adjustments.
+- **Neural TTS Voiceover Headroom & Speed Synchronization (`narration/generate.py`, `pipeline/shorts.py`)**:
+  - Updated `word_budget()` and `target_word_budget()` with a ~1.5s to 1.8s safety buffer (`candidate.duration_s - 1.5`), ensuring AI voiceover finishes comfortably before the video window ends.
+  - Updated `recommended_segment_count()` to recommend balanced 15–20 word segments for <= 35s moments.
+  - In `_h_tts`, enabled energetic pacing (`eff_length_scale = 0.88`, `eff_sentence_silence = 0.10s`) for `viral_hook` styles, synchronizing Piper synthesis speed with the ~165–175 WPM timing calculation.
+- **Complete Sentences & Elimination of Dangling Ellipses (`prompts/`, `narration/generate.py`, `ai/routed_narration.py`)**:
+  - Revised Rule 3 in `viral-hook-v1.md`, `karma-downfall-v1.md`, `suspense-mystery-v1.md`, `anime-recap-v1.md`, and `generate-v3.md`: strictly mandated that the final segment must deliver a complete, grammatically sound sentence/punchline. Forbade open half-clauses and trailing ellipses (`...`).
+  - Added validation checks in `generate.py` and `routed_narration.py` rejecting trailing ellipses (`...`, `…`) and dangling conjunctions/prepositions (`that`, `of`, `because`, etc.).
+  - Added defensive normalization to clean any trailing ellipses on segments into properly punctuated sentences.
+- **Unit Testing**:
+  - Added comprehensive test suite `backend/tests/test_speech_cutoff_fixes.py` verifying full scene dialogue preservation on moments, speech extension on long voiceover, silent tail trimming on recaps, and word budgeting headroom.
+  - Updated `backend/tests/test_generation_config.py` verifying both recap and moment duration behaviors.
+
+- **YouTube Direct & Schedule Mutual Deduplication (`youtube/service.py`, `worker/main.py`)**:
+  - Implemented automatic mutual cancellation between direct uploads and scheduled releases. When direct upload is requested or completed for a short, any pending/active schedules for that short are automatically transitioned to `cancelled`.
+  - Added duplicate upload guards in `request_schedule()`: rejects attempts to schedule a short that is already marked `uploaded` with a YouTube video ID.
+  - Added schedule execution and poller safeguards in `worker/main.py` and `_do_schedule_upload()`: before enqueueing or uploading an overdue schedule, verifies whether the short already has a completed upload, safely cancelling the redundant schedule and skipping duplicate video publication.
+- **YouTube Live Deletion & Synchronization Engine (`youtube/service.py`, `api/youtube_routes.py`, `db/repos.py`)**:
+  - Added `sync_upload_status()` service method querying YouTube Data API for live video resource status.
+  - Handled external video deletions on YouTube Studio (`videos.list returned no resource` / 404): updates the local record status to `failed` with `error_kind='deleted'`, keeping the local dashboard and short views strictly synchronized with YouTube reality.
+  - Updated `UPLOAD_TRANSITIONS` in `db/repos.py` to allow transition `'uploaded' -> 'failed'` for externally deleted resources.
+  - Added API endpoints `POST /shorts/{short_id}/youtube/sync` and `POST /youtube/uploads/{upload_id}/sync`.
+- **UI "Sync YouTube" Integration (`apps/web/src/app/shorts/[id]/client.tsx`)**:
+  - Added a `🔄 Sync YouTube` button in the Step 3 Publish to YouTube panel header to trigger live status reconciliation with the channel at any time.
+- **Reconciliation of Duplicate Uploads**:
+  - Cleaned up orphan duplicate schedule and upload records (`xLihHIQ7y50`) resulting from the previous overdue schedule collision, preserving the single valid active YouTube upload (`loA2YAvNzYw`).
+- **Comprehensive Unit Testing**:
+  - Added `backend/tests/test_youtube_dedup.py` testing schedule prevention on uploaded shorts, direct upload auto-cancellation of active schedules, poller suppression of redundant overdue schedules, and live deletion detection via `sync_upload_status()`.
+
+
+## Short Creation Duplicate Deduplication & Candidate Collision Fix (2026-10-19)
+
+- **Creation & Review Dedup Scoping (`api/routes.py`, `candidates/dedup.py`)**:
+  - Fixed `POST /shorts/` and `POST /shorts/{id}/review/approve` inadvertently comparing new short creation candidates against unrendered candidates within the same project.
+  - Set `include_ranked_candidates=False` by default in `get_existing_scene_ranges()` and filtered deduplication checks to strictly existing shorts (`s.short_id != ""`) that are completed or uploaded to YouTube.
+  - Required `include_ranked_candidates and resolved_sha256 and current_project_id` when querying candidates, ensuring candidates from the current project are never treated as existing scenes.
+- **Transcript Dialogue Similarity & Stop-Word Filtering (`candidates/dedup.py`)**:
+  - Implemented comprehensive `STOP_WORDS` set and stop-word filtering in `normalize_text_tokens(..., filter_stops=True)`.
+  - Refined `transcript_text_similarity()`: now filters high-frequency English stop words (`oh, boy, here, go, you, have`) before computing token overlap, and applies Jaccard thresholding when one text sample is significantly shorter than the other.
+  - Prevented false-positive collisions across completely distinct scenes (e.g. 184s scene vs 445s scene dropped from 57% false match to 6%).
+  - Clarified deduplication rejection reason formatting so empty short IDs are never emitted.
+- **Unit Test Coverage**:
+  - Added comprehensive test suite `backend/tests/test_creation_dedup.py` testing candidate creation against empty shorts, candidate-against-candidate cross-project isolation, and stop-word filtered dialogue matching.
+
+
+## Multi-Timeline Sectioning & Exclusion Crop Engine (2026-10-19)
+
+- **Multi-Timeline Sectioning Engine (`candidates/requirements.py`)**:
+  - Implemented `TimelineCut` pydantic model with interval validation (`end_s > start_s`, non-negative) and optional user labels.
+  - Implemented `normalize_timeline_cuts()`: automatically merges legacy `intro_skip_s > 0` (as `[0, intro_skip_s]`) and `outro_skip_s > 0` (as `[D - outro_skip_s, D]`) with any arbitrary timeline exclusion cuts, collapses overlapping intervals, and guarantees $O(N \log N)$ clean non-overlapping exclusion ranges.
+  - Added `timeline_cuts: list[TimelineCut]` to `ShortRequirements`, `GenerationConfig`, `EpisodeRecapCreate`, and `BatchPackRequest`.
+- **Candidate Discovery & Window Snapping Guard (`candidates/windows.py`)**:
+  - Enhanced `WindowConfig` to parse and normalize timeline cuts against source duration.
+  - Excluded transcript segments falling within any cut from scoring and word counts.
+  - Window generation logic checks each candidate span: skips any window that would cross a cut boundary, and clamps speech-boundary snapping away from excluded intervals, ensuring candidate moments never include theme songs, mid-episode ads, or credits.
+- **Story Recap & Production Pack Montage Exclusion (`candidates/recap.py`, `batch/pack.py`)**:
+  - Excluded scenes and transcript dialogue falling inside any cut interval from recap narration generation and visual montage selection.
+  - Pinned `eff_start_s` and `eff_end_s` story bounds to active non-cut ranges, preserving cold open prologues and post-credit scenes while omitting mid-intro themes and outro sequences.
+  - In `batch/pack.py` and `autopilot/orchestrator.py`, passed `timeline_cuts` seamlessly through batch generation and autopilot recipes.
+- **Interactive Visual Timeline Component (`apps/web/src/components/timeline-section-editor.tsx`)**:
+  - Built full interactive visual timeline editor featuring:
+    - `MM:SS` duration parsing and formatting.
+    - Proportional horizontal timeline bar visualizing kept story content (green) and exclusion cuts (striped red pattern).
+    - One-click presets: `+ Mid-Intro (01:30 - 03:00)`, `+ Start Intro (00:00 - 01:30)`, `+ Outro Credits (Last 90s)`, and `+ Mid-Ad (11:00 - 11:45)`.
+    - Detailed list of active cuts with custom labeling, duration indicators, and instant removal.
+    - Custom cut input with start/end time validation.
+- **Live Video Crop Preview & Scrubbing Engine (`api/routes.py`, `timeline-section-editor.tsx`)**:
+  - Implemented `GET /sources/{source_id}/media/video` route streaming the source video MP4 with byte-range support for browser seeking.
+  - Added live embedded `<video>` player inside `TimelineSectionEditor` featuring:
+    - Real-time timecounter (`MM:SS.s` precision).
+    - Stepper controls (`-5s`, `-1s`, `Play/Pause`, `+1s`, `+5s`) and speed selectors (`1x`, `1.5x`, `2x`) for frame-by-frame inspection.
+    - One-click `Set Start` and `Set End` buttons capturing the video player's current timestamp directly into cut input fields.
+    - Interactive scrubbable timeline bar with live yellow playhead needle, hover time tooltip, and instant click-to-seek.
+    - `▶ Jump Start` and `▶ Jump End` preview buttons on each active cut in the list.
+- **Frontend Integration Across All Creation Workflows (`apps/web`)**:
+  - Integrated `TimelineSectionEditor` into `apps/web/src/components/generate-config.tsx` with two-way sync to form configuration.
+  - Integrated `TimelineSectionEditor` across all 4 modes in `apps/web/src/components/wizard.tsx` (Episodic Series, Story Recap, Omni-Production Pack, and Moments Discovery), replacing rigid scalar skip inputs while maintaining backward compatibility with legacy `intro_skip_s` and `outro_skip_s`.
+
+
+## Complete Project & Media Data Purge (2026-10-19)
+
+- **Comprehensive Project & Processing Data Reset**:
+  - Purged all 22 historical test and generation projects and their cascading dependencies from `storage/shorts_factory.db`:
+    - `projects`: 22 rows deleted
+    - `source_videos`: 22 rows deleted
+    - `candidates`: 839 rows deleted
+    - `candidate_runs`: 24 rows deleted
+    - `ai_jobs`: 90 rows deleted
+    - `shorts`: 88 rows deleted
+    - `artifacts`: 615 rows deleted
+    - `jobs`: 1,534 rows deleted
+    - `job_attempts`: 1,577 rows deleted
+    - `short_batch`: 3 rows deleted
+    - `short_batch_item`: 46 rows deleted
+    - `youtube_upload`: 24 rows deleted
+    - `youtube_schedule`: 72 rows deleted
+  - Cleaned all project directories under `storage/media/projects/`, reclaiming 4.2 GB of disk space (reduced from 4.2 GB to 4.0 KB).
+  - Executed SQLite `VACUUM;` compacting database file size from 7.5 MB down to 368 KB.
+  - Successfully verified `PRAGMA foreign_key_check;` with 0 integrity violations.
+  - **Preserved Core Credentials & Configuration**:
+    - Preserved `youtube_connection` (Harsh Gaming channel connection intact).
+    - Preserved `storage/secrets/youtube.key` (token encryption key).
+    - Preserved `storage/branding/` (branding logo and configuration).
+    - Preserved `storage/media/music/` (stock background music assets).
+
+## Cross-Project Candidate Dedup, Dialogue Transcript Matching & Review Approval Gate (2026-10-19)
+
+- **Transcript Text / Dialogue Matching Engine (`dedup.py`)**:
+  - Implemented `normalize_text_tokens()` and `transcript_text_similarity()` calculating token containment and Jaccard overlap on spoken dialogue text.
+  - Enhanced `candidate_overlaps_scene()` and `check_candidate_scene_overlap()` to evaluate both temporal overlap ($\ge 40\%$) and dialogue transcript similarity ($\ge 50\%$). Timing shifts (e.g. 1–3s offset or window hop) can no longer bypass duplicate detection if the underlying dialogue matches.
+  - Added `text: str`, `is_approved: bool`, and `project_id: str` to `ExistingSceneRange`.
+- **Cross-Project Candidate Ranking Deduplication (`pipeline/candidates.py`, `dedup.py`)**:
+  - Upgraded `get_existing_scene_ranges()` to query candidates with `status IN ('selected', 'ranked')` in other projects matching the same `source_sha256`.
+  - In `handle_deduplicate` and `handle_rank`, passed `current_project_id=run.get("project_id")` and `include_ranked_candidates=True`. Candidates in a new project covering scenes already selected/ranked in another project are marked `status="duplicate"` and excluded from ranking/selection.
+- **Review Approval Gate (`api/routes.py`, `api/schemas.py`)**:
+  - Added `force: bool = Field(default=False)` to `ReviewApproveRequest`.
+  - In `POST /shorts/{id}/review/approve`: Before approving a short, checks whether its candidate scene overlaps temporally ($\ge 40\%$) or by transcript dialogue ($\ge 50\%$) with any already approved short (`is_approved == True`) or uploaded video (`is_uploaded == True`) from the same video SHA-256. If a duplicate is found and `not body.force`, rejects with HTTP 409 Conflict.
+- **Autopilot Episode Pre-Checks & Multi-Type Mutual Exclusion (`autopilot/scanner.py`, `orchestrator.py`)**:
+  - In `scanner.py`: Cross-references DB history using filename, storage path, and source SHA-256. If all configured short types (Hindi recap, English recap, action clips, comedy clips, dialogue punchlines) are completed, marks `already_processed=True, status="completed"`, preventing re-analysis or duplicate queueing.
+  - In `orchestrator.py`: Runs intra-run window deduplication (`suppress_overlapping`), cross-project candidate suppression, and maintains `used_scenes` across types so Action Clips, Comedy Clips, and Dialogue Punchlines select mutually exclusive, non-overlapping scenes and distinct dialogues.
+- **Batch Pack Candidate Mutual Exclusion (`batch/pack.py`)**:
+  - Maintains `used_pack_scenes` as clips are allocated across Hindi moments, English moments, Dialogues, and Teasers to maximize scene diversity.
+- **Testing & Verification**:
+  - Expanded `backend/tests/test_creation_dedup.py` to 9 comprehensive tests covering transcript text matching, cross-project candidate suppression, review approval gate rejection with HTTP 409, and autopilot scanner pre-checks.
+  - Passed 212 tests across touched test suites with zero failures. Web typecheck clean.
+
+## Creation-Time Duplicate Content Prevention & Cross-Project Dedup Architecture (2026-10-19)
+
+- **Creation-Time Scene Duplicate Suppression Engine (`dedup.py`)**:
+  - Implemented `get_existing_scene_ranges()` to query all existing completed/in-progress shorts and uploaded YouTube videos across projects using unified `(c.source_sha256 = :sha OR sv.sha256 = :sha OR s.source_id = :source_id)`.
+  - Implemented `check_candidate_scene_overlap()` and `candidate_overlaps_scene()` testing for temporal containment / IoU $\ge 40\%$.
+  - Implemented `suppress_previously_created_candidates()` marking overlapping candidates as `status="duplicate"` with detailed provenance in `rejection_reason` (`previously_created_scene: overlaps X% with short/uploaded video Y`).
+- **Candidate Pipeline Deduplication (`pipeline/candidates.py`)**:
+  - Pre-AI evaluation suppression: In `handle_deduplicate`, marks candidates that overlap with existing scenes as `duplicate` before AI evaluation, reducing AI token spend and compute cost.
+  - Pre-ranking & selection gate: In `handle_rank`, re-evaluates candidates against existing scenes so that candidates overlapping previously created or uploaded scenes are never assigned `status="selected"` or `status="ranked"`.
+- **Omni-Production Pack Dedup & Disjoint Moment Allocation (`batch/pack.py`)**:
+  - Filters out candidates overlapping with previously created/uploaded scenes before moments/dialogue/teaser selection.
+  - Enforces intra-pack disjoint scene selection: Hindi moments and English moments select non-overlapping slices of the candidate pool (`(hindi_count + idx) % len(selected_moments)`), ensuring the pack never produces identical scenes across Hindi and English highlight formats.
+  - Popular dialogues and promo teasers prioritize candidates not already allocated in moments.
+- **Autopilot & Batch Selection Dedup (`autopilot/orchestrator.py`, `batch/pipeline.py`)**:
+  - Suppresses duplicate scenes in autopilot clip generation and batch diversity selection against `get_existing_scene_ranges()`.
+- **Single Short Creation Guard (`api/routes.py`, `api/schemas.py`)**:
+  - Added `force: bool = False` to `ShortCreate`.
+  - In `POST /shorts/`, rejects candidates overlapping $\ge 40\%$ with previously created completed shorts or uploaded YouTube videos with HTTP 409 Conflict unless `force=True`.
+- **Cross-Project Source SHA-256 Upload & Auto-Scheduler Hardening (`auto_scheduler.py`, `service.py`)**:
+  - Upgraded SQL queries in both `auto_scheduler.py` and `service.py` to match `c.source_sha256 = :sha256 OR s.source_id = :source_id`, guaranteeing cross-project duplicate detection at upload time.
+- **Testing & Verification**:
+  - Added `backend/tests/test_creation_dedup.py` with 4 comprehensive tests (temporal overlap metrics, candidate suppression, cross-project existing scene queries, and HTTP 409 creation guard). All 4 passed.
+  - Full suite of 152 tests passed across touched modules with zero regressions. Web typecheck clean.
+
+## YouTube Shorts Feed Retention Recovery & Anti-Suppression Architecture (2026-10-19)
+
+- **Cross-Upload Temporal Scene Deduplication**:
+  - Implemented cross-upload temporal scene overlap detection in `auto_scheduler.py` (`get_ready_unprocessed_shorts`) and `service.py` (`request_upload`).
+  - Automatically identifies if a proposed Short overlaps (temporal IoU / containment >= 40%) with an already published YouTube video from the same source file.
+  - Halts duplicate scene cuts from being repeatedly published to YouTube, directly eliminating the duplicate content suppression penalty that dropped new video impressions to 0.
+- **Upload Spacing & Anti-Burst Protection**:
+  - Increased `min_gap_between_immediate_uploads_s` in `PublishingSlotConfig` to 7200 seconds (2 hours).
+  - Enforced single-upload immediate execution with remaining deficits scheduled across future peak slots (`publishAt`), preventing 4-video simultaneous burst uploads.
+- **Audience Language & Metadata Alignment**:
+  - In `metadata_builder.py`, added automated language badge prefixing (`[Hindi]` / `[Hindi Recap]`) for Hindi audio tracks so viewers and searchers know the audio language, eliminating immediate swipe-away disconnects.
+  - Guaranteed that all auto-generated YouTube Short titles end with `#shorts` within the 100-character ceiling.
+  - Added title deduplication to prevent identical titles from being uploaded multiple times across days.
+- **Duration Normalization & Dialogue Audio Defaults**:
+  - Reduced default recap duration from 75s to 50s in `schemas.py`, ensuring all recaps stay strictly under the 60-second native Shorts carousel threshold.
+  - Capped moment max durations in `pack.py` at 58.0s.
+  - Enabled English moments to preserve original character voices (`original_audio`) when requested or dialogue-rich, restoring the viral formula that yielded 13.4k views on earlier clips.
+- **Verification**:
+  - Full test suite passed (63/63 tests passing across auto_scheduler, metadata_builder, phase 8 pipeline, production pack, and recap modules).
+
+## Step 2 Dynamic Production Style Scoping and Configuration Deduplication (2026-10-18)
+
+- **Granular Configuration Field Visibility Props (`generate-config.tsx`)**:
+  - Added visibility controls (`showFraming`, `showNarration`, `showTone`, `showAudio`, `allowOriginalVoice`, `showShield`) to `PanelProps` and `<GenerateConfigFields>`.
+  - Conditioned fieldsets for Video Framing, Narration TTS, Tone / Archetype, Audio & Voice Mode, and Anti-Copyright Dialogue Shield to render only when requested by the active workflow.
+- **Deduplication of Creation Step 2 Controls (`wizard.tsx`)**:
+  - Removed duplicate Episodic Series configuration blocks (deleted lines 2375–2547 and cleaned lines 1618–1725).
+  - Consolidated all Episodic Series controls (discovery mode, target parts, min/max length, skip intro/outro, voice mode, dialogue shield, and BGM volume) into a single unified top card.
+  - Linked `seriesVoiceMode`, `seriesBgmVolume`, and `seriesAntiCopyrightShield` state handlers to update `gen.setForm` directly, keeping batch generation and single-short generation states 100% in sync.
+- **Context-Aware Dynamic Scoping by Production Style**:
+  - **Episodic Series (`series`)**: Displays dedicated top series card with audio controls; bottom panel scopes strictly to `Framing & Channel Branding` (`showNarration={false}`, `showAudio={false}`), eliminating duplicate voice/audio/shield sliders.
+  - **Story Recap (`recap`)**: Dynamic legend `Framing, Narrator Voice & Audio Mixing`; hides Original Audio and Dialogue Shield (`allowOriginalVoice={false}`, `showShield={false}`, `showTone={false}`) since recap is dedicated to full AI narration over muted source audio.
+  - **Omni-Pack (`pack`)**: Scopes bottom panel strictly to `Framing & Channel Branding`; hides single-language voice controls that conflict with pack's multi-voice Hindi/English engine.
+  - **Curated Moments (`viral_hook`, `story_drama`, `anime_recap`)**: Hides redundant tone selector (`showTone={false}`) and displays dialogue shield only when `original_audio` is selected.
+- **Watermark & Overlay Positioner Cleanup (`watermark-positioner.tsx`)**:
+  - Removed redundant "OVERLAY ELEMENTS FREE PLACEMENT" sliders card (Top Hook Banner, Series Badge, Subtitles Y sliders).
+  - Streamlined UI by keeping direct 9:16 canvas drag-and-drop as the primary interface for repositioning overlay text/subtitles, while keeping logo dimensions, opacity, zoom controls, presets, and default buttons intact.
+- **Testing & Verification**:
+  - Web TypeScript compilation clean (`tsc --noEmit`).
+  - Pytest suites `test_branding_watermark.py` and `test_generation_config.py` passed (40/40 passed).
+  - Verified API, Worker, and Web services healthy.
+
 ## Automatic Default Channel Branding Watermark Across All Video Types (2026-10-18)
 
 - **Universal Default Watermark Enablement**:

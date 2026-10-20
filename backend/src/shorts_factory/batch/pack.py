@@ -19,6 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from ..api.schemas import PackShortItem, ProductionPackCreate, ProductionPackResponse
+from ..candidates.dedup import (
+    ExistingSceneRange,
+    check_candidate_scene_overlap,
+    get_existing_scene_ranges,
+    suppress_previously_created_candidates,
+)
 from ..candidates.model import Candidate
 from ..candidates.recap import generate_episode_recap_candidate
 from ..candidates.requirements import ShortRequirements
@@ -113,6 +119,7 @@ def build_production_pack(
         "mode": "production_pack",
         "intro_skip_s": req.intro_skip_s,
         "outro_skip_s": req.outro_skip_s,
+        "timeline_cuts": [c.model_dump() for c in getattr(req, "timeline_cuts", [])],
     }
     run = run_repo.create(
         source_id=source_id,
@@ -124,11 +131,13 @@ def build_production_pack(
     run_id = run["id"]
 
     # 2. Extract and score candidate windows for moments
+    cuts = getattr(req, "timeline_cuts", [])
     w_cfg = WindowConfig(
         min_duration_s=15.0,
         max_duration_s=60.0,
         intro_skip_s=req.intro_skip_s,
         outro_skip_s=req.outro_skip_s,
+        timeline_cuts=cuts,
     )
     windows = generate_windows(transcript, scenes, w_cfg)
     short_req = ShortRequirements(
@@ -136,6 +145,7 @@ def build_production_pack(
         max_duration_s=60.0,
         intro_skip_s=req.intro_skip_s,
         outro_skip_s=req.outro_skip_s,
+        timeline_cuts=cuts,
     )
 
     scored_candidates: list[Candidate] = []
@@ -162,28 +172,52 @@ def build_production_pack(
         c.status = "scored"
         scored_candidates.append(c)
 
+    # Creation-time deduplication against previously created/uploaded scenes
+    existing_scenes = get_existing_scene_ranges(
+        db,
+        source_id=source_id,
+        source_sha256=src.sha256,
+    )
+    if existing_scenes:
+        suppress_previously_created_candidates(
+            scored_candidates, existing_scenes, threshold=0.40
+        )
+
     cand_repo.insert_many(scored_candidates)
     run_repo.set_status(run_id, "completed")
     run_repo.set_counts(run_id, {"total": len(scored_candidates), "scored": len(scored_candidates)})
 
-    # Select diverse top moments
-    max_moment_count = max(req.hindi_moments_count, req.english_moments_count)
+    # Filter out duplicate candidates for moments selection
+    available_candidates = [c for c in scored_candidates if c.status != "duplicate"]
+    if not available_candidates and scored_candidates:
+        available_candidates = scored_candidates
+
+    # Select diverse top moments across both Hindi and English
+    total_moments_count = req.hindi_moments_count + req.english_moments_count
     sel_cfg = BatchSelectionConfig(iou_threshold=0.25, scene_reuse_penalty=0.15)
     cand_map = {c.candidate_id: c for c in scored_candidates}
     selected_moments: list[Candidate] = []
-    if scored_candidates:
+    if available_candidates:
         sel_result = select_diverse_candidates(
-            scored_candidates, max_moment_count, sel_cfg
+            available_candidates, total_moments_count, sel_cfg
         )
         selected_moments = [
             cand_map[item.candidate_id]
             for item in sel_result.selected
             if item.candidate_id in cand_map
         ]
-    if len(selected_moments) < max_moment_count and scored_candidates:
+    if len(selected_moments) < total_moments_count and available_candidates:
+        selected_ids = {c.candidate_id for c in selected_moments}
+        for c in available_candidates:
+            if len(selected_moments) >= total_moments_count:
+                break
+            if c.candidate_id not in selected_ids:
+                selected_moments.append(c)
+                selected_ids.add(c.candidate_id)
+    if len(selected_moments) < total_moments_count and scored_candidates:
         selected_ids = {c.candidate_id for c in selected_moments}
         for c in scored_candidates:
-            if len(selected_moments) >= max_moment_count:
+            if len(selected_moments) >= total_moments_count:
                 break
             if c.candidate_id not in selected_ids:
                 selected_moments.append(c)
@@ -191,11 +225,26 @@ def build_production_pack(
 
     created_shorts: list[dict[str, Any]] = []
     pack_items: list[PackShortItem] = []
+    used_pack_scenes: list[ExistingSceneRange] = list(existing_scenes)
+    used_cand_ids: set[str] = set()
 
     # 3. Create Hindi Moments
     if req.include_hindi_moments:
         for idx in range(min(req.hindi_moments_count, len(selected_moments))):
             cand = selected_moments[idx]
+            used_cand_ids.add(cand.candidate_id)
+            used_pack_scenes.append(
+                ExistingSceneRange(
+                    short_id=f"pack_{cand.candidate_id}",
+                    source_id=source_id,
+                    source_sha256=src.sha256 or "",
+                    candidate_id=cand.candidate_id,
+                    start_s=cand.start_s,
+                    end_s=cand.end_s,
+                    status="selected",
+                    text=cand.text,
+                )
+            )
             g_cfg = GenerationConfig(
                 render_framing=req.render_framing,
                 render_encoder=req.render_encoder,
@@ -204,7 +253,7 @@ def build_production_pack(
                 narration_voice=hindi_voice,
                 speech_rate=1.12,
                 min_duration_s=cand.duration_s,
-                max_duration_s=min(180.0, cand.duration_s + 5.0),
+                max_duration_s=min(58.0, cand.duration_s + 5.0),
             )
             reqs = {
                 "language": "hi",
@@ -236,24 +285,61 @@ def build_production_pack(
                 )
             )
 
-    # 4. Create English Moments
+    # 4. Create English Moments (guaranteed disjoint non-overlapping scenes from Hindi moments)
     if req.include_english_moments:
-        for idx in range(min(req.english_moments_count, len(selected_moments))):
-            cand = selected_moments[idx]
+        eng_offset = req.hindi_moments_count if req.include_hindi_moments else 0
+        for idx in range(req.english_moments_count):
+            target_idx = eng_offset + idx
+            cand = None
+            if target_idx < len(selected_moments) and selected_moments[target_idx].candidate_id not in used_cand_ids:
+                c = selected_moments[target_idx]
+                is_ov, _, _ = check_candidate_scene_overlap(
+                    c.start_s, c.end_s, used_pack_scenes, threshold=0.35, cand_text=c.text, text_threshold=0.50
+                )
+                if not is_ov:
+                    cand = c
+            if cand is None:
+                for c in available_candidates:
+                    if c.candidate_id in used_cand_ids:
+                        continue
+                    is_ov, _, _ = check_candidate_scene_overlap(
+                        c.start_s, c.end_s, used_pack_scenes, threshold=0.35, cand_text=c.text, text_threshold=0.50
+                    )
+                    if not is_ov:
+                        cand = c
+                        break
+            if cand is None:
+                cand = selected_moments[(req.hindi_moments_count + idx) % len(selected_moments)]
+            used_cand_ids.add(cand.candidate_id)
+            used_pack_scenes.append(
+                ExistingSceneRange(
+                    short_id=f"pack_{cand.candidate_id}",
+                    source_id=source_id,
+                    source_sha256=src.sha256 or "",
+                    candidate_id=cand.candidate_id,
+                    start_s=cand.start_s,
+                    end_s=cand.end_s,
+                    status="selected",
+                    text=cand.text,
+                )
+            )
+            use_orig = (getattr(req, "narration_preference", "any") == "original_audio")
             g_cfg = GenerationConfig(
                 render_framing=req.render_framing,
                 render_encoder=req.render_encoder,
                 captions_enabled=req.captions_enabled,
                 output_language="en",
-                narration_voice=english_voice,
+                narration_voice=english_voice if not use_orig else None,
                 speech_rate=1.08,
+                source_audio_volume=0.85 if use_orig else 0.20,
+                narration_audio_volume=0.0 if use_orig else 1.0,
                 min_duration_s=cand.duration_s,
-                max_duration_s=min(180.0, cand.duration_s + 5.0),
+                max_duration_s=min(58.0, cand.duration_s + 5.0),
             )
             reqs = {
                 "language": "en",
                 "output_language": "en",
-                "narration_preference": "narrated",
+                "narration_preference": "original_audio" if use_orig else "narrated",
                 "intro_skip_s": req.intro_skip_s,
                 "outro_skip_s": req.outro_skip_s,
                 "category": "english_moment",
@@ -292,6 +378,7 @@ def build_production_pack(
             target_duration_s=req.recap_duration_s,
             intro_skip_s=req.intro_skip_s,
             outro_skip_s=req.outro_skip_s,
+            timeline_cuts=cuts,
         )
         cand_repo.insert_many([recap_cand])
 
@@ -382,6 +469,7 @@ def build_production_pack(
             )
 
     # 6. Popular Dialogues (Dialogue-dense windows with preserved original audio)
+    dialogue_pool: list[Candidate] = []
     if req.include_popular_dialogues and scored_candidates:
         # Sort by speech rate and word count / dialogue density
         dialogue_candidates = sorted(
@@ -393,8 +481,37 @@ def build_production_pack(
             ),
             reverse=True,
         )
-        for idx in range(min(req.dialogues_count, len(dialogue_candidates))):
-            cand = dialogue_candidates[idx]
+        for c in dialogue_candidates:
+            if c.status == "duplicate" or c.candidate_id in used_cand_ids:
+                continue
+            is_ov, _, _ = check_candidate_scene_overlap(
+                c.start_s, c.end_s, used_pack_scenes, threshold=0.35, cand_text=c.text, text_threshold=0.50
+            )
+            if not is_ov:
+                dialogue_pool.append(c)
+                used_cand_ids.add(c.candidate_id)
+                used_pack_scenes.append(
+                    ExistingSceneRange(
+                        short_id=f"pack_{c.candidate_id}",
+                        source_id=source_id,
+                        source_sha256=src.sha256 or "",
+                        candidate_id=c.candidate_id,
+                        start_s=c.start_s,
+                        end_s=c.end_s,
+                        status="selected",
+                        text=c.text,
+                    )
+                )
+                if len(dialogue_pool) >= req.dialogues_count:
+                    break
+        if len(dialogue_pool) < req.dialogues_count:
+            for c in dialogue_candidates:
+                if c.candidate_id not in [d.candidate_id for d in dialogue_pool]:
+                    dialogue_pool.append(c)
+                if len(dialogue_pool) >= req.dialogues_count:
+                    break
+        for idx in range(min(req.dialogues_count, len(dialogue_pool))):
+            cand = dialogue_pool[idx]
             g_cfg = GenerationConfig(
                 render_framing=req.render_framing,
                 render_encoder=req.render_encoder,
@@ -403,7 +520,7 @@ def build_production_pack(
                 narration_audio_volume=0.20,
                 tone="dialogue punchline, preserved audio with punchline subtitle emphasis",
                 min_duration_s=cand.duration_s,
-                max_duration_s=min(180.0, cand.duration_s + 5.0),
+                max_duration_s=min(58.0, cand.duration_s + 5.0),
             )
             reqs = {
                 "narration_preference": "original_audio",
@@ -445,8 +562,38 @@ def build_production_pack(
             ),
             reverse=True,
         )
-        for idx in range(min(req.teasers_count, len(teaser_candidates))):
-            cand = teaser_candidates[idx]
+        teaser_pool: list[Candidate] = []
+        for c in teaser_candidates:
+            if c.status == "duplicate" or c.candidate_id in used_cand_ids:
+                continue
+            is_ov, _, _ = check_candidate_scene_overlap(
+                c.start_s, c.end_s, used_pack_scenes, threshold=0.35, cand_text=c.text, text_threshold=0.50
+            )
+            if not is_ov:
+                teaser_pool.append(c)
+                used_cand_ids.add(c.candidate_id)
+                used_pack_scenes.append(
+                    ExistingSceneRange(
+                        short_id=f"pack_{c.candidate_id}",
+                        source_id=source_id,
+                        source_sha256=src.sha256 or "",
+                        candidate_id=c.candidate_id,
+                        start_s=c.start_s,
+                        end_s=c.end_s,
+                        status="selected",
+                        text=c.text,
+                    )
+                )
+                if len(teaser_pool) >= req.teasers_count:
+                    break
+        if len(teaser_pool) < req.teasers_count:
+            for c in teaser_candidates:
+                if c.candidate_id not in [t.candidate_id for t in teaser_pool]:
+                    teaser_pool.append(c)
+                if len(teaser_pool) >= req.teasers_count:
+                    break
+        for idx in range(min(req.teasers_count, len(teaser_pool))):
+            cand = teaser_pool[idx]
             g_cfg = GenerationConfig(
                 render_framing=req.render_framing,
                 render_encoder=req.render_encoder,

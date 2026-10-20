@@ -261,13 +261,28 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
     return None
 
 
+def _is_recap_short(short: dict[str, Any], candidate: Candidate) -> bool:
+    short_meta = short.get("meta") or {}
+    gen_cfg = _generation_config(short)
+    return bool(
+        candidate.generation_method == "episode_recap"
+        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+        or short_meta.get("preset") in ("episode_recap", "anime_recap")
+        or short_meta.get("production_style") in ("anime_recap", "story_explainer")
+        or short_meta.get("generation_method") == "episode_recap"
+    )
+
+
 def _get_effective_recap_duration(
     short: dict[str, Any], candidate: Candidate, deps: ShortDeps
 ) -> float:
     """Adapt the Short duration to the real narration audio + 0.4s buffer when narration exists.
 
-    Eliminates non-voice silent video tails when narration completes early.
-    For un-narrated shorts (original audio only or no TTS), returns the full candidate duration.
+    - When voiceover narration exists (TTS audio): adapts video length to the real narration
+      duration + 0.4s buffer, eliminating dead background video running after narration completes,
+      while allowing video to extend slightly if narration speech needs more time (bounded by source media).
+    - When un-narrated (original audio only or no TTS): preserves full candidate scene duration.
     """
     tts_dur_s: float | None = None
     if short.get("tts_fingerprint"):
@@ -282,8 +297,23 @@ def _get_effective_recap_duration(
             except Exception:
                 tts_dur_s = None
 
+    # Calculate max duration available from source media
+    max_avail_s = candidate.duration_s + 5.0
+    source_repo = getattr(deps, "sources", None)
+    if source_repo and hasattr(source_repo, "get"):
+        src_rec = source_repo.get(short.get("source_id", ""))
+        src_dur = getattr(src_rec, "duration_s", None)
+        if src_dur is None and isinstance(src_rec, dict):
+            src_dur = src_rec.get("duration_s")
+        if src_dur:
+            rem_source = float(src_dur) - candidate.start_s
+            if rem_source > 0:
+                max_avail_s = min(rem_source, candidate.duration_s + 5.0)
+
     if tts_dur_s is not None and tts_dur_s > 0:
-        return min(candidate.duration_s, round(tts_dur_s + 0.4, 3))
+        needed_narration_s = round(tts_dur_s + 0.4, 3)
+        return min(max_avail_s, needed_narration_s)
+
     return candidate.duration_s
 
 
@@ -746,15 +776,30 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         return
 
     tts_adapter = make_tts(deps.settings.tts_provider)
+    candidate = _candidate(short["candidate_id"], deps)
     short_meta = short.get("meta") or {}
     gen_cfg = _generation_config(short)
     is_recap = (
         gen_cfg.get("preset") in ("episode_recap", "anime_recap")
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
         or short_meta.get("generation_method") == "episode_recap"
+        or candidate.generation_method == "episode_recap"
     )
-    eff_length_scale = 0.80 if is_recap else deps.settings.piper_length_scale
-    eff_sentence_silence = 0.08 if is_recap else deps.settings.piper_sentence_silence
+    is_viral_hook = (
+        candidate.generation_method == "viral_hook"
+        or gen_cfg.get("preset") in ("viral_hook", "viral")
+        or gen_cfg.get("production_style") in ("viral_hook", "viral")
+        or (short.get("requirements") or {}).get("tone", "").lower() in ("viral_hook", "viral", "hook")
+    )
+    if is_recap:
+        eff_length_scale = 0.80
+        eff_sentence_silence = 0.08
+    elif is_viral_hook:
+        eff_length_scale = 0.95
+        eff_sentence_silence = 0.10
+    else:
+        eff_length_scale = deps.settings.piper_length_scale
+        eff_sentence_silence = deps.settings.piper_sentence_silence
 
     cfg = TTSConfig(
         provider=deps.settings.tts_provider,
@@ -1514,9 +1559,9 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 for sp in director_plan.shots
             ]
             eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
-            if shot_specs and eff_duration_s < candidate.duration_s - 0.35:
+            if shot_specs:
                 total_orig_s = sum(s.end_s - s.start_s for s in shot_specs)
-                if total_orig_s > 0:
+                if total_orig_s > 0 and abs(eff_duration_s - total_orig_s) > 0.35:
                     scale = eff_duration_s / total_orig_s
                     shot_specs = [
                         ShotRenderSpec(

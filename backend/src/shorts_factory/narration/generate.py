@@ -55,11 +55,9 @@ class NarrationOutcome:
 def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
     """Max words that still fit the window at the fastest admissible TTS rate.
 
-    Mirrors what ``timing.apply_timing`` will try before raising — the prompt
-    states this budget AND the validation loop enforces it, so an overlong
-    script is retried with feedback instead of failing at the timing stage.
+    Mirrors what ``timing.apply_timing`` will try before raising.
     """
-    return math.ceil(candidate.duration_s * max_words_per_minute / 60.0)
+    return math.floor(candidate.duration_s * max_words_per_minute / 60.0)
 
 
 def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
@@ -67,26 +65,27 @@ def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     if candidate.duration_s < 15.0:
         return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
     if candidate.duration_s < 45.0:
-        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.40))
-    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.45))
+        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.35))
+    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.40))
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
-    """Target word count for continuous, full-duration narration (~95% of window)."""
-    return max(10, round(candidate.duration_s * (words_per_minute / 60.0) * 0.95))
+    """Target word count for continuous narration naturally covering the moment."""
+    effective_dur = max(5.0, candidate.duration_s - 0.6)
+    return max(10, round(effective_dur * (words_per_minute / 60.0)))
 
 
 def recommended_segment_count(duration_s: float) -> str:
     """Recommended segment count based on moment duration."""
     if duration_s <= 35.0:
-        return "3 to 4 segments (each 20-25 words)"
+        return "3 to 4 segments (each 18-24 words)"
     if duration_s <= 65.0:
-        return "5 to 6 segments (each 24-30 words)"
+        return "4 to 6 segments (each 20-25 words)"
     if duration_s <= 85.0:
-        return "7 to 8 segments (each 24-30 words)"
+        return "6 to 8 segments (each 20-25 words)"
     if duration_s <= 110.0:
-        return "9 to 11 segments (each 25-32 words)"
-    return "11 to 14 segments (each 25-35 words)"
+        return "8 to 10 segments (each 22-26 words)"
+    return "10 to 13 segments (each 22-28 words)"
 
 
 def _build_payload(
@@ -275,6 +274,19 @@ def generate_narration(
                 f"target {target_words} words) — expand the narrative commentary "
                 "across more segments to cover the full duration"
             )
+        if collected.segments:
+            last_seg = collected.segments[-1]
+            last_text = last_seg.text.strip()
+            if last_text.endswith(("...", "…")):
+                errors.append(
+                    f"the final segment ({last_seg.segment_id}) must be a complete sentence "
+                    "and must not trail off with ellipses (...) — provide a complete final punchline or closing line"
+                )
+            elif any(last_text.lower().endswith(w) for w in (" that", " of", " because", " which is why", " and", " with")):
+                errors.append(
+                    f"the final segment ({last_seg.segment_id}) ends on an unfinished half-clause "
+                    f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
+                )
         last_errors = errors
         if not errors:
             break
@@ -297,12 +309,18 @@ def generate_narration(
 
     # Normalize: recompute word counts, discard any timing the model invented.
     norm_segments: list[NarrationSegment] = []
-    for raw_seg in collected.segments:
-        words = count_words(raw_seg.text)
+    for i, raw_seg in enumerate(collected.segments):
+        cleaned_text = raw_seg.text.strip()
+        if i == len(collected.segments) - 1:
+            while cleaned_text.endswith((".", "…")):
+                cleaned_text = cleaned_text.rstrip(".…").strip()
+            if cleaned_text and not cleaned_text.endswith(("!", "?", ".")):
+                cleaned_text += "."
+        words = count_words(cleaned_text)
         norm_segments.append(
             NarrationSegment(
                 segment_id=raw_seg.segment_id,
-                text=raw_seg.text,
+                text=cleaned_text,
                 role=raw_seg.role,
                 relative_start_s=0.0,
                 relative_end_s=0.0,

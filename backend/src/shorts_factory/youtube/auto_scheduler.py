@@ -70,10 +70,10 @@ class PublishingSlotConfig(BaseModel):
         description="Interleave Hindi/English recaps and action moments across consecutive slots",
     )
     min_gap_between_immediate_uploads_s: int = Field(
-        default=180,
+        default=7200,
         ge=30,
-        le=3600,
-        description="Safe delay gap (seconds) between sequential catch-up uploads",
+        le=86400,
+        description="Safe delay gap (seconds) between sequential catch-up uploads (default 2 hours to avoid spam flags)",
     )
 
 
@@ -445,6 +445,20 @@ class YouTubeAutoScheduler:
         short_repo = ShortRepository(self.db)
         candidates: list[dict[str, Any]] = []
 
+        # Cross-upload scene overlap check to prevent YouTube duplicate content suppression
+        uploaded_scenes: list[dict[str, Any]] = []
+        with self.db.connect() as conn:
+            uploaded_rows = conn.execute(
+                """
+                SELECT s.source_id, COALESCE(c.source_sha256, '') AS source_sha256, c.start_s, c.end_s, yu.title
+                FROM youtube_upload yu
+                JOIN shorts s ON s.id = yu.short_id
+                JOIN candidates c ON c.id = s.candidate_id
+                WHERE yu.status = 'uploaded'
+                """
+            ).fetchall()
+            uploaded_scenes = [dict(row) for row in uploaded_rows]
+
         for r in rows:
             short_id = str(r["id"])
             # Check if active schedule exists
@@ -458,8 +472,38 @@ class YouTubeAutoScheduler:
                 continue
 
             short = short_repo.get(short_id)
-            if short:
-                candidates.append(short)
+            if not short:
+                continue
+
+            # Prevent uploading overlapping scenes from the same source video (across all projects)
+            cand_id = short.get("candidate_id")
+            source_id = short.get("source_id")
+            is_dup_scene = False
+            if cand_id and source_id and uploaded_scenes:
+                from ..db.repos import CandidateRepository
+                cand = CandidateRepository(self.db).get(cand_id)
+                if cand:
+                    for prev in uploaded_scenes:
+                        matches_source = (
+                            (prev.get("source_sha256") and prev.get("source_sha256") == cand.source_sha256)
+                            or prev.get("source_id") == source_id
+                        )
+                        if matches_source:
+                            p_start = prev["start_s"]
+                            p_end = prev["end_s"]
+                            inter = max(0.0, min(cand.end_s, p_end) - max(cand.start_s, p_start))
+                            smaller = min(cand.end_s - cand.start_s, p_end - p_start)
+                            if smaller > 0 and (inter / smaller) >= 0.40:
+                                log.info(
+                                    "skipping short %s: covers scene [%.1f-%.1f] overlapping %.1f%% with already uploaded YouTube video '%s'",
+                                    short_id, cand.start_s, cand.end_s, (inter / smaller) * 100, prev.get("title")
+                                )
+                                is_dup_scene = True
+                                break
+            if is_dup_scene:
+                continue
+
+            candidates.append(short)
             if len(candidates) >= limit:
                 break
 

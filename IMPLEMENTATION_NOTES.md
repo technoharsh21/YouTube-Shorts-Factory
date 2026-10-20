@@ -4,6 +4,116 @@ This file stores details needed by future coding agents.
 
 ## Current baseline
 
+## Transcript Speech Completion & Video Truncation Resolution (2026-10-20)
+
+- **Effective Recap vs Moment Duration Calculation (`pipeline/shorts.py`)**:
+  - `_is_recap_short(short, candidate)` helper inspects `candidate.generation_method`, `short_meta`, and `generation_config` for `"episode_recap"`, `"anime_recap"`, or `"story_explainer"`.
+  - `_get_effective_recap_duration`:
+    - For episode recaps (`is_recap == True`): returns `min(max_avail_s, round(tts_dur_s + 0.4, 3))` to eliminate non-voice silent video tails across synthetic montages.
+    - For moments / clips / viral hooks (`is_recap == False`): returns `min(max_avail_s, max(candidate.duration_s, needed_narration_s))`. Preserves the full candidate scene duration (`candidate.duration_s`) so character dialogue and action are never cut short.
+    - If TTS speech slightly exceeds candidate duration, extends duration up to available source video length (`source.duration_s - candidate.start_s`), preventing mid-word speech clipping.
+  - Multi-shot montage scaling in `_h_render`: scales shot specs when `abs(eff_duration_s - total_orig_s) > 0.35`.
+- **Narration Word Budget Headroom & TTS Speed Synchronization (`narration/generate.py`, `pipeline/shorts.py`)**:
+  - In `word_budget()`: `effective_dur = max(5.0, candidate.duration_s - 1.5)`. Max words at 180 WPM for a 30s window drops from 90 to 85 words.
+  - In `target_word_budget()`: `effective_dur = max(5.0, candidate.duration_s - 1.8)`. Target words at 160 WPM for a 30s window is ~68 words, providing comfortable breathing room.
+  - In `_h_tts`: for `viral_hook` styles, sets `eff_length_scale = 0.88` and `eff_sentence_silence = 0.10s`, ensuring Piper synthesis speed matches the ~165–175 WPM timing assumption.
+- **Complete Ending Sentences & Ellipses Guard (`prompts/`, `narration/generate.py`, `ai/routed_narration.py`)**:
+  - Updated Rule 3 in `viral-hook-v1.md`, `karma-downfall-v1.md`, `suspense-mystery-v1.md`, `anime-recap-v1.md`, and `generate-v3.md`: strictly mandates complete grammatical sentences delivering a punchline, reveal, or conclusion. Forbids open half-clauses or trailing ellipses (`...`).
+  - Validation loops in `generate.py` and `routed_narration.py` check if the last segment ends with `...`, `…`, or dangling conjunctions/prepositions (`that`, `of`, `because`, etc.) and request an immediate rewrite.
+  - Normalization strips trailing ellipses and ensures proper terminating sentence punctuation (`!`, `?`, `.`).
+
+
+## Cross-Project Candidate Dedup, Dialogue Transcript Matching & Review Approval Gate (2026-10-19)
+
+- **Transcript Text / Dialogue Matching Math (`shorts_factory/candidates/dedup.py`)**:
+  - `normalize_text_tokens(text: str) -> list[str]`: Strips punctuation, lowercases, extracts tokens with `len >= 2`.
+  - `transcript_text_similarity(text_a, text_b) -> float`: Evaluates containment `inter / min(len_a, len_b)` and Jaccard `inter / (len_a + len_b - inter)`. Returns 0.0 if token length < 4 or intersection < 3 tokens.
+  - `candidate_overlaps_scene(start_s, end_s, p_start, p_end, threshold=0.40, cand_text="", scene_text="", text_threshold=0.50)`: Returns `True` if either temporal metric $\ge 0.40$ OR transcript text similarity $\ge 0.50$.
+- **Cross-Project Candidate Retrieval (`get_existing_scene_ranges`)**:
+  - `include_ranked_candidates=True` and `current_project_id=...` parameter support.
+  - Queries `candidates` table where `source_sha256 = :sha AND status IN ('selected', 'ranked') AND c.project_id != :current_project_id`.
+  - In `pipeline/candidates.py` (`handle_deduplicate` and `handle_rank`), passing `current_project_id=run.get("project_id")` ensures candidates chosen/ranked in Project A are automatically suppressed with `previously_created_scene: overlaps X% with candidate Y (project Z)` in Project B.
+- **Review Approval Gate (`api/routes.py`, `ReviewApproveRequest`)**:
+  - In `approve_short`: Loads the candidate. Queries `get_existing_scene_ranges` for approved shorts (`is_approved == True`) and uploaded videos (`is_uploaded == True`) for that video SHA-256.
+  - If temporal overlap $\ge 40\%$ or dialogue transcript similarity $\ge 50\%$, halts approval with HTTP 409 Conflict: `Duplicate content approval blocked: short scene [X - Y] overlaps/matches (Z%) with approved short / uploaded video ... Pass force=true to override`.
+  - Reviewers can explicitly override using `ReviewApproveRequest(..., force=True)`.
+- **Autopilot Episode Pre-Checks & Multi-Type Mutual Exclusion (`autopilot/scanner.py`, `orchestrator.py`)**:
+  - `scan_episodes_directory` matches existing shorts across all project imports using filename, storage path, and source video SHA-256. If all configured short types are completed, marks `already_processed=True, status="completed"`, preventing re-analysis or duplicate queueing.
+  - `on_episode_analysis_completed`:
+    1. Runs intra-run window deduplication (`suppress_overlapping`) to collapse overlapping sliding windows.
+    2. Runs cross-project suppression against `get_existing_scene_ranges`.
+    3. Maintains `used_scenes` across clip types so Action Clips, Comedy Clips, and Dialogue Punchlines select mutually exclusive, non-overlapping scenes and distinct dialogues.
+
+## Creation-Time Duplicate Content Prevention & Cross-Project Dedup Architecture (2026-10-19)
+
+- **Centralized Existing Scene Retrieval (`shorts_factory/candidates/dedup.py`)**:
+  - `get_existing_scene_ranges(db, *, source_id=None, source_sha256=None, exclude_short_id=None)`:
+    Queries `shorts` and `youtube_upload`, joining `candidates` and `source_videos`.
+    Matches on `(c.source_sha256 = :sha256 OR sv.sha256 = :sha256 OR s.source_id = :source_id)`.
+    Returns `ExistingSceneRange(short_id, source_id, source_sha256, candidate_id, start_s, end_s, status, title, is_uploaded)`.
+    Shorts with `status NOT IN ('failed', 'cancelled')` OR `yu.status = 'uploaded'` are included.
+- **Overlap Math & Suppression Function**:
+  - `candidate_overlaps_scene(start_s, end_s, p_start, p_end, threshold=0.40)` computes:
+    `inter = max(0.0, min(end_s, p_end) - max(start_s, p_start))`
+    `containment = inter / min(dur_a, dur_b)`
+    `iou = inter / union`
+    `overlaps = max(containment, iou) >= threshold`
+  - `suppress_previously_created_candidates(candidates, existing_scenes, threshold=0.40)` mutates candidate in-place:
+    Sets `c.status = "duplicate"` and `c.rejection_reason = "previously_created_scene: overlaps X% with short/uploaded video Y ('title')"`.
+- **Pipeline Integration (`pipeline/candidates.py`)**:
+  - In `handle_deduplicate`: Invokes suppression before AI evaluation, so duplicate candidates never incur AI costs.
+  - In `handle_rank`: Re-invokes suppression before `ranking.rank_candidates` so no duplicate candidate is ever assigned `status="selected"` or `status="ranked"`.
+- **Pack Allocation Invariants (`batch/pack.py`)**:
+  - Moment candidates overlapping existing scenes are excluded from `available_candidates`.
+  - Disjoint selection across languages: Hindi moments and English moments pick offset indices `(hindi_count + idx) % len(selected_moments)` so that different language highlights in the same pack do not repeat the same scene.
+  - Popular dialogues and promo teasers exclude candidate IDs already assigned to moments.
+- **Single Short Endpoint Protection (`api/routes.py`)**:
+  - `POST /shorts/` validates candidate scene against `get_existing_scene_ranges`.
+  - If overlapping $\ge 40\%$ with a completed short or uploaded YouTube video and `body.force` is false, returns HTTP 409 Conflict with descriptive guidance.
+  - Passing `force=true` permits explicit intentional recreation.
+- **Upload & Scheduler Protection Hardened (`auto_scheduler.py`, `service.py`)**:
+  - Both queries now join `c.source_sha256 = ? OR s.source_id = ?`, catching duplicate scenes across projects.
+
+## YouTube Shorts Feed Retention Recovery & Anti-Suppression Architecture (2026-10-19)
+
+- **Cross-Upload Temporal Deduplication Mechanics (`auto_scheduler.py` & `service.py`)**:
+  - `get_ready_unprocessed_shorts` now joins `youtube_upload` with `candidates` to retrieve `start_s` and `end_s` of all videos already marked `status='uploaded'` for the current source video.
+  - Computes `containment = inter / min(cand_dur, prev_dur)` and `iou = inter / union`.
+  - Any proposed candidate with `containment >= 0.40` is automatically skipped as a repetitive duplicate scene.
+  - `request_upload()` enforces an identical database gate: attempts to upload a candidate overlapping an already uploaded scene from the same source file will raise `UploadNotAllowed` unless explicitly forced.
+- **Title Deduplication & SEO Alignment (`metadata_builder.py`)**:
+  - Exact duplicate titles already uploaded to the channel are detected prior to insertion. Auto-titles append `(Scene Cut) #shorts` to differentiate cuts.
+  - All auto-generated titles strictly end with ` #shorts` and are capped at 100 characters.
+  - When `language in ("hi", "hindi")`, `metadata_builder` prepends `[Hindi]` / `[Hindi Recap]` if not present in the title and enriches tags with `#hindishorts` and Hindi discovery keywords.
+- **Upload Spacing Protection**:
+  - `PublishingSlotConfig.min_gap_between_immediate_uploads_s` defaults to 7200 seconds (2 hours).
+  - Deficit catchup sequentially assigns future slots with `publishAt` rather than dumping multiple public uploads in rapid succession.
+- **Shorts Duration Ceiling Normalization (`schemas.py` & `pack.py`)**:
+  - `recap_duration_s` and `duration_s` in `schemas.py` default to 50.0s (bounded between 20.0s and 180.0s).
+  - `pack.py` moment candidate durations clamp `max_duration_s` to `min(58.0, cand.duration_s + 5.0)`.
+  - When `narration_preference == "original_audio"`, moments maintain `source_audio_volume=0.85` and `narration_audio_volume=0.0`, preserving original show dialogue.
+
+## Step 2 Dynamic Production Style Scoping and Configuration Deduplication (2026-10-18)
+
+- **Dynamic Visibility Contract on `GenerateConfigFields` (`generate-config.tsx`)**:
+  - `showFraming?: boolean` (default `true`): Controls vertical crop mode and channel logo watermark overlay fields.
+  - `showNarration?: boolean` (default `true`): Controls TTS language selection, narrator voice model (Webelight / Kokoro / Edge TTS), speech speed, and pitch.
+  - `showTone?: boolean` (default `true`): Controls story archetype / tone selection dropdown.
+  - `showAudio?: boolean` (default `true`): Controls audio mixing mode (Source Only / Source + Voice / Voice + BGM / Voice Only), source volume, narrator volume, BGM track selection, and BGM volume.
+  - `allowOriginalVoice?: boolean` (default `true`): When `false`, suppresses the `'original_audio'` option from the narration preference radio group.
+  - `showShield?: boolean` (default `true`): Controls the Anti-Copyright Dialogue Shield checkbox (180Hz–4kHz bandpass, 1.008x micro-tempo shift, dynamic sidechain ducking). Conditionally shown when `form.narration_preference === 'original_audio'`.
+- **Deduplication Invariants (`wizard.tsx`)**:
+  - Previously, `wizard.tsx` rendered the Episodic Series duration and part controls twice: once near line 1618 (partial) and again near line 2375 (full).
+  - In addition, `<GenerateConfigFields>` was rendered unconditionally at the bottom, repeating the voice mode, BGM slider, and dialogue shield that were already presented in the Series card.
+  - Now, there is exactly one consolidated Episodic Series card. The bottom `<GenerateConfigFields>` panel for `series` is strictly scoped via `showNarration={false}` and `showAudio={false}`, rendering only Video Framing and Channel Watermark Branding.
+- **Overlay Elements Drag-and-Drop Invariant (`watermark-positioner.tsx`)**:
+  - The Top Hook Banner, Series Badge, and Dynamic Karaoke Subtitles are positioned exclusively through direct interactive drag-and-drop on the 9:16 phone preview canvas.
+  - The redundant "OVERLAY ELEMENTS FREE PLACEMENT" sliders box was removed from the right panel to avoid visual clutter and maintain a streamlined, modern UI.
+  - Logo placement continues to support both direct canvas dragging (with proportional corner resize handles and mouse wheel zoom) and fine-tuning sliders (X, Y, Size, Opacity).
+- **State Synchronization Invariants**:
+  - When the user changes `seriesVoiceMode`, `seriesBgmVolume`, or `seriesAntiCopyrightShield` in the Episodic Series card, handlers immediately call `gen.setForm` to update `narration_preference`, `source_audio_volume`, `narration_audio_volume`, `bgm_volume`, and `anti_copyright_shield`.
+  - This ensures that both `generateSeriesBatch` and `gen.build()` access synchronized configuration values regardless of which generator code path executes.
+
 ## Automatic Default Channel Branding Watermark System (2026-10-18)
 
 - **Default Watermark Auto-Enforcement Precedence**:
@@ -358,6 +468,37 @@ This file stores details needed by future coding agents.
   - Mandated active curiosity-first hooks in the first 2 seconds, escalating narrative stakes, and climactic payoffs.
   - Created dedicated `moment-narration/episodic-series-v1.md` prompt for serialized Shorts (`PART 1`, `PART 2`, etc.) with cliffhanger bridges between parts.
   - Wired prompt routing in `routed_narration.py` and `narration/generate.py` via `ShortRequirements.series_badge` and `ShortRequirements.production_style`.
+
+- **YouTube Upload & Schedule Mutual Deduplication (ADR-053)**:
+  - Mutual cancellation between direct uploads and schedules prevents duplicate YouTube publications when an overdue schedule is picked up after direct manual upload.
+  - Live channel sync via `sync_upload_status()` and `POST /shorts/{id}/youtube/sync` reconciles external deletions performed in YouTube Studio.
+
+### 12. Interactive 9:16 Canvas Overlay Selection, 1-Button Delete & Quick Restore (ADR-055)
+- **Overlay Elements**:
+  - `logo`: Channel watermark image or text, positioned via X/Y/W/opacity.
+  - `hook`: Top viral hook banner with high-contrast background and bold text.
+  - `badge`: Episodic series badge (`[PART 1]`, `[PART 2]`, etc.).
+  - `caption`: Dynamic karaoke subtitles block with Y position.
+- **Selection Architecture**:
+  - `selectedElement: 'logo' | 'hook' | 'badge' | 'caption' | null`.
+  - Clicking any element activates glowing border, top Action Bar status, and floating mini tag pill with `🗑️ Delete` button.
+  - Clicking empty canvas background deselects; `e.stopPropagation()` on overlays isolates clicks.
+  - Keyboard listeners: `Delete`/`Backspace` deletes selected element; `Escape` deselects.
+- **Quick-Restore & Inspector**:
+  - Dynamic `+ Logo`, `+ Title`, `+ Part 1`, `+ Subtitles` buttons appear under canvas when elements are missing.
+  - Active Selection Inspector Card in the control panel displays live dimensions and a delete button.
+- **State Synchronization**:
+  - `wizard.tsx` tracks `seriesBadgeDisabled` and `seriesHookDisabled`, passing empty strings when generating if deleted.
+  - `generate-config.tsx` syncs with `captions_enabled`, `watermark_enabled`, `hook_headline`, and `series_badge`.
+
+### 13. Elimination of Dead Video Tails & Narration Pacing Synchronization (ADR-056)
+- **Video Duration Synchronization (`pipeline/shorts.py`)**:
+  - `_get_effective_recap_duration` sets `eff_duration_s = min(max_avail_s, round(tts_dur_s + 0.4, 3))` for any narrated short.
+  - Video finishes 0.4s after narration audio concludes, completely eliminating silent video tails.
+  - Un-narrated shorts (`narration_preference == 'original_audio'`) preserve `candidate.duration_s`.
+- **Word Budgeting & Natural Pacing (`narration/generate.py`, `pipeline/shorts.py`)**:
+  - `target_word_budget()` calculates word count based on natural speech pacing: `round((candidate.duration_s - 0.6) * (wpm / 60.0))`.
+  - Piper TTS `eff_length_scale = 0.95`, `eff_sentence_silence = 0.10s` for energetic, natural voice delivery without rushing.
 
 ## Future implementation requirements
 

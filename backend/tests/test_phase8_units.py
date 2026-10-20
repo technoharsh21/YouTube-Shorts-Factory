@@ -321,8 +321,9 @@ class TestUploadTransitions:
     def test_failed_can_retry(self) -> None:
         assert "pending" in UPLOAD_TRANSITIONS["failed"]
 
-    def test_uploaded_is_terminal(self) -> None:
-        assert UPLOAD_TRANSITIONS["uploaded"] == set()
+    def test_uploaded_transitions_to_failed_on_external_deletion(self) -> None:
+        # ADR-053: uploaded videos can transition to failed if deleted on YouTube
+        assert UPLOAD_TRANSITIONS["uploaded"] == {"failed"}
 
 
 class TestThumbnailTransitions:

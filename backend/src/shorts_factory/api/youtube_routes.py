@@ -318,6 +318,21 @@ def post_youtube_comment(
             detail=f"Failed to post comment to YouTube: {exc}") from exc
 
 
+@_short_yt.post("/sync")
+def sync_short_youtube(short_id: str) -> list[dict[str, Any]]:
+    """Verify live YouTube status for all uploads of this short. If deleted on YouTube, update local DB."""
+    svc = _yt_service()
+    uploads = svc.upload_repo.list_for_short(short_id)
+    synced = []
+    for u in uploads:
+        try:
+            res = svc.sync_upload_status(u["id"])
+            synced.append(_serialize_upload(res))
+        except Exception:
+            synced.append(_serialize_upload(u))
+    return synced
+
+
 
 # ---------------------------------------------------------------------------
 # Upload detail
@@ -349,6 +364,23 @@ def retry_thumbnail(upload_id: str) -> dict[str, Any]:
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc)) from exc
     return {"status": "enqueued"}
+
+
+@_yt_uploads.post("/{upload_id}/sync")
+def sync_upload(upload_id: str) -> dict[str, Any]:
+    """Verify live YouTube status for an upload. If deleted on YouTube, update local DB."""
+    svc = _yt_service()
+    try:
+        updated = svc.sync_upload_status(upload_id)
+        return _serialize_upload(updated)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to check YouTube status: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------

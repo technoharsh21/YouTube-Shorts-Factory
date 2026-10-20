@@ -302,6 +302,8 @@ class Settings(BaseSettings):
     yt_default_language: str = "en"
     #: Resumable-upload chunk size; MUST be a multiple of 256 KiB.
     yt_upload_chunk_bytes: int = Field(default=8 * 1024 * 1024, ge=262_144)
+    #: Maximum attempts for YouTube upload jobs before permanent failure.
+    yt_upload_max_attempts: int = Field(default=3, ge=1, le=10)
     #: Refresh the access token this many seconds before its stated expiry.
     yt_token_refresh_skew_s: int = Field(default=60, ge=0, le=300)
     #: Seconds an OAuth ``state`` stays valid (single-use either way).

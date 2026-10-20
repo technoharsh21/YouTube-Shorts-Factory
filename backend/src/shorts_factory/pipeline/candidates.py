@@ -212,6 +212,7 @@ def _window_config(
         overlap_s=overlap,
         intro_skip_s=req.intro_skip_s,
         outro_skip_s=req.outro_skip_s,
+        timeline_cuts=getattr(req, "timeline_cuts", []),
         context_padding_s=cfg.context_padding_s,
         scene_snap_s=cfg.scene_snap_s,
     )
@@ -402,6 +403,24 @@ def handle_deduplicate(
 
     cfg = _dedup_config(deps.settings)
     dup_count = dedup.suppress_overlapping(cands, cfg, score_key="deterministic")
+
+    # Creation-time deduplication against previously created/uploaded scenes
+    src = deps.sources.get(run["source_id"]) if deps.sources else None
+    source_sha256 = (src.sha256 if src else None) or (cands[0].source_sha256 if cands else None)
+    existing_scenes = dedup.get_existing_scene_ranges(
+        deps.candidates._db,
+        source_id=run["source_id"],
+        source_sha256=source_sha256,
+        current_project_id=run.get("project_id"),
+        include_ranked_candidates=True,
+    )
+    if existing_scenes:
+        live_cands = [c for c in cands if c.status != "duplicate"]
+        prev_dup_count = dedup.suppress_previously_created_candidates(
+            live_cands, existing_scenes, threshold=0.40
+        )
+        dup_count += prev_dup_count
+
     for c in cands:
         deps.candidates.update(c)
     dedup.compute_overlap_ratios(cands)
@@ -713,6 +732,26 @@ def handle_rank(
 
     req = ShortRequirements.model_validate(run["requirements"])
     cands = deps.candidates.list_for_run(run_id)
+
+    # Creation-time deduplication before ranking/selection
+    src = deps.sources.get(run["source_id"]) if deps.sources else None
+    source_sha256 = (src.sha256 if src else None) or (cands[0].source_sha256 if cands else None)
+    existing_scenes = dedup.get_existing_scene_ranges(
+        deps.candidates._db,
+        source_id=run["source_id"],
+        source_sha256=source_sha256,
+        current_project_id=run.get("project_id"),
+        include_ranked_candidates=True,
+    )
+    if existing_scenes:
+        live_cands = [c for c in cands if c.status not in ("duplicate", "rejected")]
+        dedup.suppress_previously_created_candidates(
+            live_cands, existing_scenes, threshold=0.40
+        )
+        for c in live_cands:
+            if c.status == "duplicate":
+                deps.candidates.update(c)
+
     result = ranking.rank_candidates(cands, req.count)
     for c in result.ranked:
         deps.candidates.update(c)

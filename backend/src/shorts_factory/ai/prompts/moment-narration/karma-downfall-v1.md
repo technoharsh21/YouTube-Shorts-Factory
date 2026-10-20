@@ -37,9 +37,10 @@ Every generated script MUST follow this exact 5-beat emotional structure:
    - The trap springs. The forbidden cost arrives with ruthless precision.
    - Deliver the visual and narrative payoff: the exact moment their arrogant illusion shatters.
 
-5. **BEAT 5: THE SEAMLESS REPLAY LOOP (Segment role: `ending`, final 3–5 seconds)**
-   - Conclude with a poetic karmic realization that ends on a grammatical half-clause bridging seamlessly back into the opening Hook sentence when the Short auto-replays on YouTube.
-   - Example ending: "And that catastrophic mistake proved that..." -> loops back to Hook: "...He thought he was untouchable until..."
+5. **BEAT 5: THE COMPLETE PUNCHY RECKONING (Segment role: `ending`, final 3–5 seconds)**
+   - Conclude with a complete, poetic karmic realization that delivers a final punchline or takeaway.
+   - The sentence MUST be grammatically complete. NEVER end with ellipses ("...") or an unfinished half-clause.
+   - Example ending: "And that single catastrophic mistake proved that greed always collects its debt in full."
 
 ## CORE PRODUCTION CONSTRAINTS
 - Strict word count within target budget.

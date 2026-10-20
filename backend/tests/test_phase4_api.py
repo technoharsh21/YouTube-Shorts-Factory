@@ -240,6 +240,10 @@ def test_list_shorts_by_project(client: TestClient, source_and_video, db) -> Non
         requirements={"count": 5},
         requirements_fingerprint="req_fp_list",
     )
+    cand_texts = [
+        "Rick discovers alien portal coordinates hidden in garage basement.",
+        "Morty attempts high school presentation without preparing speech.",
+    ]
     for i in range(1, 3):
         cand = Candidate(
             candidate_id=f"cand_list_{i:03d}",
@@ -247,9 +251,9 @@ def test_list_shorts_by_project(client: TestClient, source_and_video, db) -> Non
             project_id=source_and_video["project_id"],
             source_id=source_and_video["id"],
             source_sha256=source_and_video["sha256"],
-            start_s=0.0, end_s=6.0, duration_s=6.0,
+            start_s=float(i - 1), end_s=float(i), duration_s=1.0,
             transcript_segment_ids=["seg_1"],
-            text=f"List test candidate {i}.",
+            text=cand_texts[i - 1],
             generation_method="transcript_window",
             generation_config={},
             source_analysis_version={},

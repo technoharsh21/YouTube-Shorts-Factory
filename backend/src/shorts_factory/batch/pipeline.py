@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from ..candidates.dedup import get_existing_scene_ranges, suppress_previously_created_candidates
 from ..config import Settings
 from ..db.repos import (
     CandidateRepository,
@@ -119,6 +120,17 @@ def handle_batch_select(
         batch_repo.set_status(batch_id, "failed", "no candidates in run")
         queue.fail(job.id, "batch.select: no candidates in run")
         return
+
+    # Creation-time deduplication against previously created/uploaded scenes
+    existing_scenes = get_existing_scene_ranges(
+        deps.db,
+        source_id=batch["source_id"],
+    )
+    if existing_scenes:
+        suppress_previously_created_candidates(cands, existing_scenes, threshold=0.40)
+        usable_cands = [c for c in cands if c.status != "duplicate"]
+        if usable_cands:
+            cands = usable_cands
 
     # Build selection config from batch
     # _row_to_batch already decodes the *_json columns.

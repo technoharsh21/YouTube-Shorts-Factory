@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { API_URL, api, useApi } from '@/lib/api';
 import { WatermarkPositioner } from '@/components/watermark-positioner';
+import { TimelineCut, TimelineSectionEditor } from '@/components/timeline-section-editor';
 
 /* ── Shapes mirrored from the backend ──────────────────────────────────── */
 
@@ -41,6 +42,7 @@ export type GenerationConfig = {
   max_duration_s?: number;
   intro_skip_s?: number;
   outro_skip_s?: number;
+  timeline_cuts?: TimelineCut[];
   render_profile?: string;
   render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background' | 'custom_template';
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
@@ -110,11 +112,12 @@ type ConfigOptions = {
     default_y?: number;
     default_w?: number;
   };
-  defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s' | 'intro_skip_s' | 'outro_skip_s'>> & {
+  defaults: Required<Omit<GenerationConfig, 'min_duration_s' | 'max_duration_s' | 'intro_skip_s' | 'outro_skip_s' | 'timeline_cuts'>> & {
     min_duration_s: number;
     max_duration_s: number;
     intro_skip_s: number;
     outro_skip_s: number;
+    timeline_cuts?: TimelineCut[];
   };
 };
 
@@ -158,6 +161,7 @@ const DEFAULT_FORM: FormState = {
   max_duration_s: 60,
   intro_skip_s: 0,
   outro_skip_s: 0,
+  timeline_cuts: [],
   render_profile: '',
   render_framing: 'centered',
   render_encoder: 'cpu',
@@ -212,6 +216,9 @@ export function buildConfig(
     if (form.max_duration_s !== d.max_duration_s) cfg.max_duration_s = form.max_duration_s;
     if (form.intro_skip_s !== d.intro_skip_s) cfg.intro_skip_s = form.intro_skip_s;
     if (form.outro_skip_s !== d.outro_skip_s) cfg.outro_skip_s = form.outro_skip_s;
+    if (form.timeline_cuts && form.timeline_cuts.length > 0) {
+      cfg.timeline_cuts = form.timeline_cuts;
+    }
   }
   if (form.render_profile !== d.render_profile) cfg.render_profile = form.render_profile || undefined;
   if (form.render_framing === 'custom_template') {
@@ -1044,6 +1051,20 @@ type PanelProps = {
   showProductionStyle?: boolean;
   /** When false, the Hook Headline and Series Badge inputs are omitted (e.g. during pre-transcription configure step). */
   showViralRetention?: boolean;
+  /** When false, framing, canvas and watermark positioner are omitted. */
+  showFraming?: boolean;
+  /** When false, narration language, voice and speed are omitted. */
+  showNarration?: boolean;
+  /** When false, the tone/archetype selector is omitted (e.g. when determined by style preset). */
+  showTone?: boolean;
+  /** When false, audio volume mixing, BGM and mode toggles are omitted. */
+  showAudio?: boolean;
+  /** When false, the "Original Voice" toggle is hidden (e.g. for Episode Story Recap). */
+  allowOriginalVoice?: boolean;
+  /** When false, the anti-copyright shield checkbox is omitted. */
+  showShield?: boolean;
+  sourceId?: string | null;
+  sourceDurationS?: number | null;
 };
 
 /** The configuration form fields, grouped like the brief asks:
@@ -1057,6 +1078,14 @@ export function GenerateConfigFields({
   showScriptFields = true,
   showProductionStyle = true,
   showViralRetention = true,
+  showFraming = true,
+  showNarration = true,
+  showTone = true,
+  showAudio = true,
+  allowOriginalVoice = true,
+  showShield = true,
+  sourceId,
+  sourceDurationS,
 }: PanelProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [savingDefault, setSavingDefault] = useState(false);
@@ -1106,21 +1135,20 @@ export function GenerateConfigFields({
                 onChange={(e) => set('max_duration_s', Number(e.target.value))} />
             </div>
           </div>
-          <div className="grid cols-2" style={{ marginTop: 8 }}>
-            <div className="field">
-              <label htmlFor="gc-intro">Skip intro / opening (s)</label>
-              <input id="gc-intro" type="number" min={0} max={600} step={5}
-                value={form.intro_skip_s ?? 0}
-                onChange={(e) => set('intro_skip_s', Math.max(0, Number(e.target.value) || 0))} />
-              <div className="hint">Skip opening theme & credits from video sampling.</div>
-            </div>
-            <div className="field">
-              <label htmlFor="gc-outro">Skip outro / credits (s)</label>
-              <input id="gc-outro" type="number" min={0} max={600} step={5}
-                value={form.outro_skip_s ?? 0}
-                onChange={(e) => set('outro_skip_s', Math.max(0, Number(e.target.value) || 0))} />
-              <div className="hint">Skip ending credits & preview from video sampling.</div>
-            </div>
+          <div style={{ marginTop: 12 }}>
+            <TimelineSectionEditor
+              cuts={form.timeline_cuts || []}
+              onChange={(newCuts) => {
+                const startCut = newCuts.find((c) => c.start_s <= 0.001);
+                onChange({
+                  ...form,
+                  timeline_cuts: newCuts,
+                  intro_skip_s: startCut ? startCut.end_s : 0,
+                });
+              }}
+              sourceId={sourceId}
+              sourceDurationS={sourceDurationS}
+            />
           </div>
           {form.min_duration_s >= form.max_duration_s && (
             <div className="hint" style={{ color: 'var(--err)' }}>
@@ -1131,196 +1159,206 @@ export function GenerateConfigFields({
         </fieldset>
       )}
 
-      <fieldset className="gen-config-group">
-        <legend>Video style & Framing</legend>
-        {showProductionStyle && (
+      {showFraming && (
+        <fieldset className="gen-config-group">
+          <legend>Video style & Framing</legend>
+          {showProductionStyle && (
+            <div className="field">
+              <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
+              <select id="gc-profile" value={form.render_profile}
+                onChange={(e) => set('render_profile', e.target.value)}>
+                <option value="">Custom / Default Style (Configured by framing & audio below)</option>
+                {PRODUCTION_STYLES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <div className="hint">
+                Production styles automatically configure camera zoom punch-ins, audio ducking ratios, and pacing. Framing and captions can still be tailored below.
+              </div>
+            </div>
+          )}
           <div className="field">
-            <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
-            <select id="gc-profile" value={form.render_profile}
-              onChange={(e) => set('render_profile', e.target.value)}>
-              <option value="">Custom / Default Style (Configured by framing & audio below)</option>
-              {PRODUCTION_STYLES.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </select>
-            <div className="hint">
-              Production styles automatically configure camera zoom punch-ins, audio ducking ratios, and pacing. Framing and captions can still be tailored below.
-            </div>
-          </div>
-        )}
-        <div className="field">
-          <label htmlFor="gc-captions">
-            <input id="gc-captions" type="checkbox"
-              checked={form.captions_enabled}
-              onChange={(e) => set('captions_enabled', e.target.checked)} />
-            {' '}Burn word captions{form.render_profile ? ' (overrides the style)' : ''}
-          </label>
-        </div>
-
-        {/* Unified Framing & Layout Strategy with Live 9:16 Canvas, Framing Backdrop & Draggable/Zoomable Logo */}
-        <div className="field" style={{ marginTop: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-            <label htmlFor="gc-framing" style={{ margin: 0, fontWeight: 700, fontSize: 13 }}>
-              Framing & Layout Strategy
+            <label htmlFor="gc-captions">
+              <input id="gc-captions" type="checkbox"
+                checked={form.captions_enabled}
+                onChange={(e) => set('captions_enabled', e.target.checked)} />
+              {' '}Burn word captions{form.render_profile ? ' (overrides the style)' : ''}
             </label>
-            {options?.branding?.logo_exists ? (
-              <span
-                style={{
-                  fontSize: 11,
-                  padding: '2px 8px',
-                  borderRadius: 4,
-                  background: 'rgba(34, 197, 94, 0.15)',
-                  color: '#22c55e',
-                  border: '1px solid rgba(34, 197, 94, 0.3)',
-                  fontWeight: 500,
-                }}
-              >
-                ✓ {options?.branding?.channel_title || 'Harsh Gaming'} Logo
-              </span>
-            ) : null}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-            <select id="gc-framing" value={form.render_framing}
-              onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
-              {Object.entries(FRAMING_LABELS).map(([v, l]) => (
-                <option key={v} value={v}>{l}</option>
-              ))}
-            </select>
-            <div className="btn-row" style={{ margin: 0, gap: 4, flexWrap: 'wrap' }}>
-              {Object.keys(FRAMING_LABELS).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`chip ${form.render_framing === k ? 'active' : 'ghost'}`}
+          {/* Unified Framing & Layout Strategy with Live 9:16 Canvas, Framing Backdrop & Draggable/Zoomable Logo */}
+          <div className="field" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <label htmlFor="gc-framing" style={{ margin: 0, fontWeight: 700, fontSize: 13 }}>
+                Framing & Layout Strategy
+              </label>
+              {options?.branding?.logo_exists ? (
+                <span
                   style={{
-                    padding: '4px 8px',
                     fontSize: 11,
-                    cursor: 'pointer',
-                    border: form.render_framing === k ? '1px solid var(--accent)' : '1px solid var(--border)',
-                    background: form.render_framing === k ? 'var(--accent-dim)' : 'transparent',
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                    background: 'rgba(34, 197, 94, 0.15)',
+                    color: '#22c55e',
+                    border: '1px solid rgba(34, 197, 94, 0.3)',
+                    fontWeight: 500,
                   }}
-                  onClick={() => set('render_framing', k as FormState['render_framing'])}
                 >
-                  {k === 'centered'
-                    ? 'Centered Blur'
-                    : k === 'smart'
-                    ? 'Smart Reframe'
-                    : k === 'full_bleed'
-                    ? 'Full Bleed'
-                    : k === 'presentation'
-                    ? 'Card Inset'
-                    : k === 'custom_template'
-                    ? '🎨 Custom Frame'
-                    : 'Top & Bottom'}
-                </button>
-              ))}
-            </div>
-            <div className="hint" style={{ marginTop: 2 }}>
-              {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
-              {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
-              {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
-              {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
-              {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
-              {form.render_framing === 'custom_template' && 'Custom background framing template (PNG cutout, GIF, or looping MP4) with designated episode window cutout.'}
+                  ✓ {options?.branding?.channel_title || 'Harsh Gaming'} Logo
+                </span>
+              ) : null}
             </div>
 
-            <div className="field" style={{ marginTop: 4 }}>
-              <label htmlFor="gc-encoder">Encoder</label>
-              <select id="gc-encoder" value={form.render_encoder}
-                onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
-                {Object.entries(ENCODER_LABELS).map(([v, l]) => (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
+              <select id="gc-framing" value={form.render_framing}
+                onChange={(e) => set('render_framing', e.target.value as FormState['render_framing'])}>
+                {Object.entries(FRAMING_LABELS).map(([v, l]) => (
                   <option key={v} value={v}>{l}</option>
                 ))}
               </select>
+              <div className="btn-row" style={{ margin: 0, gap: 4, flexWrap: 'wrap' }}>
+                {Object.keys(FRAMING_LABELS).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`chip ${form.render_framing === k ? 'active' : 'ghost'}`}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                      border: form.render_framing === k ? '1px solid var(--accent)' : '1px solid var(--border)',
+                      background: form.render_framing === k ? 'var(--accent-dim)' : 'transparent',
+                    }}
+                    onClick={() => set('render_framing', k as FormState['render_framing'])}
+                  >
+                    {k === 'centered'
+                      ? 'Centered Blur'
+                      : k === 'smart'
+                      ? 'Smart Reframe'
+                      : k === 'full_bleed'
+                      ? 'Full Bleed'
+                      : k === 'presentation'
+                      ? 'Card Inset'
+                      : k === 'custom_template'
+                      ? '🎨 Custom Frame'
+                      : 'Top & Bottom'}
+                  </button>
+                ))}
+              </div>
+              <div className="hint" style={{ marginTop: 2 }}>
+                {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
+                {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
+                {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
+                {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
+                {form.render_framing === 'top_bottom' && 'Video pinned to top half of canvas with caption space below on blurred backdrop.'}
+                {form.render_framing === 'custom_template' && 'Custom background framing template (PNG cutout, GIF, or looping MP4) with designated episode window cutout.'}
+              </div>
+
+              <div className="field" style={{ marginTop: 4 }}>
+                <label htmlFor="gc-encoder">Encoder</label>
+                <select id="gc-encoder" value={form.render_encoder}
+                  onChange={(e) => set('render_encoder', e.target.value as FormState['render_encoder'])}>
+                  {Object.entries(ENCODER_LABELS).map(([v, l]) => (
+                    <option key={v} value={v}>{l}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Interactive 9:16 Framing Canvas with Draggable & Zoomable Logo Watermark */}
+            <div style={{ marginTop: 14 }}>
+              <WatermarkPositioner
+                logoUrl={
+                  options?.branding?.logo_url
+                    ? `${API_URL}${options.branding.logo_url}`
+                    : `${API_URL}/branding/logo/file`
+                }
+                channelName={options?.branding?.channel_title || 'Harsh Gaming'}
+                coords={{
+                  x: form.watermark_x ?? 12,
+                  y: form.watermark_y ?? 663,
+                  w: form.watermark_w ?? 140,
+                  opacity: form.watermark_opacity ?? 0.6,
+                }}
+                onChange={(coords) => {
+                  onChange({
+                    ...form,
+                    watermark_x: coords.x,
+                    watermark_y: coords.y,
+                    watermark_w: coords.w,
+                    watermark_opacity: coords.opacity,
+                  });
+                }}
+                framing={form.render_framing}
+                windowX={form.bg_window_x ?? 0}
+                windowY={form.bg_window_y ?? 656}
+                windowW={form.bg_window_w ?? 1080}
+                windowH={form.bg_window_h ?? 608}
+                templateThumbnail={form.bg_template_id ? `${API_URL}/templates/${form.bg_template_id}/thumbnail` : undefined}
+                enabled={form.watermark_enabled}
+                onToggleEnabled={(enabled) => set('watermark_enabled', enabled)}
+                onDeleteLogo={() => set('watermark_enabled', false)}
+                onSaveDefault={handleSaveDefault}
+                savingDefault={savingDefault}
+                saveSuccess={saveSuccess}
+                hookHeadline={showViralRetention ? form.hook_headline : undefined}
+                seriesBadge={showViralRetention ? form.series_badge : undefined}
+                hookX={form.hook_x ?? 540}
+                hookY={form.hook_y ?? 154}
+                onHookPosChange={(x, y) => {
+                  onChange({ ...form, hook_x: x, hook_y: y });
+                }}
+                onHookYChange={(y) => set('hook_y', y)}
+                onDeleteHookHeadline={() => set('hook_headline', '')}
+                onAddHookHeadline={() => set('hook_headline', 'VIRAL MOMENT')}
+                seriesBadgeX={form.series_badge_x ?? 65}
+                seriesBadgeY={form.series_badge_y ?? 154}
+                onSeriesBadgePosChange={(x, y) => {
+                  onChange({ ...form, series_badge_x: x, series_badge_y: y });
+                }}
+                onDeleteSeriesBadge={() => set('series_badge', '')}
+                onAddSeriesBadge={() => set('series_badge', 'PART 1')}
+                captionY={form.caption_y ?? 1420}
+                onCaptionYChange={(y) => set('caption_y', y)}
+                captionEnabled={form.captions_enabled ?? true}
+                onToggleCaptionEnabled={(enabled) => set('captions_enabled', enabled)}
+                onDeleteCaption={() => set('captions_enabled', false)}
+              />
             </div>
           </div>
 
-          {/* Interactive 9:16 Framing Canvas with Draggable & Zoomable Logo Watermark */}
-          <div style={{ marginTop: 14 }}>
-            <WatermarkPositioner
-              logoUrl={
-                options?.branding?.logo_url
-                  ? `${API_URL}${options.branding.logo_url}`
-                  : `${API_URL}/branding/logo/file`
-              }
-              channelName={options?.branding?.channel_title || 'Harsh Gaming'}
-              coords={{
-                x: form.watermark_x ?? 12,
-                y: form.watermark_y ?? 663,
-                w: form.watermark_w ?? 140,
-                opacity: form.watermark_opacity ?? 0.6,
-              }}
-              onChange={(coords) => {
+          {form.render_framing === 'custom_template' && (
+            <CustomTemplateManager
+              selectedId={form.bg_template_id}
+              onSelect={(tmpl) => {
                 onChange({
                   ...form,
-                  watermark_x: coords.x,
-                  watermark_y: coords.y,
-                  watermark_w: coords.w,
-                  watermark_opacity: coords.opacity,
+                  bg_template_id: tmpl.id,
+                  bg_window_x: tmpl.default_window.x,
+                  bg_window_y: tmpl.default_window.y,
+                  bg_window_w: tmpl.default_window.w,
+                  bg_window_h: tmpl.default_window.h,
                 });
               }}
-              framing={form.render_framing}
               windowX={form.bg_window_x ?? 0}
               windowY={form.bg_window_y ?? 656}
               windowW={form.bg_window_w ?? 1080}
               windowH={form.bg_window_h ?? 608}
-              templateThumbnail={form.bg_template_id ? `${API_URL}/templates/${form.bg_template_id}/thumbnail` : undefined}
-              enabled={form.watermark_enabled}
-              onToggleEnabled={(enabled) => set('watermark_enabled', enabled)}
-              onSaveDefault={handleSaveDefault}
-              savingDefault={savingDefault}
-              saveSuccess={saveSuccess}
-              hookHeadline={showViralRetention ? form.hook_headline : undefined}
-              seriesBadge={showViralRetention ? form.series_badge : undefined}
-              hookX={form.hook_x ?? 540}
-              hookY={form.hook_y ?? 154}
-              onHookPosChange={(x, y) => {
-                onChange({ ...form, hook_x: x, hook_y: y });
+              onWindowChange={(coords) => {
+                onChange({
+                  ...form,
+                  bg_window_x: coords.x,
+                  bg_window_y: coords.y,
+                  bg_window_w: coords.w,
+                  bg_window_h: coords.h,
+                });
               }}
-              onHookYChange={(y) => set('hook_y', y)}
-              seriesBadgeX={form.series_badge_x ?? 65}
-              seriesBadgeY={form.series_badge_y ?? 154}
-              onSeriesBadgePosChange={(x, y) => {
-                onChange({ ...form, series_badge_x: x, series_badge_y: y });
-              }}
-              captionY={form.caption_y ?? 1420}
-              onCaptionYChange={(y) => set('caption_y', y)}
             />
-          </div>
-        </div>
-
-        {form.render_framing === 'custom_template' && (
-          <CustomTemplateManager
-            selectedId={form.bg_template_id}
-            onSelect={(tmpl) => {
-              onChange({
-                ...form,
-                bg_template_id: tmpl.id,
-                bg_window_x: tmpl.default_window.x,
-                bg_window_y: tmpl.default_window.y,
-                bg_window_w: tmpl.default_window.w,
-                bg_window_h: tmpl.default_window.h,
-              });
-            }}
-            windowX={form.bg_window_x ?? 0}
-            windowY={form.bg_window_y ?? 656}
-            windowW={form.bg_window_w ?? 1080}
-            windowH={form.bg_window_h ?? 608}
-            onWindowChange={(coords) => {
-              onChange({
-                ...form,
-                bg_window_x: coords.x,
-                bg_window_y: coords.y,
-                bg_window_w: coords.w,
-                bg_window_h: coords.h,
-              });
-            }}
-          />
-        )}
-      </fieldset>
+          )}
+        </fieldset>
+      )}
 
       {showViralRetention && (
         <fieldset className="gen-config-group">
@@ -1412,270 +1450,282 @@ export function GenerateConfigFields({
         </fieldset>
       )}
 
-      <fieldset className="gen-config-group">
-        <legend>Narration</legend>
-        <div className="grid cols-2">
-          <div className="field">
-            <label htmlFor="gc-language">Output language</label>
-            <select id="gc-language" value={form.output_language}
-              onChange={(e) => {
-                const lang = e.target.value;
-                const current = voices.find(
-                  (v) => v.id === form.narration_voice);
-                const currentLang = current?.language
-                  ?? (form.narration_voice ? '' : 'en');
-                const next = { ...form, output_language: lang };
-                // Pair the voice with the language only when the current
-                // voice does not already fit it (explicit choices survive).
-                if (currentLang !== lang) {
-                  next.narration_voice = bestVoiceForLanguage(voices, lang);
-                }
-                onChange(next);
-              }}>
-              {(options?.languages ?? [{ code: 'en', label: 'English' }])
-                .map((l) => (
-                  <option key={l.code} value={l.code}>{l.label}</option>
-                ))}
-            </select>
-            <div className="hint">
-              The narration script, voice and burned captions are produced in
-              this language.
-            </div>
-          </div>
-          <div className="field">
-            <label htmlFor="gc-voice">Voice</label>
-            <select id="gc-voice" value={form.narration_voice}
-              onChange={(e) => set('narration_voice', e.target.value)}>
-              <option value="">Server default</option>
-              {voices.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}{v.language ? ` · ${v.language}` : ''}
-                  {v.is_default ? ' (default)' : ''}
-                </option>
-              ))}
-            </select>
-            {!voices.some((v) => (v.language ?? '') === form.output_language)
-              && form.output_language !== 'en' && (
-              <div className="hint">
-                No installed voice for this language yet — the server default
-                voice will be used. Add a voice for it under
-                runtime/piper-voices or on the AI and Models page.
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="grid cols-2">
-          <div className="field">
-            <label htmlFor="gc-rate">
-              Speaking speed: {form.speech_rate.toFixed(2)}x
-            </label>
-            <input id="gc-rate" type="range" min={0.5} max={2} step={0.05}
-              value={form.speech_rate}
-              onChange={(e) => set('speech_rate', Number(e.target.value))} />
-            <div className="hint">
-              Faster narration also raises the word budget, so the script
-              still fits the window.
-            </div>
-          </div>
-        </div>
-        {showScriptFields && (
-          <>
+      {showNarration && (
+        <fieldset className="gen-config-group">
+          <legend>Narration</legend>
+          <div className="grid cols-2">
             <div className="field">
-              <label htmlFor="gc-tone">Story Archetype / Tone (Retention Driver)</label>
-              <div className="btn-row" style={{ margin: '6px 0 8px', gap: 6, flexWrap: 'wrap' }}>
-                {STORY_TONES.map((t) => {
-                  const isSelected = form.tone === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-subtle'}`}
-                      style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-                      onClick={() => set('tone', isSelected ? '' : t.id)}
-                      title={t.desc}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
+              <label htmlFor="gc-language">Output language</label>
+              <select id="gc-language" value={form.output_language}
+                onChange={(e) => {
+                  const lang = e.target.value;
+                  const current = voices.find(
+                    (v) => v.id === form.narration_voice);
+                  const currentLang = current?.language
+                    ?? (form.narration_voice ? '' : 'en');
+                  const next = { ...form, output_language: lang };
+                  // Pair the voice with the language only when the current
+                  // voice does not already fit it (explicit choices survive).
+                  if (currentLang !== lang) {
+                    next.narration_voice = bestVoiceForLanguage(voices, lang);
+                  }
+                  onChange(next);
+                }}>
+                {(options?.languages ?? [{ code: 'en', label: 'English' }])
+                  .map((l) => (
+                    <option key={l.code} value={l.code}>{l.label}</option>
+                  ))}
+              </select>
+              <div className="hint">
+                The narration script, voice and burned captions are produced in
+                this language.
               </div>
-              <input id="gc-tone" type="text" value={form.tone}
-                onChange={(e) => set('tone', e.target.value)}
-                placeholder="Custom tone or select preset chip above (e.g. karma_downfall, suspense_mystery)" />
-              {form.tone && STORY_TONES.find((t) => t.id === form.tone) && (
-                <div className="hint" style={{ color: 'var(--accent, #0066cc)', marginTop: 4 }}>
-                  💡 {STORY_TONES.find((t) => t.id === form.tone)?.desc}
+            </div>
+            <div className="field">
+              <label htmlFor="gc-voice">Voice</label>
+              <select id="gc-voice" value={form.narration_voice}
+                onChange={(e) => set('narration_voice', e.target.value)}>
+                <option value="">Server default</option>
+                {voices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}{v.language ? ` · ${v.language}` : ''}
+                    {v.is_default ? ' (default)' : ''}
+                  </option>
+                ))}
+              </select>
+              {!voices.some((v) => (v.language ?? '') === form.output_language)
+                && form.output_language !== 'en' && (
+                <div className="hint">
+                  No installed voice for this language yet — the server default
+                  voice will be used. Add a voice for it under
+                  runtime/piper-voices or on the AI and Models page.
                 </div>
               )}
             </div>
+          </div>
+          <div className="grid cols-2">
             <div className="field">
-              <label htmlFor="gc-instruction">Custom instruction (optional)</label>
-              <textarea id="gc-instruction" rows={2} value={form.custom_instruction}
-                onChange={(e) => set('custom_instruction', e.target.value)}
-                placeholder="Extra narration guidance" />
-            </div>
-          </>
-        )}
-      </fieldset>
-
-      <fieldset className="gen-config-group">
-        <legend>Audio & Voice</legend>
-        <div className="field">
-          <label>Audio & Voice Mode</label>
-          <div className="btn-row" style={{ margin: '4px 0 8px', gap: 6 }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${form.narration_preference === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
-              style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-              onClick={() => {
-                const next = { ...form, narration_preference: 'original_audio' as const };
-                next.source_audio_volume = 1.0;
-                next.narration_audio_volume = 0.0;
-                next.bgm_volume = 0.08;
-                onChange(next);
-              }}
-            >
-              🎙️ Original Voice / Dialogue
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${form.narration_preference !== 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
-              style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-              onClick={() => {
-                const next = { ...form, narration_preference: 'narrated' as const };
-                next.source_audio_volume = 0.06;
-                next.narration_audio_volume = 1.0;
-                next.bgm_volume = 0.12;
-                onChange(next);
-              }}
-            >
-              🤖 AI Voiceover Narration
-            </button>
-          </div>
-          <div className="hint">
-            {form.narration_preference === 'original_audio'
-              ? '🎙️ Original Voice: Preserves 100% of the character voices & scene dialogue. Subtitles highlight character words. Recommended BGM is subtle ambient at 8% volume.'
-              : '🤖 AI Voiceover: Synthesizes AI narration and auto-ducks original background sound down to 6%.'}
-          </div>
-        </div>
-
-        <div className="field">
-          <label htmlFor="gc-src">
-            Source (original) audio: {Math.round(form.source_audio_volume * 100)}%
-          </label>
-          <input id="gc-src" type="range" min={0} max={1} step={0.01}
-            value={form.source_audio_volume}
-            onChange={(e) => set('source_audio_volume', Number(e.target.value))} />
-        </div>
-
-        {form.narration_preference !== 'original_audio' && (
-          <div className="field">
-            <label htmlFor="gc-nar">
-              Narration volume: {Math.round(form.narration_audio_volume * 100)}%
-            </label>
-            <input id="gc-nar" type="range" min={0} max={2} step={0.05}
-              value={form.narration_audio_volume}
-              onChange={(e) => set('narration_audio_volume', Number(e.target.value))} />
-          </div>
-        )}
-
-        <div className="field" style={{ marginTop: 6 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <label htmlFor="gc-bgm-vol">
-              Background Music (BGM): {Math.round((form.bgm_volume ?? 0.12) * 100)}%
-            </label>
-            <div style={{ display: 'flex', gap: 4 }}>
-              {[
-                { label: 'Mute (0%)', val: 0 },
-                { label: 'Subtle 8% (Recommended)', val: 0.08 },
-                { label: 'Standard 12%', val: 0.12 },
-                { label: '20%', val: 0.20 },
-              ].map((preset) => (
-                <button
-                  key={preset.val}
-                  type="button"
-                  className={`chip ${form.bgm_volume === preset.val ? 'active' : 'ghost'}`}
-                  style={{ padding: '1px 6px', fontSize: 10 }}
-                  onClick={() => set('bgm_volume', preset.val)}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <input id="gc-bgm-vol" type="range" min={0} max={0.5} step={0.01}
-            value={form.bgm_volume ?? 0.12}
-            onChange={(e) => set('bgm_volume', Number(e.target.value))} />
-          <div className="hint">
-            Auto-ducks automatically when character or voiceover speech is present.
-          </div>
-        </div>
-
-        {/* BGM Track Selector */}
-        <div className="field" style={{ marginTop: 10 }}>
-          <label htmlFor="gc-bgm-track">Background Music Track</label>
-          <select
-            id="gc-bgm-track"
-            value={form.bgm_track || ''}
-            onChange={(e) => set('bgm_track', e.target.value)}
-          >
-            <option value="">🤖 Auto (AI Scene Mood Match — Recommended)</option>
-            <option value="none">🔇 None / Mute BGM</option>
-            <optgroup label="Curated Royalty-Free Catalog (CC0 / YouTube Safe)">
-              <option value="suspense_dark_drone">⚡ Dark Ambient Tension Drone (Suspense)</option>
-              <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Subtle Pulse (Urgency)</option>
-              <option value="drama_melancholy_pad">🎭 Dramatic Ambient Pad (Emotion)</option>
-              <option value="action_driving_synth">🔥 Driving Action Synth Pulse (High Energy)</option>
-              <option value="neutral_warm_lofi">☕ Warm Lo-Fi Ambient Pad (Chill)</option>
-            </optgroup>
-          </select>
-          <div className="hint">
-            Auto mode automatically analyzes the scene tone and binds the matching royalty-free music track on-the-fly.
-          </div>
-        </div>
-
-        {/* Anti-Copyright Dialogue Shield */}
-        <div className="field" style={{ marginTop: 10, padding: '10px 12px', background: 'var(--panel-2)', borderRadius: 6, border: '1px solid var(--border)' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
-            <input
-              type="checkbox"
-              checked={form.anti_copyright_shield ?? true}
-              onChange={(e) => set('anti_copyright_shield', e.target.checked)}
-            />
-            🛡️ Anti-Copyright Dialogue Shield (Default ON)
-          </label>
-          <div className="hint" style={{ marginTop: 4 }}>
-            {form.anti_copyright_shield ?? true
-              ? 'ACTIVE: Isolates character dialogue frequency band, suppresses original soundtrack/OST, and shifts acoustic fingerprint to prevent YouTube Content ID claims.'
-              : 'DISABLED: Raw original source audio is passed through without voice bandpass or acoustic fingerprint shifting.'}
-          </div>
-        </div>
-      </fieldset>
-
-      <div className="field">
-        <button type="button" className="secondary"
-          onClick={() => setShowAdvanced((s) => !s)}>
-          {showAdvanced ? 'Hide generation options' : 'Generation options'}
-        </button>
-        {showAdvanced && (
-          <div style={{ marginTop: 8 }}>
-            <div className="field">
-              <label htmlFor="gc-director">
-                <input id="gc-director" type="checkbox"
-                  checked={form.ai_director_enabled}
-                  onChange={(e) => set('ai_director_enabled', e.target.checked)} />
-                {' '}AI Director editorial planning (shots, cuts, pacing)
+              <label htmlFor="gc-rate">
+                Speaking speed: {form.speech_rate.toFixed(2)}x
               </label>
-            </div>
-            <div className="field">
-              <button type="button" className="ghost"
-                onClick={() => onChange({ ...(options?.defaults ?? DEFAULT_FORM) })}>
-                Reset all to server defaults
-              </button>
+              <input id="gc-rate" type="range" min={0.5} max={2} step={0.05}
+                value={form.speech_rate}
+                onChange={(e) => set('speech_rate', Number(e.target.value))} />
+              <div className="hint">
+                Faster narration also raises the word budget, so the script
+                still fits the window.
+              </div>
             </div>
           </div>
-        )}
-      </div>
+          {showScriptFields && (
+            <>
+              {showTone && (
+                <div className="field">
+                  <label htmlFor="gc-tone">Story Archetype / Tone (Retention Driver)</label>
+                  <div className="btn-row" style={{ margin: '6px 0 8px', gap: 6, flexWrap: 'wrap' }}>
+                    {STORY_TONES.map((t) => {
+                      const isSelected = form.tone === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-subtle'}`}
+                          style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                          onClick={() => set('tone', isSelected ? '' : t.id)}
+                          title={t.desc}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input id="gc-tone" type="text" value={form.tone}
+                    onChange={(e) => set('tone', e.target.value)}
+                    placeholder="Custom tone or select preset chip above (e.g. karma_downfall, suspense_mystery)" />
+                  {form.tone && STORY_TONES.find((t) => t.id === form.tone) && (
+                    <div className="hint" style={{ color: 'var(--accent, #0066cc)', marginTop: 4 }}>
+                      💡 {STORY_TONES.find((t) => t.id === form.tone)?.desc}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor="gc-instruction">Custom instruction (optional)</label>
+                <textarea id="gc-instruction" rows={2} value={form.custom_instruction}
+                  onChange={(e) => set('custom_instruction', e.target.value)}
+                  placeholder="Extra narration guidance" />
+              </div>
+            </>
+          )}
+        </fieldset>
+      )}
+
+      {showAudio && (
+        <fieldset className="gen-config-group">
+          <legend>Audio & Voice</legend>
+          {allowOriginalVoice && (
+            <div className="field">
+              <label>Audio & Voice Mode</label>
+              <div className="btn-row" style={{ margin: '4px 0 8px', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${form.narration_preference === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+                  style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                  onClick={() => {
+                    const next = { ...form, narration_preference: 'original_audio' as const };
+                    next.source_audio_volume = 1.0;
+                    next.narration_audio_volume = 0.0;
+                    next.bgm_volume = 0.08;
+                    onChange(next);
+                  }}
+                >
+                  🎙️ Original Voice / Dialogue
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${form.narration_preference !== 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+                  style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                  onClick={() => {
+                    const next = { ...form, narration_preference: 'narrated' as const };
+                    next.source_audio_volume = 0.06;
+                    next.narration_audio_volume = 1.0;
+                    next.bgm_volume = 0.12;
+                    onChange(next);
+                  }}
+                >
+                  🤖 AI Voiceover Narration
+                </button>
+              </div>
+              <div className="hint">
+                {form.narration_preference === 'original_audio'
+                  ? '🎙️ Original Voice: Preserves 100% of the character voices & scene dialogue. Subtitles highlight character words. Recommended BGM is subtle ambient at 8% volume.'
+                  : '🤖 AI Voiceover: Synthesizes AI narration and auto-ducks original background sound down to 6%.'}
+              </div>
+            </div>
+          )}
+
+          <div className="field">
+            <label htmlFor="gc-src">
+              Source (original) audio: {Math.round(form.source_audio_volume * 100)}%
+            </label>
+            <input id="gc-src" type="range" min={0} max={1} step={0.01}
+              value={form.source_audio_volume}
+              onChange={(e) => set('source_audio_volume', Number(e.target.value))} />
+          </div>
+
+          {form.narration_preference !== 'original_audio' && (
+            <div className="field">
+              <label htmlFor="gc-nar">
+                Narration volume: {Math.round(form.narration_audio_volume * 100)}%
+              </label>
+              <input id="gc-nar" type="range" min={0} max={2} step={0.05}
+                value={form.narration_audio_volume}
+                onChange={(e) => set('narration_audio_volume', Number(e.target.value))} />
+            </div>
+          )}
+
+          <div className="field" style={{ marginTop: 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label htmlFor="gc-bgm-vol">
+                Background Music (BGM): {Math.round((form.bgm_volume ?? 0.12) * 100)}%
+              </label>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {[
+                  { label: 'Mute (0%)', val: 0 },
+                  { label: 'Subtle 8% (Recommended)', val: 0.08 },
+                  { label: 'Standard 12%', val: 0.12 },
+                  { label: '20%', val: 0.20 },
+                ].map((preset) => (
+                  <button
+                    key={preset.val}
+                    type="button"
+                    className={`chip ${form.bgm_volume === preset.val ? 'active' : 'ghost'}`}
+                    style={{ padding: '1px 6px', fontSize: 10 }}
+                    onClick={() => set('bgm_volume', preset.val)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input id="gc-bgm-vol" type="range" min={0} max={0.5} step={0.01}
+              value={form.bgm_volume ?? 0.12}
+              onChange={(e) => set('bgm_volume', Number(e.target.value))} />
+            <div className="hint">
+              Auto-ducks automatically when character or voiceover speech is present.
+            </div>
+          </div>
+
+          {/* BGM Track Selector */}
+          <div className="field" style={{ marginTop: 10 }}>
+            <label htmlFor="gc-bgm-track">Background Music Track</label>
+            <select
+              id="gc-bgm-track"
+              value={form.bgm_track || ''}
+              onChange={(e) => set('bgm_track', e.target.value)}
+            >
+              <option value="">🤖 Auto (AI Scene Mood Match — Recommended)</option>
+              <option value="none">🔇 None / Mute BGM</option>
+              <optgroup label="Curated Royalty-Free Catalog (CC0 / YouTube Safe)">
+                <option value="suspense_dark_drone">⚡ Dark Ambient Tension Drone (Suspense)</option>
+                <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Subtle Pulse (Urgency)</option>
+                <option value="drama_melancholy_pad">🎭 Dramatic Ambient Pad (Emotion)</option>
+                <option value="action_driving_synth">🔥 Driving Action Synth Pulse (High Energy)</option>
+                <option value="neutral_warm_lofi">☕ Warm Lo-Fi Ambient Pad (Chill)</option>
+              </optgroup>
+            </select>
+            <div className="hint">
+              Auto mode automatically analyzes the scene tone and binds the matching royalty-free music track on-the-fly.
+            </div>
+          </div>
+
+          {/* Anti-Copyright Dialogue Shield */}
+          {showShield && (
+            <div className="field" style={{ marginTop: 10, padding: '10px 12px', background: 'var(--panel-2)', borderRadius: 6, border: '1px solid var(--border)' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={form.anti_copyright_shield ?? true}
+                  onChange={(e) => set('anti_copyright_shield', e.target.checked)}
+                />
+                🛡️ Anti-Copyright Dialogue Shield (Default ON)
+              </label>
+              <div className="hint" style={{ marginTop: 4 }}>
+                {form.anti_copyright_shield ?? true
+                  ? 'ACTIVE: Isolates character dialogue frequency band, suppresses original soundtrack/OST, and shifts acoustic fingerprint to prevent YouTube Content ID claims.'
+                  : 'DISABLED: Raw original source audio is passed through without voice bandpass or acoustic fingerprint shifting.'}
+              </div>
+            </div>
+          )}
+        </fieldset>
+      )}
+
+      {(showFraming || showNarration || showAudio) && (
+        <div className="field">
+          <button type="button" className="secondary"
+            onClick={() => setShowAdvanced((s) => !s)}>
+            {showAdvanced ? 'Hide generation options' : 'Generation options'}
+          </button>
+          {showAdvanced && (
+            <div style={{ marginTop: 8 }}>
+              <div className="field">
+                <label htmlFor="gc-director">
+                  <input id="gc-director" type="checkbox"
+                    checked={form.ai_director_enabled}
+                    onChange={(e) => set('ai_director_enabled', e.target.checked)} />
+                  {' '}AI Director editorial planning (shots, cuts, pacing)
+                </label>
+              </div>
+              <div className="field">
+                <button type="button" className="ghost"
+                  onClick={() => onChange({ ...(options?.defaults ?? DEFAULT_FORM) })}>
+                  Reset all to server defaults
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

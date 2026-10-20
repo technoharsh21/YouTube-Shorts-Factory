@@ -49,9 +49,9 @@ CRITICAL RULES:
    - Segment 2 (context): The immediate conflict, unhinged dilemma, or terrible plan.
    - Segments 3, 4, 5... (commentary): Sarcastic roasts, rapid escalation, escalating panic, and funny reactions.
    - Penultimate Segment (payoff): The climactic punchline, sudden twist, or shocking reveal.
-   - Final Segment (ending - MANDATORY REPLAY LOOP): Conclude on an open grammatical half-clause that loops seamlessly right back into Segment 1's hook upon auto-replay (driving APV > 110%)!
-     * Example Ending: "And the most psychotic thing about this whole date plan is that..."
-     * -> Auto-loops into Hook: "...bro literally tried to wipe out the entire human race just to get a girl's attention!"
+   - Final Segment (ending - COMPLETE CONCLUSION & REPLAY): Conclude with a complete, punchy sentence or comedic payoff that delivers closure. The sentence MUST be grammatically complete and never trail off with ellipses ("...") or an open half-clause.
+     * Example Ending: "And that single unhinged move became the most legendary date disaster in human history."
+     * -> Auto-loops naturally into Hook: "Bro literally tried to wipe out the entire human race just to get a girl's attention!"
 
 6. STRICT TARGET LANGUAGE ENFORCEMENT (MANDATORY):
    - requirements.language names the required spoken language for the narration.

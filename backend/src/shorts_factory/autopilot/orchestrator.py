@@ -12,6 +12,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..candidates.dedup import (
+    DedupConfig,
+    ExistingSceneRange,
+    check_candidate_scene_overlap,
+    get_existing_scene_ranges,
+    suppress_overlapping,
+    suppress_previously_created_candidates,
+)
 from ..config import Settings, get_settings
 from ..db.database import Database
 from ..db.repos import (
@@ -272,6 +280,8 @@ def on_episode_analysis_completed(
         configured_types.add("action_clip")
     if short_types.enable_comedy_clips:
         configured_types.add("comedy_clip")
+    if short_types.enable_dialogue_punchlines:
+        configured_types.add("dialogue_punchline")
 
     if configured_types and configured_types.issubset(existing_types):
         log.info(
@@ -319,6 +329,7 @@ def on_episode_analysis_completed(
     series_title = clean_series_title(src.filename)
     intro_skip_s = float(proj_settings.get("intro_skip_s", 90.0))
     outro_skip_s = float(proj_settings.get("outro_skip_s", 30.0))
+    timeline_cuts = proj_settings.get("timeline_cuts", [])
 
     run_repo = CandidateRunRepository(db)
     cand_repo = CandidateRepository(db)
@@ -327,6 +338,7 @@ def on_episode_analysis_completed(
         "mode": "autopilot_episode",
         "intro_skip_s": intro_skip_s,
         "outro_skip_s": outro_skip_s,
+        "timeline_cuts": timeline_cuts,
     }
     run = run_repo.create(
         source_id=source_id,
@@ -353,6 +365,7 @@ def on_episode_analysis_completed(
                 target_duration_s=short_types.recap_duration_s,
                 intro_skip_s=intro_skip_s,
                 outro_skip_s=outro_skip_s,
+                timeline_cuts=timeline_cuts,
             )
             cand_repo.insert_many([cand])
             g_cfg = GenerationConfig(
@@ -459,6 +472,7 @@ def on_episode_analysis_completed(
             max_duration_s=short_types.clip_duration_s,
             intro_skip_s=intro_skip_s,
             outro_skip_s=outro_skip_s,
+            timeline_cuts=timeline_cuts,
         )
         windows = generate_windows(transcript, scenes, w_cfg)
         short_req = ShortRequirements(
@@ -466,6 +480,7 @@ def on_episode_analysis_completed(
             max_duration_s=short_types.clip_duration_s,
             intro_skip_s=intro_skip_s,
             outro_skip_s=outro_skip_s,
+            timeline_cuts=timeline_cuts,
         )
         scored: list[Candidate] = []
         safe_sha = src.sha256 if (src.sha256 and len(src.sha256) == 64) else "0" * 64
@@ -490,17 +505,75 @@ def on_episode_analysis_completed(
             c.status = "scored"
             scored.append(c)
 
+        # Intra-candidate deduplication to collapse overlapping sliding windows
+        suppress_overlapping(
+            scored,
+            DedupConfig(iou_threshold=0.50, containment_threshold=0.80),
+            score_key="final_score",
+        )
+
+        # Creation-time deduplication against previously created/approved/uploaded scenes and other projects
+        existing_scenes = get_existing_scene_ranges(
+            db,
+            source_id=source_id,
+            source_sha256=src.sha256 if src else None,
+            current_project_id=project_id,
+            include_ranked_candidates=True,
+        )
+        if existing_scenes:
+            suppress_previously_created_candidates(
+                scored, existing_scenes, threshold=0.40
+            )
+
         scored.sort(key=lambda x: x.final_score if x.final_score is not None else 0.0, reverse=True)
         cand_repo.insert_many(scored)
 
-        clip_idx = 0
+        scored_pool = [c for c in scored if c.status != "duplicate"]
+        if not scored_pool and scored:
+            scored_pool = scored
+
+        used_scenes: list[ExistingSceneRange] = list(existing_scenes)
+        used_cand_ids: set[str] = set()
+
+        def _pick_next_candidate() -> Candidate | None:
+            for c in scored_pool:
+                if c.candidate_id in used_cand_ids:
+                    continue
+                is_ov, _, _ = check_candidate_scene_overlap(
+                    c.start_s,
+                    c.end_s,
+                    used_scenes,
+                    threshold=0.35,
+                    cand_text=c.text,
+                    text_threshold=0.50,
+                )
+                if not is_ov:
+                    used_cand_ids.add(c.candidate_id)
+                    used_scenes.append(
+                        ExistingSceneRange(
+                            short_id=f"auto_{c.candidate_id}",
+                            source_id=source_id,
+                            source_sha256=src.sha256 or "",
+                            candidate_id=c.candidate_id,
+                            start_s=c.start_s,
+                            end_s=c.end_s,
+                            status="selected",
+                            text=c.text,
+                        )
+                    )
+                    return c
+            return None
+
         # Action Clips
         if short_types.enable_action_clips and "action_clip" not in existing_types:
             for idx in range(short_types.action_clips_count):
-                if clip_idx >= len(scored):
+                cand = _pick_next_candidate()
+                if not cand:
+                    log.warning(
+                        "no distinct non-overlapping candidate found for action clip",
+                        extra={"clip_index": idx + 1, "source_id": source_id},
+                    )
                     break
-                cand = scored[clip_idx]
-                clip_idx += 1
                 g_cfg = GenerationConfig(
                     render_profile="presentation",
                     captions_enabled=True,
@@ -529,10 +602,13 @@ def on_episode_analysis_completed(
         # Comedy Clips
         if short_types.enable_comedy_clips and "comedy_clip" not in existing_types:
             for idx in range(short_types.comedy_clips_count):
-                if clip_idx >= len(scored):
+                cand = _pick_next_candidate()
+                if not cand:
+                    log.warning(
+                        "no distinct non-overlapping candidate found for comedy clip",
+                        extra={"clip_index": idx + 1, "source_id": source_id},
+                    )
                     break
-                cand = scored[clip_idx]
-                clip_idx += 1
                 g_cfg = GenerationConfig(
                     render_profile="dialogue",
                     captions_enabled=True,
@@ -546,6 +622,42 @@ def on_episode_analysis_completed(
                     "intro_skip_s": intro_skip_s,
                     "outro_skip_s": outro_skip_s,
                     "title": f"[Funny Scene #{idx + 1}] {series_title}",
+                    GENERATION_KEY: g_cfg.model_dump(mode="json", exclude_none=True),
+                }
+                sh = short_repo.create(
+                    project_id=project_id,
+                    source_id=source_id,
+                    candidate_id=cand.candidate_id,
+                    run_id=run_id,
+                    requirements=reqs,
+                )
+                enqueue_short(queue, sh)
+                created_shorts.append(sh)
+
+        # Dialogue Punchlines
+        if short_types.enable_dialogue_punchlines and "dialogue_punchline" not in existing_types:
+            for idx in range(short_types.dialogue_punchlines_count):
+                cand = _pick_next_candidate()
+                if not cand:
+                    log.warning(
+                        "no distinct non-overlapping candidate found for dialogue punchline",
+                        extra={"clip_index": idx + 1, "source_id": source_id},
+                    )
+                    break
+                g_cfg = GenerationConfig(
+                    render_profile="dialogue",
+                    captions_enabled=True,
+                    source_audio_volume=1.0,
+                    narration_audio_volume=0.0,
+                    tone="dialogue punchline, original voice audio",
+                )
+                reqs = {
+                    "language": "original",
+                    "short_type": "dialogue_punchline",
+                    "narration_preference": "original_audio",
+                    "intro_skip_s": intro_skip_s,
+                    "outro_skip_s": outro_skip_s,
+                    "title": f"[Dialogue #{idx + 1}] {series_title}",
                     GENERATION_KEY: g_cfg.model_dump(mode="json", exclude_none=True),
                 }
                 sh = short_repo.create(

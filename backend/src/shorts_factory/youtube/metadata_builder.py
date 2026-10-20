@@ -488,6 +488,55 @@ def build_youtube_upload_metadata(
             story_arc=story_arc,
         )
 
+    is_explicit_human_title = bool(
+        (override_title is not None and override_title.strip() and not is_placeholder_title(override_title))
+        or (meta.get("title") and str(meta["title"]).strip() and not is_placeholder_title(str(meta["title"])))
+    )
+
+    if not is_explicit_human_title:
+        # Language alignment: if language is Hindi, ensure clear Hindi indication so viewers are not misled
+        if lang in ("hi", "hindi") or "hindi" in stype:
+            if "[hindi" not in final_title.lower() and "hindi" not in final_title.lower():
+                badge, _, _ = get_short_category_label(stype, lang)
+                clean_t = re.sub(r"(?i)\s*#shorts", "", final_title).strip()
+                cand_hi = f"{badge} {clean_t}"
+                if len(cand_hi) + len(" #shorts") <= 100:
+                    final_title = f"{cand_hi} #shorts"
+                else:
+                    budget = 100 - len(f"{badge} ") - len(" #shorts")
+                    final_title = f"{badge} {clean_t[:budget].rstrip()} #shorts"
+
+        # Always enforce #shorts in final auto title within 100 characters
+        if "#shorts" not in final_title.lower():
+            if len(final_title) + len(" #shorts") <= 100:
+                final_title = f"{final_title} #shorts"
+            else:
+                final_title = f"{final_title[:92].rstrip()} #shorts"
+
+    if override_title is not None and len(override_title.strip()) > 100:
+        final_title = override_title.strip()
+    else:
+        final_title = final_title[:100].strip()
+
+    # Title deduplication against already uploaded videos to prevent YouTube spam suppression
+    if db:
+        try:
+            with db.connect() as conn:
+                existing_titles = conn.execute(
+                    "SELECT lower(trim(title)) AS t FROM youtube_upload WHERE status = 'uploaded'"
+                ).fetchall()
+                existing_set = {r["t"] for r in existing_titles}
+                if final_title.lower().strip() in existing_set:
+                    no_shorts = re.sub(r"(?i)\s*#shorts", "", final_title).strip()
+                    cand_dedup = f"{no_shorts} (Scene Cut) #shorts"
+                    if len(cand_dedup) <= 100:
+                        final_title = cand_dedup
+                    else:
+                        budget = 100 - len(" (Scene Cut) #shorts")
+                        final_title = f"{no_shorts[:budget].rstrip()} (Scene Cut) #shorts"
+        except Exception:
+            pass
+
     # 2. Resolve Description (Enforce 100% English)
     final_description: str
     if (

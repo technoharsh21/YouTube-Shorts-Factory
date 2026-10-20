@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -450,6 +451,53 @@ def get_source(source_id: str) -> SourceVideoResponse:
     return _source_response(src)
 
 
+@_sources.api_route("/{source_id}/media/video", methods=["GET", "HEAD"])
+def source_media_video(source_id: str) -> FileResponse:
+    """Stream browser-compatible MP4 for in-browser video playback and live crop preview."""
+    assert _db is not None
+    src = SourceVideoRepository(_db).get(source_id)
+    if src is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source not found")
+    if not src.storage_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source has no media file recorded")
+    resolved = Path(src.storage_path).resolve()
+    if not resolved.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="source media file not found on disk")
+
+    # If a web-friendly preview MP4 exists, prefer it so MKV/HEVC files play smoothly in browsers
+    preview_path = resolved.parent / f"{source_id}_preview.mp4"
+    if preview_path.is_file():
+        return FileResponse(preview_path, media_type="video/mp4")
+
+    # If the original file is already .mp4, serve it directly
+    if resolved.suffix.lower() == ".mp4":
+        return FileResponse(resolved, media_type="video/mp4")
+
+    # For non-mp4 files (e.g. MKV/AVI/WebM/HEVC), quickly generate a web preview MP4 if not present
+    try:
+        import subprocess
+        cmd = [
+            "ffmpeg", "-y", "-i", str(resolved),
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+            "-vf", "scale=-2:480",
+            "-c:a", "aac", "-b:a", "96k",
+            "-movflags", "+faststart",
+            str(preview_path),
+        ]
+        subprocess.run(cmd, check=True, timeout=120, capture_output=True)
+        if preview_path.is_file():
+            return FileResponse(preview_path, media_type="video/mp4")
+    except Exception:
+        pass
+
+    ctype, _ = mimetypes.guess_type(str(resolved))
+    media_type = ctype or "video/mp4"
+    return FileResponse(resolved, media_type=media_type)
+
+
 def _lazy_probe(src: SourceVideo) -> SourceVideo:
     """Probe a stored source that has no persisted media metadata yet.
 
@@ -707,11 +755,16 @@ def start_episode_recap(
     run_repo = CandidateRunRepository(_db)
     cand_repo = CandidateRepository(_db)
 
+    effective_cuts = req_body.timeline_cuts
+    if not effective_cuts and req_body.config and req_body.config.timeline_cuts:
+        effective_cuts = req_body.config.timeline_cuts
+
     reqs = {
         "mode": "episode_recap",
         "target_duration_s": req_body.duration_s,
         "intro_skip_s": req_body.intro_skip_s,
         "outro_skip_s": req_body.outro_skip_s,
+        "timeline_cuts": [c.model_dump() for c in effective_cuts],
         "custom_instruction": req_body.custom_instruction,
         "narration_preference": "narrated",
     }
@@ -746,6 +799,7 @@ def start_episode_recap(
             target_duration_s=req_body.duration_s,
             intro_skip_s=req_body.intro_skip_s,
             outro_skip_s=req_body.outro_skip_s,
+            timeline_cuts=effective_cuts,
         )
     except Exception as exc:
         raise HTTPException(
@@ -1366,6 +1420,39 @@ def create_short(body: ShortCreate) -> ShortStartResponse:
                     short=_short_response(existing),
                     job=_job_response(active))
 
+    force = getattr(body, "force", False)
+    if not force:
+        from ..candidates.dedup import check_candidate_scene_overlap, get_existing_scene_ranges
+
+        existing_scenes = get_existing_scene_ranges(
+            _db,
+            source_id=cand.source_id,
+            source_sha256=cand.source_sha256,
+            include_ranked_candidates=False,
+        )
+        scenes_to_check = [
+            s for s in existing_scenes
+            if s.short_id and (s.status == "completed" or s.is_uploaded or s.candidate_id != cand.candidate_id)
+        ]
+        is_dup, matching_scene, metric = check_candidate_scene_overlap(
+            cand.start_s,
+            cand.end_s,
+            scenes_to_check,
+            threshold=0.40,
+            cand_text=getattr(cand, "text", ""),
+            text_threshold=0.50,
+        )
+        if is_dup and matching_scene is not None and matching_scene.short_id:
+            tag = "uploaded video" if matching_scene.is_uploaded else "short"
+            detail = (
+                f"Duplicate content rejected: candidate scene [{cand.start_s:.1f}s - {cand.end_s:.1f}s] "
+                f"overlaps/matches {int(metric * 100)}% with existing {tag} {matching_scene.short_id}"
+            )
+            if matching_scene.title:
+                detail += f" ('{matching_scene.title}')"
+            detail += ". Pass force=true to override and create anyway."
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
     requirements = _with_subtitle_provenance(
         _merge_generation(
             run["requirements"], body.config,
@@ -1693,6 +1780,44 @@ def approve_short(short_id: str, body: ReviewApproveRequest) -> ReviewResponse:
     approval is persisted here, never trusted from a client. After a
     request-changes the reviewer re-opens with ``start`` first."""
     short = _prepare_for_action(_load_short(short_id))
+
+    force = getattr(body, "force", False)
+    if not force:
+        from ..candidates.dedup import check_candidate_scene_overlap, get_existing_scene_ranges
+
+        cand_id = short.get("candidate_id")
+        cand = CandidateRepository(_db).get(cand_id) if cand_id else None
+        if cand is not None:
+            existing_scenes = get_existing_scene_ranges(
+                _db,
+                source_id=short.get("source_id"),
+                source_sha256=getattr(cand, "source_sha256", None),
+                exclude_short_id=short_id,
+                include_ranked_candidates=False,
+            )
+            approved_or_uploaded = [
+                s for s in existing_scenes
+                if s.short_id and (s.is_approved or s.is_uploaded) and s.short_id != short_id
+            ]
+            is_dup, matching_scene, metric = check_candidate_scene_overlap(
+                cand.start_s,
+                cand.end_s,
+                approved_or_uploaded,
+                threshold=0.40,
+                cand_text=getattr(cand, "text", ""),
+                text_threshold=0.50,
+            )
+            if is_dup and matching_scene is not None:
+                tag = "uploaded video" if matching_scene.is_uploaded else "approved short"
+                detail = (
+                    f"Duplicate content approval blocked: short scene [{cand.start_s:.1f}s - {cand.end_s:.1f}s] "
+                    f"overlaps/matches ({int(metric * 100)}%) with {tag} {matching_scene.short_id}"
+                )
+                if matching_scene.title:
+                    detail += f" ('{matching_scene.title}')"
+                detail += ". Pass force=true in approval request to override and approve anyway."
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
     response = _run_review(short, lambda s: review_svc.approve(
         s, checklist=body.checklist, reviewer=body.reviewer, notes=body.notes,
         note_items=body.note_items, rating=body.rating, set_meta=_set_meta))

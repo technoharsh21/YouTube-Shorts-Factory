@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from ..candidates.requirements import TimelineCut
 from ..candidates.scoring import ScoringWeights
 from ..generation import GenerationConfig
 from ..review.model import ReviewChecklist, ReviewNote
@@ -264,14 +265,16 @@ class ShortCreate(BaseModel):
 
     candidate_id: str
     config: GenerationConfig | None = None
+    force: bool = Field(default=False, description="Override duplicate scene check and force short creation")
 
 
 class EpisodeRecapCreate(BaseModel):
     """Request a full-episode story recap short (30-180s) with optional intro/outro trimming."""
 
-    duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
+    duration_s: float = Field(default=50.0, ge=20.0, le=180.0, description="Target duration in seconds (default 50.0s for Shorts < 60s)")
     intro_skip_s: float = Field(default=0.0, ge=0.0)
     outro_skip_s: float = Field(default=0.0, ge=0.0)
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude")
     custom_instruction: str = ""
     #: Optional style/narration/audio choices (same form as single Shorts
     #: and batches). Recap duration is carried by ``duration_s``; duration
@@ -325,6 +328,7 @@ class ReviewApproveRequest(BaseModel):
     notes: str = Field(default="", max_length=4000)
     note_items: list[ReviewNote] = Field(default_factory=list)
     rating: int | None = Field(default=None, ge=0, le=5)
+    force: bool = Field(default=False, description="Override duplicate content approval check if true")
 
 
 class ReviewRejectRequest(BaseModel):
@@ -783,7 +787,7 @@ class ProductionPackCreate(BaseModel):
     english_moments_count: int = Field(default=5, ge=1, le=10)
     include_hindi_recap: bool = True
     include_english_recap: bool = True
-    recap_duration_s: float = Field(default=75.0, ge=30.0, le=180.0)
+    recap_duration_s: float = Field(default=50.0, ge=20.0, le=180.0, description="Target duration for recaps in seconds (default 50.0s)")
     include_popular_dialogues: bool = True
     dialogues_count: int = Field(default=2, ge=1, le=5)
     include_promo_teasers: bool = True
@@ -791,6 +795,7 @@ class ProductionPackCreate(BaseModel):
 
     intro_skip_s: float = Field(default=0.0, ge=0.0)
     outro_skip_s: float = Field(default=0.0, ge=0.0)
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude")
     render_framing: Literal[
         "centered", "smart", "full_bleed", "blurred_background",
         "top_bottom", "presentation", "card"
@@ -800,6 +805,7 @@ class ProductionPackCreate(BaseModel):
 
     hindi_voice: str | None = None
     english_voice: str | None = None
+    narration_preference: Literal["any", "narrated", "original_audio"] = "any"
 
 
 class PackShortItem(BaseModel):

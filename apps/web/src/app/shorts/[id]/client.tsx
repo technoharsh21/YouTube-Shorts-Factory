@@ -818,6 +818,20 @@ export default function ShortDetailClient({
     }
   }
 
+  async function syncYouTubeStatus() {
+    setYtBusy(true);
+    setYtMsg(null);
+    try {
+      await api(`/shorts/${shortId}/youtube/sync`, { method: "POST" });
+      setYtMsg("YouTube status synchronized with channel.");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
   // Init form from review
   useEffect(() => {
     if (review) {
@@ -1631,10 +1645,29 @@ export default function ShortDetailClient({
                   Step 3: Publish to YouTube
                 </h3>
                 {ytConn?.status === "connected" && (
-                  <span style={{ fontSize: 12, padding: "3px 10px", borderRadius: 12, backgroundColor: "rgba(34, 197, 94, 0.15)", color: "#22c55e", fontWeight: 500, display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#22c55e" }} />
-                    {ytConn.channel_title ? `Channel: ${ytConn.channel_title}` : "Connected"}
-                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button
+                      type="button"
+                      onClick={syncYouTubeStatus}
+                      disabled={ytBusy}
+                      style={{
+                        fontSize: 12,
+                        padding: "3px 8px",
+                        background: "transparent",
+                        border: "1px solid var(--border)",
+                        borderRadius: 4,
+                        color: "var(--text-2)",
+                        cursor: ytBusy ? "not-allowed" : "pointer",
+                      }}
+                      title="Sync live status from YouTube channel"
+                    >
+                      {ytBusy ? "Syncing…" : "🔄 Sync YouTube"}
+                    </button>
+                    <span style={{ fontSize: 12, padding: "3px 10px", borderRadius: 12, backgroundColor: "rgba(34, 197, 94, 0.15)", color: "#22c55e", fontWeight: 500, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <span style={{ width: 6, height: 6, borderRadius: "50%", backgroundColor: "#22c55e" }} />
+                      {ytConn.channel_title ? `Channel: ${ytConn.channel_title}` : "Connected"}
+                    </span>
+                  </div>
                 )}
               </div>
 

@@ -1023,7 +1023,7 @@ UPLOAD_TRANSITIONS: dict[str, set[str]] = {
     "pending": {"uploading", "failed"},
     "uploading": {"uploaded", "failed", "pending"},
     "failed": {"pending"},
-    "uploaded": set(),
+    "uploaded": {"failed"},
 }
 
 #: Thumbnail lifecycle — independent of the video status (a thumbnail

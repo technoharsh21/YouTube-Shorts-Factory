@@ -146,20 +146,35 @@ def scan_episodes_directory(
                     rows = conn.execute(
                         "SELECT s.requirements_json, s.status FROM shorts s"
                         " JOIN source_videos sv ON sv.id = s.source_id"
-                        " WHERE (sv.filename = ? OR sv.storage_path = ?)"
+                        " WHERE (sv.filename = ? OR sv.storage_path = ?"
+                        "        OR (sv.sha256 != '' AND sv.sha256 IN (SELECT sha256 FROM source_videos WHERE filename = ? OR storage_path = ?)))"
                         " AND s.status != 'failed'",
-                        (p.name, str(p)),
+                        (p.name, str(p), p.name, str(p)),
                     ).fetchall()
                     if rows:
-                        already_proc = True
                         existing_count = len(rows)
                         for r in rows:
                             req = json.loads(r["requirements_json"] or "{}")
                             st = req.get("short_type")
                             if st and st not in existing_types:
                                 existing_types.append(st)
+
+                        configured_types: set[str] = set()
+                        if cfg.short_types.enable_hindi_recap:
+                            configured_types.add("hindi_recap")
+                        if cfg.short_types.enable_english_recap:
+                            configured_types.add("english_recap")
+                        if cfg.short_types.enable_action_clips:
+                            configured_types.add("action_clip")
+                        if cfg.short_types.enable_comedy_clips:
+                            configured_types.add("comedy_clip")
+                        if cfg.short_types.enable_dialogue_punchlines:
+                            configured_types.add("dialogue_punchline")
+
+                        all_configured_done = bool(configured_types and configured_types.issubset(set(existing_types)))
                         has_completed = any(r["status"] == "completed" for r in rows)
-                        ep_status = "completed" if has_completed else "processing"
+                        already_proc = all_configured_done or (has_completed and existing_count >= shorts_per_ep)
+                        ep_status = "completed" if (all_configured_done or (has_completed and existing_count >= shorts_per_ep)) else "processing"
                     else:
                         src_row = conn.execute(
                             "SELECT status FROM source_videos WHERE filename = ? OR storage_path = ?",

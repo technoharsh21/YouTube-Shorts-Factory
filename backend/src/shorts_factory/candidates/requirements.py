@@ -34,6 +34,62 @@ KNOWN_CONTENT_TYPES: Final[frozenset[str]] = frozenset({
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
+class TimelineCut(BaseModel):
+    """A user-defined time interval excluded from candidate extraction and rendering."""
+
+    start_s: float = Field(ge=0.0, description="Cut start timestamp in seconds")
+    end_s: float = Field(gt=0.0, description="Cut end timestamp in seconds")
+    label: str = Field(default="", max_length=100, description="Optional label: 'intro', 'outro', 'ad', etc.")
+
+    @model_validator(mode="after")
+    def validate_interval(self) -> TimelineCut:
+        if self.end_s <= self.start_s:
+            raise ValueError(f"Cut end_s ({self.end_s}) must be greater than start_s ({self.start_s})")
+        return self
+
+
+def normalize_timeline_cuts(
+    cuts: list[TimelineCut] | list[dict[str, Any]] | None,
+    intro_skip_s: float = 0.0,
+    outro_skip_s: float = 0.0,
+    source_duration_s: float | None = None,
+) -> list[TimelineCut]:
+    """Merge legacy intro/outro skips into a unified, non-overlapping sorted cut list."""
+    merged: list[TimelineCut] = []
+    if cuts:
+        for c in cuts:
+            if isinstance(c, TimelineCut):
+                merged.append(c)
+            elif isinstance(c, dict):
+                merged.append(TimelineCut.model_validate(c))
+
+    if intro_skip_s > 0:
+        merged.append(TimelineCut(start_s=0.0, end_s=float(intro_skip_s), label="intro"))
+    if outro_skip_s > 0 and source_duration_s and source_duration_s > outro_skip_s:
+        merged.append(
+            TimelineCut(
+                start_s=max(0.0, float(source_duration_s - outro_skip_s)),
+                end_s=float(source_duration_s),
+                label="outro",
+            )
+        )
+
+    if not merged:
+        return []
+
+    sorted_cuts = sorted(merged, key=lambda c: (c.start_s, c.end_s))
+    collapsed: list[TimelineCut] = [sorted_cuts[0]]
+    for cur in sorted_cuts[1:]:
+        prev = collapsed[-1]
+        if cur.start_s <= prev.end_s:
+            prev.end_s = max(prev.end_s, cur.end_s)
+            if cur.label and cur.label not in prev.label:
+                prev.label = f"{prev.label}, {cur.label}" if prev.label else cur.label
+        else:
+            collapsed.append(cur)
+    return collapsed
+
+
 class ShortRequirements(BaseModel):
     """Validated user specification for a candidate generation run."""
 
@@ -45,6 +101,8 @@ class ShortRequirements(BaseModel):
     intro_skip_s: float = Field(default=0.0, ge=0.0)
     #: Skip ending / outro credits & preview (seconds).
     outro_skip_s: float = Field(default=0.0, ge=0.0)
+    #: Arbitrary time intervals excluded from candidate extraction (mid-episode intros, ads, etc.)
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list)
     #: Content type slug (extensible). See KNOWN_CONTENT_TYPES.
     content_type: str = "interesting"
     language: str = Field(default="en", min_length=2, max_length=10)

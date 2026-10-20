@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .candidates.requirements import TimelineCut
+
 if TYPE_CHECKING:
     from .config import Settings
 
@@ -55,6 +57,7 @@ class GenerationConfig(BaseModel):
     max_duration_s: float | None = Field(default=None, gt=0, le=180)
     intro_skip_s: float | None = Field(default=None, ge=0)
     outro_skip_s: float | None = Field(default=None, ge=0)
+    timeline_cuts: list[TimelineCut] | None = None
 
     # ── Video style (render profile subsystem — presets are the vocabulary) ──
     #: Named render preset name (see render/profile.PRESETS): controls
@@ -174,6 +177,8 @@ class GenerationConfig(BaseModel):
             updates["intro_skip_s"] = self.intro_skip_s
         if self.outro_skip_s is not None:
             updates["outro_skip_s"] = self.outro_skip_s
+        if self.timeline_cuts is not None:
+            updates["timeline_cuts"] = [c.model_dump() for c in self.timeline_cuts]
         if self.tone is not None:
             updates["tone"] = self.tone
         if self.custom_instruction is not None:

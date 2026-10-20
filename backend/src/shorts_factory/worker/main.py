@@ -133,7 +133,7 @@ def poll_schedules_once(
                     "youtube.upload",
                     {"upload_id": stale_upload["id"]},
                     idempotency_key=f"youtube:upload:{stale_upload['id']}",
-                    max_attempts=settings.yt_upload_max_attempts,
+                    max_attempts=getattr(settings, "yt_upload_max_attempts", 3),
                 )
                 enqueued += 1
                 log.info(
@@ -150,6 +150,23 @@ def poll_schedules_once(
         now, settings.yt_schedule_lead_s,
         retry_throttle_s=settings.yt_schedule_poll_interval_s,
     ):
+        # Deduplication guard: do not upload if short is already uploaded to YouTube
+        short_uploads = service.upload_repo.list_for_short(schedule["short_id"])
+        already_uploaded = next(
+            (u for u in short_uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")),
+            None,
+        )
+        if already_uploaded:
+            log.info(
+                "cancelling due schedule %s for short %s: already uploaded to YouTube as %s",
+                schedule["id"],
+                schedule["short_id"],
+                already_uploaded["youtube_video_id"],
+            )
+            with contextlib.suppress(Exception):
+                repo.set_state(schedule["id"], "cancelled")
+            continue
+
         scheduled_dt = parse_utc(schedule["scheduled_at_utc"])
         if now >= scheduled_dt:
             log.info(

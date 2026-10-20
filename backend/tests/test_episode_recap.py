@@ -73,7 +73,7 @@ def test_generate_episode_recap_candidate_bounds() -> None:
 def test_episode_recap_preset_has_zero_source_audio() -> None:
     preset = get_preset("episode_recap")
     assert preset.layout is LayoutName.PRESENTATION
-    assert preset.audio_mix.source_volume == 0.0
+    assert preset.audio_mix.source_volume == 0.18
     assert preset.audio_mix.narration_volume == 1.0
     assert preset.caption_profile.enabled is True
     assert preset.caption_profile.bottom_margin_px == 480

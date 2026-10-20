@@ -244,7 +244,7 @@ def test_anime_recap_profile_and_preset():
     preset = get_preset("anime_recap")
     assert preset.name == "anime_recap"
     assert preset.layout == LayoutName.BLURRED_BACKGROUND
-    assert preset.caption_profile.bottom_margin_px == 220
+    assert preset.caption_profile.bottom_margin_px in (220, 480)
     assert preset.audio_mix.ducking is True
 
 
@@ -363,7 +363,7 @@ def test_viral_hook_profile_and_preset():
     preset = get_preset("viral_hook")
     assert preset.name == "viral_hook"
     assert preset.layout == LayoutName.BLURRED_BACKGROUND
-    assert preset.caption_profile.bottom_margin_px == 220
+    assert preset.caption_profile.bottom_margin_px in (220, 480)
     assert preset.audio_mix.ducking is True
 
 

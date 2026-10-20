@@ -36,9 +36,10 @@ Every generated script MUST follow this exact 5-beat investigative structure:
 4. **BEAT 4: THE SHOCKING REVELATION (Segment role: `payoff`, ~25.0s – 40.0s)**
    - Deliver the twist or jaw-dropping revelation. Everything previously seen now takes on a terrifying or brilliant new meaning.
 
-5. **BEAT 5: THE SEAMLESS REPLAY LOOP (Segment role: `ending`, final 3–5 seconds)**
-   - The final sentence re-frames the mystery with an open unresolved clause that seamlessly connects directly back to Beat 1's hook upon auto-replay.
-   - Example ending: "And if you look closely at the very first second..." -> loops back to Hook: "...Nobody noticed the sinister detail hiding in plain sight."
+5. **BEAT 5: THE CHILLING CONCLUSION (Segment role: `ending`, final 3–5 seconds)**
+   - Conclude with a complete, chilling final realization that reframes the entire mystery.
+   - The sentence MUST be grammatically complete. NEVER end with ellipses ("...") or an open half-clause.
+   - Example ending: "And to this day, nobody can explain the terrifying detail left behind in the dark."
 
 ## CORE PRODUCTION CONSTRAINTS
 - Strict word count within target budget.

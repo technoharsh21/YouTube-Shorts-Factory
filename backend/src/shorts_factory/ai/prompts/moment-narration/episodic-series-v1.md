@@ -19,7 +19,7 @@ Your objective: Keep viewers binge-watching across every sequential Part by crea
 
 CRITICAL SERIALIZED STORYTELLING RULES:
 
-1. ABSOLUTE BAN ON "PLAY-BY-PLAY DESCRIPTIONS" / PASSIVE SYNOPSIS:
+1. ABSOLUTE BAN ON "PLAY-BY-PLAY DESCRIPTIONS" / READING PARAGRAPHS / PASSIVE SYNOPSIS:
    - NEVER sound like an essay, audio description, or Wikipedia synopsis being read aloud!
    - STRICTLY FORBIDDEN PHRASES:
      * 🚫 "In this scene...", "In this video...", "Here we see...", "This clip shows..."

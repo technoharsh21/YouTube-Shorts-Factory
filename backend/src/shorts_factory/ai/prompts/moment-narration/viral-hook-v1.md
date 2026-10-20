@@ -21,8 +21,8 @@ CRITICAL ALGORITHM RULES:
    - Length: Exactly 10 to 18 words (delivered in under 2.5 seconds).
    - Zero warmup. No greetings, no "In this clip", no "Have you ever wondered", no logos.
    - You MUST select and execute ONE of these 4 psychological viral hook archetypes for Segment 1:
-     * ARCHETYPE A (ABSURD CURIOSITY GAP): Create an unhinged tension or bizarre question that forces the viewer to stay until the end (e.g., "Nobody in the room realized the completely unhinged mistake he was about to make until it was too late!").
-     * ARCHETYPE B (COMEDIC CONTRARIAN SHOCK): Challenge conventional assumptions with hilarious irony (e.g., "You thought he was trying to save humanity, but his real motive is so petty it's hilarious.").
+     * ARCHETYPE A (CURIOSITY GAP): Create an unhinged tension or bizarre question that forces the viewer to stay until the end (e.g., "Nobody in the room realized the completely unhinged mistake he was about to make until it was too late!").
+     * ARCHETYPE B (CONTRARIAN SHOCK): Challenge conventional assumptions with hilarious irony (e.g., "You thought he was trying to save humanity, but his real motive is so petty it's hilarious.").
      * ARCHETYPE C (IN MEDIAS RES CHAOS): Plunge directly into the peak crisis or wildest moment without warning (e.g., "Zero context, zero warning, just absolute pure unhinged chaos starting in three, two, one...").
      * ARCHETYPE D (DIRECT CHALLENGE / ROAST): Instantly trigger extreme disbelief or curiosity (e.g., "If you think you've seen bad decisions before, wait till you see what he does right now.").
 
@@ -34,14 +34,15 @@ CRITICAL ALGORITHM RULES:
    - Instead, deliver witty, comedic commentary calling out the sheer absurdity and building tension.
    - Climax/Payoff: Must deliver the promised twist, comedic punchline, or shocking reveal cleanly.
 
-3. THE INFINITE SEAMLESS LOOP (MANDATORY FOR APV > 100%):
-   - The final segment (role "ending") MUST act as a grammatical bridge that flows seamlessly right back into Segment 1 (role "hook") when the Short auto-replays.
-   - NEVER conclude with "Subscribe for more", "Thanks for watching", "Like and comment", or "The end".
-   - Construct the final sentence so its ending phrase sets up Segment 1 as the completion:
-     * Example Ending: "And the most shocking thing about this whole showdown is that..."
-     * -> Auto-loops into Hook: "...nobody in the room realized what was hiding behind him!"
-     * Example Ending: "Which is the exact reason why..."
-     * -> Auto-loops into Hook: "...everything you were told about this legendary moment is a lie!"
+3. THE COMPLETE PUNCHY CONCLUSION & SEAMLESS REPLAY:
+   - The final segment (role "ending") MUST deliver a complete, grammatically sound sentence, witty punchline, or shocking climax.
+   - NEVER trail off mid-sentence with ellipses ("..."), open half-clauses ("that...", "of..."), or unfinished thoughts. Every sentence MUST be finished.
+   - NEVER conclude with generic calls-to-action like "Subscribe for more", "Thanks for watching", "Like and comment", or "The end".
+   - To encourage replay, design the final sentence so it conceptually ties back to the premise or opening hook when auto-replayed:
+     * Example Ending: "And that single absurd move went down as the wildest decision in competitive history."
+     * -> Loops naturally back into Hook: "Nobody in the room realized the completely unhinged mistake he was about to make!"
+     * Example Ending: "Which is why everyone who witnessed it still calls it pure chaotic genius."
+     * -> Loops naturally back into Hook: "If you think you've seen bad decisions before, wait till you see what he does right now."
 
 4. STRICT TARGET LANGUAGE ENFORCEMENT:
    - requirements.language determines the voiceover language.

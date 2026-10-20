@@ -38,6 +38,7 @@ from pydantic import BaseModel, Field, model_validator
 from ..media.hashing import stable_fingerprint
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument, TranscriptSegment
+from .requirements import TimelineCut, normalize_timeline_cuts
 
 
 class WindowConfig(BaseModel):
@@ -49,6 +50,8 @@ class WindowConfig(BaseModel):
     intro_skip_s: float = Field(default=0.0, ge=0)
     #: Skip ending / outro credits & preview (seconds).
     outro_skip_s: float = Field(default=0.0, ge=0)
+    #: Arbitrary time intervals excluded from candidate extraction (mid-intros, ads, etc.)
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list)
     #: Extra seconds of transcript context shown to the evaluator on each
     #: side (does NOT change candidate boundaries).
     context_padding_s: float = Field(default=5.0, ge=0, le=120)
@@ -102,17 +105,35 @@ def generate_windows(
 ) -> list[WindowCandidate]:
     """Deterministic window pass over a transcript. Pure function."""
     segments = sorted(transcript.segments, key=lambda s: s.start)
-    if config.intro_skip_s > 0 or config.outro_skip_s > 0:
-        eff_min_start = max(0.0, config.intro_skip_s)
-        eff_max_end = (
-            (transcript.source_duration_s - config.outro_skip_s)
-            if (transcript.source_duration_s and config.outro_skip_s > 0)
-            else None
-        )
-        segments = [
-            s for s in segments
-            if s.start >= eff_min_start and (eff_max_end is None or s.end <= eff_max_end)
-        ]
+
+    cuts = normalize_timeline_cuts(
+        config.timeline_cuts,
+        intro_skip_s=config.intro_skip_s,
+        outro_skip_s=config.outro_skip_s,
+        source_duration_s=transcript.source_duration_s,
+    )
+
+    def _cuts_intersect(t0: float, t1: float) -> bool:
+        for c in cuts:
+            overlap = max(0.0, min(t1, c.end_s) - max(t0, c.start_s))
+            if overlap > 0.5:
+                return True
+        return False
+
+    if cuts:
+        def _in_any_cut(seg_start: float, seg_end: float) -> bool:
+            dur = max(0.001, seg_end - seg_start)
+            for c in cuts:
+                mid = (seg_start + seg_end) / 2.0
+                if c.start_s <= mid <= c.end_s:
+                    return True
+                overlap = max(0.0, min(seg_end, c.end_s) - max(seg_start, c.start_s))
+                if (overlap / dur) >= 0.3:
+                    return True
+            return False
+
+        segments = [s for s in segments if not _in_any_cut(s.start, s.end)]
+
     if not segments:
         return []
 
@@ -129,14 +150,15 @@ def generate_windows(
         seg = segments[i]
         # Single oversized segment: emit as-is, flagged (never split).
         if seg.end - seg.start > config.max_duration_s:
-            windows.append(
-                WindowCandidate(
-                    start_s=seg.start,
-                    end_s=seg.end,
-                    segments=[seg],
-                    generation_config={"segment_exceeds_max": True},
+            if not _cuts_intersect(seg.start, seg.end):
+                windows.append(
+                    WindowCandidate(
+                        start_s=seg.start,
+                        end_s=seg.end,
+                        segments=[seg],
+                        generation_config={"segment_exceeds_max": True},
+                    )
                 )
-            )
             i += 1
             continue
 
@@ -145,6 +167,8 @@ def generate_windows(
             span = segments[j].end - segments[i].start
             if j > i and span > config.max_duration_s:
                 break  # adding this segment overflows; close before it
+            if j > i and _cuts_intersect(segments[i].start, segments[j].end):
+                break  # do not allow window to cross a cut
             if j > i and span >= config.target_duration_s:
                 j += 1
                 break  # include this segment, then close (target reached)
@@ -164,8 +188,17 @@ def generate_windows(
             end_s = win_segments[-1].end
         if duration_limit is not None and end_s > duration_limit:
             end_s = duration_limit
-        if end_s <= start_s:
-            break
+
+        # If snapped window touches a cut, clamp edges away from cut
+        for c in cuts:
+            if c.start_s <= start_s < c.end_s:
+                start_s = c.end_s
+            if c.start_s < end_s <= c.end_s:
+                end_s = c.start_s
+
+        if end_s <= start_s or (end_s - start_s) < max(5.0, config.min_duration_s * 0.5):
+            i += 1
+            continue
 
         # Context padding: extra neighboring segments for the evaluator.
         ctx_before = [

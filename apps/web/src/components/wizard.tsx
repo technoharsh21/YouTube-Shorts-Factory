@@ -46,6 +46,7 @@ import {
 } from '@/components/ui';
 import { useGenerateConfigForm, GenerateConfigFields } from '@/components/generate-config';
 import { WatermarkPositioner } from '@/components/watermark-positioner';
+import { TimelineCut, TimelineSectionEditor } from '@/components/timeline-section-editor';
 import {
   SubtitleTrackFields,
   TRANSCRIBE_ID,
@@ -351,6 +352,18 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [recapS, setRecapS] = useState(75);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
+  const [timelineCuts, setTimelineCuts] = useState<TimelineCut[]>([]);
+
+  const handleTimelineCutsChange = (newCuts: TimelineCut[]) => {
+    setTimelineCuts(newCuts);
+    const startCut = newCuts.find((c) => c.start_s <= 0.001);
+    setIntroSkipS(startCut ? startCut.end_s : 0);
+    const dur = source?.duration_s;
+    if (typeof dur === 'number' && dur > 0) {
+      const endCut = newCuts.find((c) => Math.abs(c.end_s - dur) <= 0.5);
+      setOutroSkipS(endCut ? Math.max(0, Math.round(dur - endCut.start_s)) : 0);
+    }
+  };
   const [count, setCount] = useState(5);
   const [minS, setMinS] = useState(15);
   const [maxS, setMaxS] = useState(60);
@@ -363,6 +376,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
   >({});
   const [loadingHooksFor, setLoadingHooksFor] = useState<Record<string, boolean>>({});
   const [seriesPreviewCandidateId, setSeriesPreviewCandidateId] = useState<string | null>(null);
+  const [seriesBadgeDisabled, setSeriesBadgeDisabled] = useState<boolean>(false);
+  const [seriesHookDisabled, setSeriesHookDisabled] = useState<boolean>(false);
   const [seriesVoiceMode, setSeriesVoiceMode] = useState<'original_audio' | 'narrated'>('original_audio');
   const [seriesBgmVolume, setSeriesBgmVolume] = useState<number>(0.08); // 8% recommended subtle suspense ambient
   const [seriesFocusTone, setSeriesFocusTone] = useState<string>('suspense_mystery');
@@ -860,6 +875,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               teasers_count: teasersCount,
               intro_skip_s: introSkipS,
               outro_skip_s: outroSkipS,
+              timeline_cuts: timelineCuts,
               hindi_voice: hindiVoice || undefined,
               english_voice: englishVoice || undefined,
               render_framing: gen.form.render_framing,
@@ -886,6 +902,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               duration_s: recapS,
               intro_skip_s: introSkipS,
               outro_skip_s: outroSkipS,
+              timeline_cuts: timelineCuts,
               ...(gen.build({ skipDuration: true }) ? { config: gen.build({ skipDuration: true }) } : {}),
             },
           },
@@ -921,6 +938,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
             max_duration_s: maxS,
             intro_skip_s: introSkipS,
             outro_skip_s: outroSkipS,
+            timeline_cuts: timelineCuts,
             tone: isSeries ? seriesFocusTone : (gen.form.tone || 'viral_hook'),
             narration_preference: isSeries
               ? (isOriginalVoice ? 'original_audio' : 'narrated')
@@ -1046,17 +1064,20 @@ export default function Wizard({ projectId }: { projectId: string }) {
       for (let i = 0; i < parts.length; i++) {
         const c = parts[i];
         const partNum = i + 1;
-        const headline =
-          seriesHookHeadline[c.id] ||
-          seriesHookAngles[c.id]?.[0]?.headline ||
-          `PART ${partNum}`;
+        const headline = seriesHookDisabled
+          ? ''
+          : seriesHookHeadline[c.id] !== undefined
+          ? seriesHookHeadline[c.id]
+          : seriesHookAngles[c.id]?.[0]?.headline ||
+            `PART ${partNum}`;
         const cfg = {
           ...base,
           hook_headline: headline,
           hook_x: gen.form.hook_x ?? 540,
           hook_y: gen.form.hook_y ?? 154,
           caption_y: gen.form.caption_y ?? 1420,
-          series_badge: `PART ${partNum}`,
+          captions_enabled: gen.form.captions_enabled ?? true,
+          series_badge: seriesBadgeDisabled ? '' : `PART ${partNum}`,
           series_badge_x: gen.form.series_badge_x ?? 65,
           series_badge_y: gen.form.series_badge_y ?? 154,
           production_style: 'viral_hook',
@@ -1618,7 +1639,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               {selectedStyleId === 'series' && (
                 <div
                   style={{
-                    padding: '12px 14px',
+                    padding: '14px 16px',
                     background: 'var(--panel-2)',
                     borderRadius: 8,
                     border: '1px solid var(--border)',
@@ -1626,17 +1647,95 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 >
                   <div
                     style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      marginBottom: 8,
+                      fontWeight: 700,
+                      fontSize: 13,
+                      marginBottom: 10,
                       display: 'flex',
                       alignItems: 'center',
                       gap: 6,
                     }}
                   >
-                    <span>🎬 Episodic Shorts Series Settings</span>
+                    <span>🎬 Episodic Shorts Series Discovery & Audio Settings</span>
                   </div>
-                  <div className="grid cols-3" style={{ maxWidth: 650 }}>
+
+                  {/* 1. Voice & Narration Mode */}
+                  <div style={{ marginBottom: 14 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
+                      Voice & Narration Mode:
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${seriesVoiceMode === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
+                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                        onClick={() => {
+                          setSeriesVoiceMode('original_audio');
+                          setSeriesBgmVolume(0.08);
+                          gen.setForm((prev) => ({
+                            ...prev,
+                            narration_preference: 'original_audio',
+                            source_audio_volume: 1.0,
+                            narration_audio_volume: 0.0,
+                            bgm_volume: 0.08,
+                          }));
+                        }}
+                      >
+                        🎙️ Original Voice (Clip Dialogue)
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${seriesVoiceMode === 'narrated' ? 'btn-primary' : 'btn-subtle'}`}
+                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
+                        onClick={() => {
+                          setSeriesVoiceMode('narrated');
+                          setSeriesBgmVolume(0.12);
+                          gen.setForm((prev) => ({
+                            ...prev,
+                            narration_preference: 'narrated',
+                            source_audio_volume: 0.06,
+                            narration_audio_volume: 1.0,
+                            bgm_volume: 0.12,
+                          }));
+                        }}
+                      >
+                        🤖 AI Voiceover Narration
+                      </button>
+                    </div>
+                    <div className="hint" style={{ marginTop: 4 }}>
+                      {seriesVoiceMode === 'original_audio'
+                        ? '🎙️ Uses characters’ original spoken dialogue at 100% volume with animated subtitles. Recommended BGM is subtle ambient at 8%.'
+                        : '🤖 Synthesizes an AI voiceover script and ducks background video audio.'}
+                    </div>
+                  </div>
+
+                  {/* 2. Moments Discovery Focus */}
+                  <div style={{ marginBottom: 14 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
+                      Moments Discovery Focus:
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'suspense_mystery', label: '⚡ Suspense & Cliffhangers (Recommended)', desc: 'Finds tense moments with cliffhanger breaks' },
+                        { id: 'viral_hook', label: '🚀 Viral Hooks', desc: 'Finds high curiosity gap moments' },
+                        { id: 'karma_downfall', label: '⚖️ Drama & Downfall', desc: 'Finds emotional peaks and turning points' },
+                        { id: 'energetic', label: '🔥 High Energy Action', desc: 'Finds peak action and fast-paced sequences' },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          className={`chip ${seriesFocusTone === t.id ? 'active' : 'ghost'}`}
+                          style={{ padding: '3px 8px', fontSize: 11 }}
+                          onClick={() => setSeriesFocusTone(t.id)}
+                          title={t.desc}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 3. Parts count & Duration bounds */}
+                  <div className="grid cols-3" style={{ maxWidth: 650, gap: 10 }}>
                     <div className="field">
                       <label htmlFor="wz-series-parts">Number of Parts</label>
                       <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
@@ -1661,8 +1760,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       <input
                         id="wz-series-min"
                         type="number"
-                        min={15}
-                        max={120}
+                        min={10}
+                        max={179}
                         value={minS}
                         onChange={(e) => setMinS(Number(e.target.value))}
                       />
@@ -1672,44 +1771,123 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       <input
                         id="wz-series-max"
                         type="number"
-                        min={20}
+                        min={15}
                         max={180}
                         value={maxS}
                         onChange={(e) => setMaxS(Number(e.target.value))}
                       />
                     </div>
                   </div>
-                  <div className="grid cols-2" style={{ marginTop: 8, maxWidth: 650 }}>
-                    <div className="field">
-                      <label htmlFor="wz-series-intro">Skip intro / opening (s)</label>
-                      <input
-                        id="wz-series-intro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">Skip opening theme & titles</div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-outro">Skip outro / credits (s)</label>
-                      <input
-                        id="wz-series-outro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">Skip ending credits & preview</div>
-                    </div>
+                  <div style={{ marginTop: 12, maxWidth: 720 }}>
+                    <TimelineSectionEditor
+                      cuts={timelineCuts}
+                      onChange={handleTimelineCutsChange}
+                      sourceDurationS={source?.duration_s}
+                      sourceId={source?.id}
+                    />
                   </div>
+
+                  {/* 4. Audio Controls for Series */}
+                  {seriesVoiceMode === 'original_audio' ? (
+                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                      <div className="field" style={{ marginBottom: 10 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <label htmlFor="wz-series-bgm">
+                            Subtle Background Music (BGM): {Math.round(seriesBgmVolume * 100)}%
+                          </label>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            {[
+                              { label: 'Mute (0%)', val: 0 },
+                              { label: 'Subtle 8% (Recommended)', val: 0.08 },
+                              { label: '12%', val: 0.12 },
+                              { label: '15%', val: 0.15 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.val}
+                                type="button"
+                                className={`chip ${seriesBgmVolume === preset.val ? 'active' : 'ghost'}`}
+                                style={{ padding: '1px 6px', fontSize: 10 }}
+                                onClick={() => {
+                                  setSeriesBgmVolume(preset.val);
+                                  gen.setForm((prev) => ({ ...prev, bgm_volume: preset.val }));
+                                }}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <input
+                          id="wz-series-bgm"
+                          type="range"
+                          min={0}
+                          max={0.5}
+                          step={0.01}
+                          value={seriesBgmVolume}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setSeriesBgmVolume(val);
+                            gen.setForm((prev) => ({ ...prev, bgm_volume: val }));
+                          }}
+                        />
+                      </div>
+
+                      {/* Anti-Copyright Dialogue Shield */}
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                        <input
+                          type="checkbox"
+                          checked={seriesAntiCopyrightShield}
+                          onChange={(e) => {
+                            setSeriesAntiCopyrightShield(e.target.checked);
+                            gen.setForm((prev) => ({ ...prev, anti_copyright_shield: e.target.checked }));
+                          }}
+                          style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
+                        />
+                        <span>🛡️ Anti-Copyright Dialogue Shield (Default ON)</span>
+                      </label>
+                      <div className="hint" style={{ marginTop: 3, fontSize: 11, color: 'var(--muted)' }}>
+                        Center vocal bandpass isolation (180Hz–4kHz), micro acoustic tempo shift (1.008x), and dynamic BGM sidechain ducking to protect against YouTube Content ID strikes.
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                      <div className="grid cols-2" style={{ maxWidth: 650, gap: 10 }}>
+                        <div className="field">
+                          <label htmlFor="wz-series-voice">AI Voiceover Narrator</label>
+                          <select
+                            id="wz-series-voice"
+                            value={gen.form.narration_voice}
+                            onChange={(e) => gen.setForm((prev) => ({ ...prev, narration_voice: e.target.value }))}
+                          >
+                            <option value="">Server default</option>
+                            {(gen.options?.voices ?? []).map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}{v.language ? ` · ${v.language}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="wz-series-speed">
+                            Speaking speed: {gen.form.speech_rate.toFixed(2)}x
+                          </label>
+                          <input
+                            id="wz-series-speed"
+                            type="range"
+                            min={0.5}
+                            max={2}
+                            step={0.05}
+                            value={gen.form.speech_rate}
+                            onChange={(e) => gen.setForm((prev) => ({ ...prev, speech_rate: Number(e.target.value) }))}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div
                     style={{
-                      marginTop: 10,
+                      marginTop: 12,
                       padding: '8px 10px',
                       background: 'rgba(99, 102, 241, 0.08)',
                       borderRadius: 6,
@@ -1746,58 +1924,39 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   >
                     <span>📖 Full Episode Story Recap Settings</span>
                   </div>
-                  <div className="grid cols-3" style={{ maxWidth: 650 }}>
-                    <div className="field">
-                      <label htmlFor="wz-recap">Recap duration (s)</label>
-                      <input
-                        id="wz-recap"
-                        type="number"
-                        min={30}
-                        max={180}
-                        step={5}
-                        value={recapS}
-                        onChange={(e) => setRecapS(Number(e.target.value))}
-                      />
-                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                        {[45, 60, 75, 90].map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            className={`chip ${recapS === s ? 'active' : 'ghost'}`}
-                            style={{ padding: '1px 5px', fontSize: 10 }}
-                            onClick={() => setRecapS(s)}
-                          >
-                            {s}s
-                          </button>
-                        ))}
-                      </div>
+                  <div className="field" style={{ maxWidth: 220 }}>
+                    <label htmlFor="wz-recap">Recap duration (s)</label>
+                    <input
+                      id="wz-recap"
+                      type="number"
+                      min={30}
+                      max={180}
+                      step={5}
+                      value={recapS}
+                      onChange={(e) => setRecapS(Number(e.target.value))}
+                    />
+                    <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                      {[45, 60, 75, 90].map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className={`chip ${recapS === s ? 'active' : 'ghost'}`}
+                          style={{ padding: '1px 5px', fontSize: 10 }}
+                          onClick={() => setRecapS(s)}
+                        >
+                          {s}s
+                        </button>
+                      ))}
                     </div>
-                    <div className="field">
-                      <label htmlFor="wz-intro">Skip intro / opening (s)</label>
-                      <input
-                        id="wz-intro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">Skip opening theme & titles</div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-outro">Skip outro / credits (s)</label>
-                      <input
-                        id="wz-outro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">Skip ending credits & preview</div>
-                    </div>
+                  </div>
+
+                  <div style={{ marginTop: 12, maxWidth: 720 }}>
+                    <TimelineSectionEditor
+                      cuts={timelineCuts}
+                      onChange={handleTimelineCutsChange}
+                      sourceDurationS={source?.duration_s}
+                      sourceId={source?.id}
+                    />
                   </div>
                 </div>
               )}
@@ -2117,43 +2276,26 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     </div>
                   </div>
 
-                  <div className="grid cols-3" style={{ marginTop: 8, maxWidth: 650 }}>
-                    <div className="field">
-                      <label htmlFor="wz-recap">Recap duration (s)</label>
-                      <input
-                        id="wz-recap"
-                        type="number"
-                        min={30}
-                        max={180}
-                        step={5}
-                        value={recapS}
-                        onChange={(e) => setRecapS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-intro">Skip intro (s)</label>
-                      <input
-                        id="wz-intro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-outro">Skip outro (s)</label>
-                      <input
-                        id="wz-outro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                      />
-                    </div>
+                  <div className="field" style={{ marginTop: 8, maxWidth: 220 }}>
+                    <label htmlFor="wz-recap">Recap duration (s)</label>
+                    <input
+                      id="wz-recap"
+                      type="number"
+                      min={30}
+                      max={180}
+                      step={5}
+                      value={recapS}
+                      onChange={(e) => setRecapS(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div style={{ marginTop: 12, maxWidth: 720 }}>
+                    <TimelineSectionEditor
+                      cuts={timelineCuts}
+                      onChange={handleTimelineCutsChange}
+                      sourceDurationS={source?.duration_s}
+                      sourceId={source?.id}
+                    />
                   </div>
 
                   <div className="grid cols-2" style={{ marginTop: 8, maxWidth: 650, gap: 12 }}>
@@ -2195,178 +2337,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
               )}
 
-              {/* Contextual Options for Episodic Series */}
-              {(selectedStyleId === 'series' || mode === 'series') && (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    background: 'var(--panel-2)',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    marginBottom: 12,
-                  }}
-                >
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      marginBottom: 8,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <span>🎬 Episodic Series Discovery & Voice Settings</span>
-                  </div>
 
-                  {/* Audio & Voice Mode Toggle */}
-                  <div style={{ marginBottom: 12 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
-                      Voice & Narration Mode:
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${seriesVoiceMode === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
-                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-                        onClick={() => {
-                          setSeriesVoiceMode('original_audio');
-                          setSeriesBgmVolume(0.08);
-                        }}
-                      >
-                        🎙️ Original Voice (Clip Dialogue)
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${seriesVoiceMode === 'narrated' ? 'btn-primary' : 'btn-subtle'}`}
-                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-                        onClick={() => {
-                          setSeriesVoiceMode('narrated');
-                          setSeriesBgmVolume(0.12);
-                        }}
-                      >
-                        🤖 AI Voiceover Narration
-                      </button>
-                    </div>
-                    <div className="hint" style={{ marginTop: 4 }}>
-                      {seriesVoiceMode === 'original_audio'
-                        ? '🎙️ Uses characters’ original spoken dialogue at 100% volume with animated subtitles. Recommended BGM is subtle ambient at 8%.'
-                        : '🤖 Synthesizes an AI voiceover script and ducks background video audio.'}
-                    </div>
-                  </div>
-
-                  {/* Moment Discovery Focus */}
-                  <div style={{ marginBottom: 12 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
-                      Moments Discovery Focus:
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {[
-                        { id: 'suspense_mystery', label: '⚡ Suspense & Cliffhangers (Recommended)', desc: 'Finds tense moments with cliffhanger breaks' },
-                        { id: 'viral_hook', label: '🚀 Viral Hooks', desc: 'Finds high curiosity gap moments' },
-                        { id: 'karma_downfall', label: '⚖️ Drama & Downfall', desc: 'Finds emotional peaks and turning points' },
-                        { id: 'energetic', label: '🔥 High Energy Action', desc: 'Finds peak action and fast-paced sequences' },
-                      ].map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={`chip ${seriesFocusTone === t.id ? 'active' : 'ghost'}`}
-                          style={{ padding: '3px 8px', fontSize: 11 }}
-                          onClick={() => setSeriesFocusTone(t.id)}
-                          title={t.desc}
-                        >
-                          {t.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Parts count and Duration range */}
-                  <div className="grid cols-3" style={{ gap: 8 }}>
-                    <div className="field">
-                      <label>Parts to discover</label>
-                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                        {[2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`}
-                            style={{ padding: '2px 7px', fontSize: 11, fontWeight: 700 }}
-                            onClick={() => setSeriesPartsCount(n)}
-                          >
-                            {n} Parts
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-min">Min Part Length (s)</label>
-                      <input
-                        id="wz-series-min"
-                        type="number"
-                        min={10}
-                        max={179}
-                        value={minS}
-                        onChange={(e) => setMinS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-max">Max Part Length (s)</label>
-                      <input
-                        id="wz-series-max"
-                        type="number"
-                        min={15}
-                        max={180}
-                        value={maxS}
-                        onChange={(e) => setMaxS(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid cols-2" style={{ marginTop: 8 }}>
-                    <div className="field">
-                      <label htmlFor="wz-series-intro">Skip intro / opening (s)</label>
-                      <input
-                        id="wz-series-intro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-outro">Skip outro / credits (s)</label>
-                      <input
-                        id="wz-series-outro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Anti-Copyright Dialogue Shield Toggle */}
-                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
-                      <input
-                        type="checkbox"
-                        checked={seriesAntiCopyrightShield}
-                        onChange={(e) => setSeriesAntiCopyrightShield(e.target.checked)}
-                        style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
-                      />
-                      <span>🛡️ Anti-Copyright Dialogue Shield (Default ON)</span>
-                    </label>
-                    <div className="hint" style={{ marginTop: 3, fontSize: 11, color: 'var(--muted)' }}>
-                      Center vocal bandpass isolation (180Hz–4kHz), micro acoustic tempo shift (1.008x), and dynamic BGM sidechain ducking to protect against YouTube Content ID strikes.
-                    </div>
-                  </div>
-                </div>
-              )}
 
               {/* Contextual Options for Moments / Highlights Styles */}
               {(selectedStyleId === 'viral_hook' ||
@@ -2425,37 +2396,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       />
                     </div>
                   </div>
-                  <div className="grid cols-2" style={{ marginTop: 8 }}>
-                    <div className="field">
-                      <label htmlFor="wz-intro">Skip intro / opening (s)</label>
-                      <input
-                        id="wz-intro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={introSkipS}
-                        onChange={(e) => setIntroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">
-                        Skip opening theme & credits from moment discovery.
-                      </div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-outro">Skip outro / credits (s)</label>
-                      <input
-                        id="wz-outro"
-                        type="number"
-                        min={0}
-                        max={600}
-                        step={5}
-                        value={outroSkipS}
-                        onChange={(e) => setOutroSkipS(Number(e.target.value))}
-                      />
-                      <div className="hint">
-                        Skip ending credits & preview from moment discovery.
-                      </div>
-                    </div>
+                  <div style={{ marginTop: 12, maxWidth: 720 }}>
+                    <TimelineSectionEditor
+                      cuts={timelineCuts}
+                      onChange={handleTimelineCutsChange}
+                      sourceDurationS={source?.duration_s}
+                      sourceId={source?.id}
+                    />
                   </div>
                 </div>
               )}
@@ -2463,7 +2410,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
             {/* ── 2. Framing, Voice & Audio Settings ─────────────────────── */}
             <fieldset className="gen-config-group">
-              <legend>Framing, Voice & Audio Settings</legend>
+              <legend>
+                {selectedStyleId === 'pack' || selectedStyleId === 'series'
+                  ? 'Framing & Channel Branding'
+                  : selectedStyleId === 'recap'
+                  ? 'Framing, Narrator Voice & Audio Mixing'
+                  : 'Framing, Voice & Audio Settings'}
+              </legend>
               {gen.optionsLoading && <p className="hint">Loading options…</p>}
               <GenerateConfigFields
                 form={gen.form}
@@ -2472,6 +2425,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 showDuration={false}
                 showProductionStyle={false}
                 showViralRetention={false}
+                showFraming={true}
+                showNarration={selectedStyleId !== 'pack' && selectedStyleId !== 'series'}
+                showTone={false}
+                showAudio={selectedStyleId !== 'pack' && selectedStyleId !== 'series'}
+                allowOriginalVoice={selectedStyleId !== 'recap'}
+                showShield={selectedStyleId !== 'recap' && gen.form.narration_preference === 'original_audio'}
                 durationHint="Length and skip boundaries are configured in the style settings above."
               />
             </fieldset>
@@ -2888,12 +2847,17 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     const activeCand =
                       seriesParts.find((p) => p.id === seriesPreviewCandidateId) ?? seriesParts[0];
                     const activeIndex = seriesParts.findIndex((p) => p.id === activeCand?.id);
-                    const activeHookText = activeCand
-                      ? seriesHookHeadline[activeCand.id] ||
-                        seriesHookAngles[activeCand.id]?.[0]?.headline ||
-                        `PART ${activeIndex >= 0 ? activeIndex + 1 : 1} OF ${seriesParts.length}`
+                    const activeHookText = seriesHookDisabled
+                      ? ''
+                      : activeCand
+                      ? seriesHookHeadline[activeCand.id] !== undefined
+                        ? seriesHookHeadline[activeCand.id]
+                        : seriesHookAngles[activeCand.id]?.[0]?.headline ||
+                          `PART ${activeIndex >= 0 ? activeIndex + 1 : 1} OF ${seriesParts.length}`
                       : 'WAIT FOR THE END 💀';
-                    const activeBadgeText = `PART ${activeIndex >= 0 ? activeIndex + 1 : 1}`;
+                    const activeBadgeText = seriesBadgeDisabled
+                      ? ''
+                      : `PART ${activeIndex >= 0 ? activeIndex + 1 : 1}`;
 
                     return (
                       <div
@@ -3109,6 +3073,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                                     placeholder={`e.g. WAIT TILL THE END 💀 or [PART ${partNum}]`}
                                     onChange={(e) => {
                                       const val = e.target.value;
+                                      setSeriesHookDisabled(false);
                                       setSeriesHookHeadline((prev) => ({ ...prev, [cand.id]: val }));
                                       setSeriesPreviewCandidateId(cand.id);
                                     }}
@@ -3152,7 +3117,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                             }}
                           >
                             <span>
-                              Previewing: <strong>{activeBadgeText}</strong>
+                              Previewing: <strong>{activeBadgeText || 'Canvas'}</strong>
                             </span>
                             <span style={{ fontSize: 10, color: 'var(--muted)' }}>
                               Shared branding applied to all parts
@@ -3181,6 +3146,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
                             onToggleEnabled={(en) => {
                               gen.setForm((prev) => ({ ...prev, watermark_enabled: en }));
                             }}
+                            onDeleteLogo={() => {
+                              gen.setForm((prev) => ({ ...prev, watermark_enabled: false }));
+                            }}
                             framing={gen.form.render_framing ?? 'centered'}
                             hookHeadline={activeHookText}
                             hookX={gen.form.hook_x ?? 540}
@@ -3191,15 +3159,42 @@ export default function Wizard({ projectId }: { projectId: string }) {
                             onHookYChange={(y) => {
                               gen.setForm((prev) => ({ ...prev, hook_y: y }));
                             }}
+                            onDeleteHookHeadline={() => {
+                              setSeriesHookDisabled(true);
+                              if (activeCand) {
+                                setSeriesHookHeadline((prev) => ({ ...prev, [activeCand.id]: '' }));
+                              }
+                            }}
+                            onAddHookHeadline={() => {
+                              setSeriesHookDisabled(false);
+                              if (activeCand) {
+                                const restored =
+                                  seriesHookAngles[activeCand.id]?.[0]?.headline || 'VIRAL MOMENT';
+                                setSeriesHookHeadline((prev) => ({ ...prev, [activeCand.id]: restored }));
+                              }
+                            }}
                             captionY={gen.form.caption_y ?? 1420}
                             onCaptionYChange={(y) => {
                               gen.setForm((prev) => ({ ...prev, caption_y: y }));
+                            }}
+                            captionEnabled={gen.form.captions_enabled ?? true}
+                            onToggleCaptionEnabled={(en) => {
+                              gen.setForm((prev) => ({ ...prev, captions_enabled: en }));
+                            }}
+                            onDeleteCaption={() => {
+                              gen.setForm((prev) => ({ ...prev, captions_enabled: false }));
                             }}
                             seriesBadge={activeBadgeText}
                             seriesBadgeX={gen.form.series_badge_x ?? 65}
                             seriesBadgeY={gen.form.series_badge_y ?? 154}
                             onSeriesBadgePosChange={(x, y) => {
                               gen.setForm((prev) => ({ ...prev, series_badge_x: x, series_badge_y: y }));
+                            }}
+                            onDeleteSeriesBadge={() => {
+                              setSeriesBadgeDisabled(true);
+                            }}
+                            onAddSeriesBadge={() => {
+                              setSeriesBadgeDisabled(false);
                             }}
                           />
                         </div>

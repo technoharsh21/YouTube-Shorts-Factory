@@ -720,9 +720,24 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
 
     deps = FakeDeps()
 
-    # Short with candidate duration 31.0s, generation_method = "window" (NOT recap)
-    cand = Candidate(
-        candidate_id="cand_1",
+    # Short with candidate duration 31.0s, generation_method = "episode_recap"
+    recap_cand = Candidate(
+        candidate_id="cand_recap",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="a" * 64,
+        start_s=0.0,
+        end_s=31.0,
+        duration_s=31.0,
+        transcript_segment_ids=["s1"],
+        generation_method="episode_recap",
+        created_at=datetime.now(UTC),
+    )
+
+    # Short with candidate duration 31.0s, generation_method = "transcript_window" (scene clip/moment)
+    moment_cand = Candidate(
+        candidate_id="cand_moment",
         run_id="run_1",
         project_id="proj_1",
         source_id="src_1",
@@ -734,7 +749,6 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
         generation_method="transcript_window",
         created_at=datetime.now(UTC),
     )
-    assert cand.duration_s == 31.0
 
     short = {
         "id": "short_1",
@@ -747,9 +761,17 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
     orig_artifact_for = smod._artifact_for
     try:
         smod._artifact_for = lambda src_id, kind, d, fingerprint=None: FakeArtifact()
-        eff_dur = _get_effective_recap_duration(short, cand, deps)
-        # 20.0s + 0.4s = 20.4s
-        assert abs(eff_dur - 20.4) < 0.05
+        # Narrated Short: trims video tail to 20.0s + 0.4s = 20.4s (no dead background video running!)
+        eff_dur_recap = _get_effective_recap_duration(short, recap_cand, deps)
+        assert abs(eff_dur_recap - 20.4) < 0.05
+
+        eff_dur_moment = _get_effective_recap_duration(short, moment_cand, deps)
+        assert abs(eff_dur_moment - 20.4) < 0.05
+
+        # Un-narrated Short (original dialogue only): preserves full candidate scene (31.0s)
+        unnarrated_short = {"id": "short_unnarrated", "source_id": "src_1", "tts_fingerprint": None}
+        eff_dur_unnarrated = _get_effective_recap_duration(unnarrated_short, moment_cand, deps)
+        assert abs(eff_dur_unnarrated - 31.0) < 0.05
     finally:
         smod._artifact_for = orig_artifact_for
 
