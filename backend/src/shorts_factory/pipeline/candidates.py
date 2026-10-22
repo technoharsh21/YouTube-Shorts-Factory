@@ -404,7 +404,8 @@ def handle_deduplicate(
     cfg = _dedup_config(deps.settings)
     dup_count = dedup.suppress_overlapping(cands, cfg, score_key="deterministic")
 
-    # Creation-time deduplication against previously created/uploaded scenes
+    # Discovery is only blocked by materialized shorts/uploads. Another
+    # project's ranked/selected suggestions have not been produced yet.
     src = deps.sources.get(run["source_id"]) if deps.sources else None
     source_sha256 = (src.sha256 if src else None) or (cands[0].source_sha256 if cands else None)
     existing_scenes = dedup.get_existing_scene_ranges(
@@ -412,7 +413,7 @@ def handle_deduplicate(
         source_id=run["source_id"],
         source_sha256=source_sha256,
         current_project_id=run.get("project_id"),
-        include_ranked_candidates=True,
+        include_ranked_candidates=False,
     )
     if existing_scenes:
         live_cands = [c for c in cands if c.status != "duplicate"]
@@ -733,7 +734,8 @@ def handle_rank(
     req = ShortRequirements.model_validate(run["requirements"])
     cands = deps.candidates.list_for_run(run_id)
 
-    # Creation-time deduplication before ranking/selection
+    # Recheck created/uploaded scenes before ranking; proposals in other
+    # projects are not used content and must not empty a fresh discovery run.
     src = deps.sources.get(run["source_id"]) if deps.sources else None
     source_sha256 = (src.sha256 if src else None) or (cands[0].source_sha256 if cands else None)
     existing_scenes = dedup.get_existing_scene_ranges(
@@ -741,7 +743,7 @@ def handle_rank(
         source_id=run["source_id"],
         source_sha256=source_sha256,
         current_project_id=run.get("project_id"),
-        include_ranked_candidates=True,
+        include_ranked_candidates=False,
     )
     if existing_scenes:
         live_cands = [c for c in cands if c.status not in ("duplicate", "rejected")]

@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shutil
 import subprocess
 import urllib.request
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,7 +46,8 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         title="Dark Ambient Tension Drone",
         mood="suspense",
         intensity="low",
-        description="Deep sub-bass drone with eerie harmonics, ideal for suspenseful standoffs and cliffhangers.",
+        description=("Deep sub-bass drone with eerie harmonics, ideal for suspenseful "
+                     "standoffs and cliffhangers."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="suspense_dark_drone.mp3",
         recommended_volume=0.08,
@@ -57,7 +57,8 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         title="Ticking Clock & Subtle Pulse",
         mood="suspense",
         intensity="medium",
-        description="Low rhythmic pulse with subtle ticking clock, driving urgency and countdown tension.",
+        description=("Low rhythmic pulse with subtle ticking clock, driving urgency "
+                     "and countdown tension."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="suspense_ticking_pulse.mp3",
         recommended_volume=0.08,
@@ -67,7 +68,8 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         title="Dramatic Ambient Pad",
         mood="drama",
         intensity="low",
-        description="Slow minor chord swells, ideal for tragic turns, emotional drama, and heavy reveals.",
+        description=("Slow minor chord swells, ideal for tragic turns, emotional drama, "
+                     "and heavy reveals."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="drama_melancholy_pad.mp3",
         recommended_volume=0.08,
@@ -77,7 +79,8 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         title="Driving Action Synth Pulse",
         mood="action",
         intensity="high",
-        description="Fast-paced rhythmic synth bass and cinematic momentum for combat and chase sequences.",
+        description=("Fast-paced rhythmic synth bass and cinematic momentum "
+                     "for combat and chase sequences."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="action_driving_synth.mp3",
         recommended_volume=0.12,
@@ -87,7 +90,8 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         title="Warm Lo-Fi Ambient Pad",
         mood="neutral",
         intensity="low",
-        description="Subtle, unobtrusive warm background bed that provides modern polish without drawing attention.",
+        description=("Subtle, unobtrusive warm background bed that provides modern "
+                     "polish without drawing attention."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="neutral_warm_lofi.mp3",
         recommended_volume=0.09,
@@ -149,7 +153,7 @@ class BGMLibrary:
         return None
 
     def ensure_track_available(self, track_id: str) -> Path:
-        """Ensure track is present locally; downloads or synthesizes procedural fallback if needed."""
+        """Download a missing track or synthesize a procedural fallback."""
         track = self.get_track(track_id)
         if track is None:
             # Fall back to default suspense drone
@@ -164,24 +168,38 @@ class BGMLibrary:
         downloaded = False
         if track.remote_url:
             try:
-                log.info("Downloading royalty-free BGM track %s from %s", track.id, track.remote_url)
+                log.info(
+                    "Downloading royalty-free BGM track %s from %s", track.id, track.remote_url
+                )
                 req = urllib.request.Request(
                     track.remote_url,
                     headers={"User-Agent": "Mozilla/5.0 (compatible; ShortsFactory/1.0)"},
                 )
                 temp_file = local_file.with_name(f"{local_file.name}.download")
-                with urllib.request.urlopen(req, timeout=4) as response, open(temp_file, "wb") as out:
+                with (
+                    urllib.request.urlopen(req, timeout=4) as response,
+                    open(temp_file, "wb") as out,
+                ):
                     shutil.copyfileobj(response, out)
 
                 if temp_file.is_file() and temp_file.stat().st_size > 1024:
                     temp_file.replace(local_file)
                     downloaded = True
-                    log.info("Downloaded BGM track %s successfully (%d bytes)", track.id, local_file.stat().st_size)
+                    log.info(
+                        "Downloaded BGM track %s successfully (%d bytes)",
+                        track.id,
+                        local_file.stat().st_size,
+                    )
                 else:
                     temp_file.unlink(missing_ok=True)
             except Exception as exc:
-                log.warning("Remote download failed for %s (%s); generating high-quality procedural fallback: %s",
-                            track.id, track.remote_url, exc)
+                log.warning(
+                    "Remote download failed for %s (%s); "
+                    "generating high-quality procedural fallback: %s",
+                    track.id,
+                    track.remote_url,
+                    exc,
+                )
 
         if not downloaded:
             # Offline procedural ambient synthesis fallback with FFmpeg
@@ -197,38 +215,106 @@ class BGMLibrary:
         if mood == "suspense":
             # Sub-bass drone (55Hz) + subtle low-pass pink noise atmosphere (tension bed)
             cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"sine=frequency=55:duration={dur}",
-                "-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=350,volume=0.25",
-                "-filter_complex", "[0:a]volume=0.7[a0];[1:a]volume=0.3[a1];[a0][a1]amix=inputs=2[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=55:duration={dur}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=350,volume=0.25",
+                "-filter_complex",
+                "[0:a]volume=0.7[a0];[1:a]volume=0.3[a1];[a0][a1]amix=inputs=2[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
             ]
         elif mood == "action":
             # Driving low-frequency rhythmic pulse (110Hz square-ish wave + noise burst)
             cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"sine=frequency=110:duration={dur},tremolo=f=4.0:d=0.7",
-                "-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=brown:r=44100,lowpass=f=280,volume=0.35",
-                "-filter_complex", "[0:a]volume=0.6[a0];[1:a]volume=0.4[a1];[a0][a1]amix=inputs=2[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=110:duration={dur},tremolo=f=4.0:d=0.7",
+                "-f",
+                "lavfi",
+                "-i",
+                f"anoisesrc=d={dur}:c=brown:r=44100,lowpass=f=280,volume=0.35",
+                "-filter_complex",
+                "[0:a]volume=0.6[a0];[1:a]volume=0.4[a1];[a0][a1]amix=inputs=2[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
             ]
         elif mood == "drama":
-            # Dual harmonic minor third drone (A1 55Hz + C2 65.4Hz) creating deep melancholic harmony
+            # Minor-third drone (A1 55Hz + C2 65.4Hz) for melancholic harmony.
             cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"sine=frequency=55:duration={dur}",
-                "-f", "lavfi", "-i", f"sine=frequency=65.4:duration={dur}",
-                "-filter_complex", "[0:a]volume=0.5[a0];[1:a]volume=0.4[a1];[a0][a1]amix=inputs=2,lowpass=f=450[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=55:duration={dur}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=65.4:duration={dur}",
+                "-filter_complex",
+                "[0:a]volume=0.5[a0];[1:a]volume=0.4[a1];[a0][a1]amix=inputs=2,lowpass=f=450[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
             ]
         else:
             # Warm lo-fi neutral ambient pad (A2 110Hz + lowpass noise)
             cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"sine=frequency=110:duration={dur},volume=0.4",
-                "-f", "lavfi", "-i", f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=220,volume=0.2",
-                "-filter_complex", "[0:a][1:a]amix=inputs=2[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=110:duration={dur},volume=0.4",
+                "-f",
+                "lavfi",
+                "-i",
+                f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=220,volume=0.2",
+                "-filter_complex",
+                "[0:a][1:a]amix=inputs=2[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
             ]
 
         try:
@@ -238,9 +324,20 @@ class BGMLibrary:
             log.error("Failed to synthesize procedural BGM (%s): %s", mood, exc)
             # Create a simple quiet sine wave as ultimate safety
             safe_cmd = [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"sine=frequency=60:duration={dur},volume=0.1",
-                "-c:a", "libmp3lame", "-b:a", "128k", str(out_path)
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=60:duration={dur},volume=0.1",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
             ]
             subprocess.run(safe_cmd, check=True, timeout=10)
 
@@ -262,7 +359,11 @@ class BGMLibrary:
         with open(target_path, "wb") as f:
             f.write(file_bytes)
 
-        track_title = title.strip() if title and title.strip() else Path(original_filename).stem.replace("_", " ").title()
+        track_title = (
+            title.strip()
+            if title and title.strip()
+            else Path(original_filename).stem.replace("_", " ").title()
+        )
 
         info = BGMTrackInfo(
             id=track_id,

@@ -22,6 +22,16 @@ def test_defaults() -> None:
     assert s.api_port == 8750
 
 
+@pytest.mark.parametrize("empty", ["", "  ", None])
+def test_empty_optional_paths_are_unset_instead_of_current_directory(empty) -> None:
+    settings = make(whisper_model_dir=empty, piper_config=empty,
+                    piper_model=empty, watermark_path=empty)
+    assert settings.whisper_model_dir is None
+    assert settings.piper_config is None
+    assert settings.piper_model is None
+    assert settings.watermark_path is None
+
+
 def test_log_level_uppercased() -> None:
     assert make(log_level="debug").log_level == "DEBUG"
 

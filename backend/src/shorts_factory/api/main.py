@@ -94,11 +94,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_batch_service(db, queue, settings)
         from .ai_routes import init_ai_routes
         from .autopilot_routes import init_autopilot_service
+        from .branding_routes import init_branding_routes
         from .product_routes import init_product_routes
-        from .vlm_routes import init_vlm_routes
         from .storage_routes import init_storage_routes
         from .template_routes import init_template_routes
-        from .branding_routes import init_branding_routes
+        from .vlm_routes import init_vlm_routes
         init_vlm_routes(db, settings)
         init_ai_routes(settings, db)
         init_product_routes(db, queue, storage, settings)
@@ -143,10 +143,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(router)
     from .ai_routes import _ai
     from .autopilot_routes import _router as autopilot_router
+    from .branding_routes import router as branding_router
     from .product_routes import router as product_router
     from .storage_routes import router as storage_router
     from .template_routes import router as template_router
-    from .branding_routes import router as branding_router
     app.include_router(_ai)
     app.include_router(product_router)
     app.include_router(autopilot_router)

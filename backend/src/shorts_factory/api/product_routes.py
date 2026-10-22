@@ -8,11 +8,12 @@ renders as zero/empty, never fabricated.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -63,8 +64,7 @@ def init_product_routes(
 
 def _require_db() -> Database:
     if _db is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                           "database not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "database not ready")
     return _db
 
 
@@ -90,8 +90,7 @@ def _review_status(short: dict[str, Any]) -> str | None:
     return str(status_value) if status_value else None
 
 
-def _youtube_state(short_id: str,
-                   uploads: YouTubeUploadRepository) -> str | None:
+def _youtube_state(short_id: str, uploads: YouTubeUploadRepository) -> str | None:
     """Coarse per-short YouTube state: published > scheduled > uploaded >
     failed > pending. Derived, never stored — honest about what exists."""
     from ..youtube.schedule import ScheduleRepository
@@ -123,24 +122,20 @@ def dashboard() -> DashboardResponse:
 
     all_projects = projs.list()
     project_names = {p.id: p.name for p in all_projects}
-    video_count = sum(len(sources.list_for_project(p.id))
-                      for p in all_projects)
+    video_count = sum(len(sources.list_for_project(p.id)) for p in all_projects)
     all_shorts: list[dict[str, Any]] = []
     for p in all_projects:
         all_shorts.extend(shorts_repo.list_for_project(p.id))
 
     review_statuses = [(_s, _review_status(_s)) for _s in all_shorts]
-    yt_states = {s["id"]: _youtube_state(s["id"], uploads)
-                 for s in all_shorts}
+    yt_states = {s["id"]: _youtube_state(s["id"], uploads) for s in all_shorts}
     counts = {
         "projects": len(all_projects),
         "videos": video_count,
         "shorts": len(all_shorts),
-        "needs_review": sum(1 for _, st in review_statuses
-                            if st in _NEEDS_REVIEW_STATES),
+        "needs_review": sum(1 for _, st in review_statuses if st in _NEEDS_REVIEW_STATES),
         "approved": sum(1 for _, st in review_statuses if st == "approved"),
-        "scheduled": sum(1 for st in yt_states.values()
-                         if st in ("scheduled",)),
+        "scheduled": sum(1 for st in yt_states.values() if st in ("scheduled",)),
         "published": sum(1 for st in yt_states.values() if st == "published"),
         "failed": sum(1 for s in all_shorts if s.get("status") == "failed"),
     }
@@ -153,42 +148,43 @@ def dashboard() -> DashboardResponse:
             s = j.status.value
             if s not in _ACTIVE_JOB_STATES:
                 continue
-            elapsed = (max(0.0, (now - j.started_at).total_seconds())
-                       if j.started_at else None)
-            active_jobs.append({
-                "id": j.id,
-                "type": j.type,
-                "project_name": project_names.get(j.project_id or ""),
-                "status": s,
-                "progress": j.progress,
-                "stage": j.type,
-                "started_at": (j.started_at.isoformat()
-                               if j.started_at else None),
-                "elapsed_s": elapsed,
-            })
+            elapsed = max(0.0, (now - j.started_at).total_seconds()) if j.started_at else None
+            active_jobs.append(
+                {
+                    "id": j.id,
+                    "type": j.type,
+                    "project_name": project_names.get(j.project_id or ""),
+                    "status": s,
+                    "progress": j.progress,
+                    "stage": j.type,
+                    "started_at": (j.started_at.isoformat() if j.started_at else None),
+                    "elapsed_s": elapsed,
+                }
+            )
         active_jobs.sort(
-            key=lambda x: (0 if x["status"] == "RUNNING" else 1,
-                           x["started_at"] or ""),
-            reverse=False)
+            key=lambda x: (0 if x["status"] == "RUNNING" else 1, x["started_at"] or ""),
+            reverse=False,
+        )
         active_jobs = active_jobs[:10]
 
     # ── recent shorts ────────────────────────────────────────────────────
     recent_shorts: list[dict[str, Any]] = []
-    for short in sorted(all_shorts, key=lambda x: x.get("updated_at") or "",
-                        reverse=True)[:10]:
+    for short in sorted(all_shorts, key=lambda x: x.get("updated_at") or "", reverse=True)[:10]:
         meta = short.get("meta") or {}
         thumb = meta.get("thumbnail") or {}
-        recent_shorts.append({
-            "id": short["id"],
-            "title": (short.get("requirements") or {}).get("title")
-                     or f"Short {short['id'][:8]}",
-            "status": short.get("status", "unknown"),
-            "review_status": _review_status(short),
-            "thumbnail_available": bool(thumb.get("path")),
-            "project_name": project_names.get(short.get("project_id") or ""),
-            "created_at": short.get("created_at"),
-            "youtube_state": yt_states.get(short["id"]),
-        })
+        recent_shorts.append(
+            {
+                "id": short["id"],
+                "title": (short.get("requirements") or {}).get("title")
+                or f"Short {short['id'][:8]}",
+                "status": short.get("status", "unknown"),
+                "review_status": _review_status(short),
+                "thumbnail_available": bool(thumb.get("path")),
+                "project_name": project_names.get(short.get("project_id") or ""),
+                "created_at": short.get("created_at"),
+                "youtube_state": yt_states.get(short["id"]),
+            }
+        )
 
     # ── recent activity (derived: completed/failed jobs + review stamps) ──
     activity: list[dict[str, Any]] = []
@@ -203,13 +199,16 @@ def dashboard() -> DashboardResponse:
             detail = j.status.value.lower()
             if j.status.value == "FAILED" and j.error:
                 detail = j.error[:120]
-            activity.append({
-                "kind": "job",
-                "label": label,
-                "detail": detail,
-                "at": (j.finished_at or j.updated_at).isoformat()
-                      if (j.finished_at or j.updated_at) else None,
-            })
+            activity.append(
+                {
+                    "kind": "job",
+                    "label": label,
+                    "detail": detail,
+                    "at": (j.finished_at or j.updated_at).isoformat()
+                    if (j.finished_at or j.updated_at)
+                    else None,
+                }
+            )
     activity.sort(key=lambda x: x.get("at") or "", reverse=True)
     activity = activity[:15]
 
@@ -226,8 +225,7 @@ def dashboard() -> DashboardResponse:
         if _settings is not None:
             ai_health = [dict(r) for r in health_rows(db, _settings)]
     except Exception as exc:  # pragma: no cover — health is best-effort
-        log.debug("ai health unavailable", extra={"context": {
-            "error": str(exc)[:120]}})
+        log.debug("ai health unavailable", extra={"context": {"error": str(exc)[:120]}})
 
     return DashboardResponse(
         counts=counts,
@@ -239,6 +237,7 @@ def dashboard() -> DashboardResponse:
 
 
 # ─── Render profiles ─────────────────────────────────────────────────────────
+
 
 class RenderProfileSchema(BaseModel):
     name: str
@@ -257,7 +256,7 @@ class RenderProfileSchema(BaseModel):
 
 
 def _to_schema(p: Any, settings: Settings | None) -> RenderProfileSchema:
-    effective_name = (settings.render_profile if settings else "")
+    effective_name = settings.render_profile if settings else ""
     return RenderProfileSchema(
         name=p.name,
         version=p.version,
@@ -292,6 +291,7 @@ def render_profile(name: str) -> RenderProfileSchema:
 
 # ─── Generate Short configuration (single + batch share this) ───────────────
 
+
 class VoiceSchema(BaseModel):
     id: str
     label: str
@@ -304,13 +304,15 @@ class VoiceSchema(BaseModel):
 def render_voices() -> list[VoiceSchema]:
     """Selectable Piper narration voices (never exposes server paths)."""
     if _settings is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "settings not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     from ..generation import available_voices
 
-    return [VoiceSchema(id=v.id, label=v.label, is_default=v.is_default,
-                        language=v.language, quality=v.quality)
-            for v in available_voices(_settings)]
+    return [
+        VoiceSchema(
+            id=v.id, label=v.label, is_default=v.is_default, language=v.language, quality=v.quality
+        )
+        for v in available_voices(_settings)
+    ]
 
 
 # ─── User-installable narration voices ───────────────────────────────────────
@@ -325,17 +327,16 @@ def _safe_voice_name(raw: str | None, *, expected: str | None = None) -> str:
     name = Path(raw or "").name.strip()
     name = "".join(c for c in name if c.isprintable())[:200]
     if not name or name.startswith("."):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "invalid voice file name")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid voice file name")
     if expected is not None and name != expected:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"config file must be named {expected!r} to match the model")
+            f"config file must be named {expected!r} to match the model",
+        )
     return name
 
 
-async def _write_upload_limited(upload: UploadFile, dest: Path,
-                                limit: int) -> int:
+async def _write_upload_limited(upload: UploadFile, dest: Path, limit: int) -> int:
     """Stream an upload to ``dest.part`` (atomic rename after), capped."""
     tmp = dest.with_suffix(dest.suffix + ".part")
     written = 0
@@ -346,7 +347,8 @@ async def _write_upload_limited(upload: UploadFile, dest: Path,
                 if written > limit:
                     raise HTTPException(
                         status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        f"voice file exceeds {_MAX_VOICE_MODEL_BYTES} bytes")
+                        f"voice file exceeds {_MAX_VOICE_MODEL_BYTES} bytes",
+                    )
                 fh.write(chunk)
         os.replace(tmp, dest)
     finally:
@@ -359,12 +361,11 @@ async def _write_upload_limited(upload: UploadFile, dest: Path,
 _VOICE_MODEL_FILE = File(..., description="Piper voice model (*.onnx)")
 _VOICE_CONFIG_FILE = File(
     default=None,
-    description="matching *.onnx.json sidecar (required for correct "
-    "phonemization; recommended)")
+    description="matching *.onnx.json sidecar (required for correct phonemization; recommended)",
+)
 
 
-@router.post("/render/voices", response_model=VoiceSchema,
-             status_code=status.HTTP_201_CREATED)
+@router.post("/render/voices", response_model=VoiceSchema, status_code=status.HTTP_201_CREATED)
 async def add_render_voice(
     model_file: UploadFile = _VOICE_MODEL_FILE,
     config_file: UploadFile | None = _VOICE_CONFIG_FILE,
@@ -379,14 +380,14 @@ async def add_render_voice(
     ``replace=true``. Server paths are never echoed back.
     """
     if _settings is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "settings not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     from ..generation import available_voices
 
     model_name = _safe_voice_name(model_file.filename)
     if not model_name.endswith(".onnx"):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "voice model must be a *.onnx file")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "voice model must be a *.onnx file"
+        )
     voice_id = model_name[: -len(".onnx")]
     root = _settings.piper_voices_dir
     if not root.is_absolute():
@@ -397,27 +398,26 @@ async def add_render_voice(
     if (model_path.exists() or sidecar_path.exists()) and not replace:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"voice {voice_id!r} is already installed; "
-            "re-upload with replace=true to overwrite")
+            f"voice {voice_id!r} is already installed; re-upload with replace=true to overwrite",
+        )
 
     written_paths: list[Path] = []
     try:
-        size = await _write_upload_limited(
-            model_file, model_path, _MAX_VOICE_MODEL_BYTES)
+        size = await _write_upload_limited(model_file, model_path, _MAX_VOICE_MODEL_BYTES)
         written_paths.append(model_path)
         if size < 1024:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                "voice model is empty or truncated")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "voice model is empty or truncated"
+            )
         if config_file is not None and config_file.filename:
-            _safe_voice_name(config_file.filename,
-                             expected=f"{voice_id}.onnx.json")
+            _safe_voice_name(config_file.filename, expected=f"{voice_id}.onnx.json")
             raw = await config_file.read(4 << 20)
             try:
                 json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
                 raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    "voice config sidecar is not valid JSON") from exc
+                    status.HTTP_422_UNPROCESSABLE_ENTITY, "voice config sidecar is not valid JSON"
+                ) from exc
             sidecar_path.write_bytes(raw)
             written_paths.append(sidecar_path)
     except HTTPException:
@@ -427,12 +427,16 @@ async def add_render_voice(
 
     for voice in available_voices(_settings):
         if voice.id == voice_id:
-            return VoiceSchema(id=voice.id, label=voice.label,
-                               is_default=voice.is_default,
-                               language=voice.language,
-                               quality=voice.quality)
-    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        "voice was stored but is not loadable")
+            return VoiceSchema(
+                id=voice.id,
+                label=voice.label,
+                is_default=voice.is_default,
+                language=voice.language,
+                quality=voice.quality,
+            )
+    raise HTTPException(
+        status.HTTP_500_INTERNAL_SERVER_ERROR, "voice was stored but is not loadable"
+    )
 
 
 @router.get("/generation/config-options")
@@ -441,8 +445,7 @@ def generation_config_options() -> dict[str, Any]:
     the style presets, the narration voices, and the EFFECTIVE server
     defaults the form pre-fills with (so the form always mirrors reality)."""
     if _settings is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "settings not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     from ..generation import GenerationConfig, available_voices, language_label
 
     s = _settings
@@ -455,15 +458,17 @@ def generation_config_options() -> dict[str, Any]:
                 break
     presets = []
     for p in PRESETS.values():
-        presets.append({
-            "name": p.name,
-            "version": p.version,
-            "layout": p.layout.value,
-            "caption_enabled": p.caption_profile.enabled,
-            "source_volume": p.audio_mix.source_volume,
-            "narration_volume": p.audio_mix.narration_volume,
-            "ducking": p.audio_mix.ducking,
-        })
+        presets.append(
+            {
+                "name": p.name,
+                "version": p.version,
+                "layout": p.layout.value,
+                "caption_enabled": p.caption_profile.enabled,
+                "source_volume": p.audio_mix.source_volume,
+                "narration_volume": p.audio_mix.narration_volume,
+                "ducking": p.audio_mix.ducking,
+            }
+        )
     langs = sorted({v.language for v in voices if v.language} | {"en"})
     languages = [{"code": c, "label": language_label(c)} for c in langs]
 
@@ -472,6 +477,7 @@ def generation_config_options() -> dict[str, Any]:
     if _db is not None:
         try:
             from ..db.repos import YouTubeConnectionRepository
+
             conn = YouTubeConnectionRepository(_db).get()
             if conn and conn.get("channel_title"):
                 channel_title = str(conn["channel_title"])
@@ -481,10 +487,8 @@ def generation_config_options() -> dict[str, Any]:
     cfg_file = Path(getattr(s, "branding_dir", Path("storage/branding"))) / "branding.json"
     b_cfg = {}
     if cfg_file.is_file():
-        try:
+        with contextlib.suppress(Exception):
             b_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
 
     default_wm_op = float(b_cfg.get("opacity", s.watermark_opacity))
     default_wm_x = int(b_cfg.get("x", getattr(s, "watermark_x", 12)))
@@ -510,11 +514,9 @@ def generation_config_options() -> dict[str, Any]:
             "render_profile": s.render_profile or "",
             "render_framing": s.render_framing,
             "render_encoder": s.render_encoder,
-            "captions_enabled": (
-                profile_from_settings(s).caption_profile.enabled),
+            "captions_enabled": (profile_from_settings(s).caption_profile.enabled),
             "narration_voice": default_voice,
-            "speech_rate": round(1.0 / s.piper_length_scale, 3)
-            if s.piper_length_scale else 1.0,
+            "speech_rate": round(1.0 / s.piper_length_scale, 3) if s.piper_length_scale else 1.0,
             "tone": "",
             "custom_instruction": "",
             "source_audio_volume": s.source_audio_volume,
@@ -544,6 +546,9 @@ def generation_config_options() -> dict[str, Any]:
             "bgm_track": "",
             "bgm_volume": 0.12,
             "anti_copyright_shield": True,
+            "zoom_scale": 1.0,
+            "zoom_effect": False,
+            "color_grade_enabled": False,
         },
         "limits": GenerationConfig().model_dump(),  # field inventory
     }
@@ -553,8 +558,7 @@ def generation_config_options() -> dict[str, Any]:
 def effective_render_settings() -> dict[str, Any]:
     """The EFFECTIVE render configuration (no secrets, ever)."""
     if _settings is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                           "settings not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     profile = profile_from_settings(_settings)
     from ..render.safe_zones import safe_zones_for
 
@@ -581,6 +585,7 @@ def effective_render_settings() -> dict[str, Any]:
 
 # ─── Preview (NON-authoritative) ─────────────────────────────────────────────
 
+
 @router.get("/shorts/{short_id}/preview")
 def short_preview(short_id: str) -> FileResponse:
     """Fast low-resolution preview of a short. NOT a pipeline artifact:
@@ -597,21 +602,20 @@ def short_preview(short_id: str) -> FileResponse:
 
     db = _require_db()
     if _settings is None or _storage is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                           "not ready")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "not ready")
     short = ShortRepository(db).get(short_id)
     if short is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "short not found")
     candidate = CandidateRepository(db).get(short["candidate_id"])
     source = SourceVideoRepository(db).get(short["source_id"])
     if candidate is None or source is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND,
-                           "candidate/source missing")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate/source missing")
     source_path = Path(source.storage_path or "")
     if not source_path.is_file():
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                           "source video is not imported yet — import it "
-                           "before previewing")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "source video is not imported yet — import it before previewing",
+        )
 
     profile = profile_from_settings(_settings)
     # Captions only if they already exist (preview never triggers generation)
@@ -627,25 +631,28 @@ def short_preview(short_id: str) -> FileResponse:
     # Audio mix only if already composed (preview never runs pipeline stages)
     mix_path: Path | None = None
     if short.get("audio_fingerprint"):
-        art = ArtifactRepository(db).latest_for_source(
-            short["source_id"], "audio-mix")
-        if (art and art.meta.get("fingerprint")
-                == short["audio_fingerprint"] and art.storage_path
-                and Path(art.storage_path).is_file()):
+        art = ArtifactRepository(db).latest_for_source(short["source_id"], "audio-mix")
+        if (
+            art
+            and art.meta.get("fingerprint") == short["audio_fingerprint"]
+            and art.storage_path
+            and Path(art.storage_path).is_file()
+        ):
             mix_path = Path(art.storage_path)
 
-    preview_fp = stable_fingerprint({
-        "source_sha256": source.sha256,
-        "range": [candidate.start_s, candidate.end_s],
-        "profile": profile.identity_payload(),
-        "captions": cap_meta.get("fingerprint") if ass_path else None,
-        "audio": "mix" if mix_path else "none",
-    })
+    preview_fp = stable_fingerprint(
+        {
+            "source_sha256": source.sha256,
+            "range": [candidate.start_s, candidate.end_s],
+            "profile": profile.identity_payload(),
+            "captions": cap_meta.get("fingerprint") if ass_path else None,
+            "audio": "mix" if mix_path else "none",
+        }
+    )
     paths = _storage.project_paths(short["project_id"])
     out = paths.renders / f"short_{short_id}_preview.mp4"
     fp_sidecar = out.with_name(out.name + ".fp")
-    if (out.is_file() and fp_sidecar.is_file()
-            and fp_sidecar.read_text().strip() == preview_fp):
+    if out.is_file() and fp_sidecar.is_file() and fp_sidecar.read_text().strip() == preview_fp:
         return FileResponse(out, media_type="video/mp4")
 
     try:
@@ -658,10 +665,12 @@ def short_preview(short_id: str) -> FileResponse:
             audio_wav=mix_path,
             out_path=out,
             subtitle_ass_path=ass_path,
-            subtitle_font_dir=_settings.caption_font_dir or None)
+            subtitle_font_dir=_settings.caption_font_dir or None,
+        )
     except RenderError as exc:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
-                           f"preview failed: {exc}") from exc
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, f"preview failed: {exc}"
+        ) from exc
     fp_sidecar.write_text(preview_fp)
     return FileResponse(out, media_type="video/mp4")
 
@@ -670,10 +679,12 @@ def short_preview(short_id: str) -> FileResponse:
 # Background Music (BGM) Library & Anti-Copyright Audio Endpoints
 # ---------------------------------------------------------------------------
 
+
 @router.get("/music/catalog")
 def list_music_catalog() -> dict[str, Any]:
     """List curated online and locally cached royalty-free BGM tracks."""
     from ..audio.bgm_library import BGMLibrary
+
     lib = BGMLibrary()
     tracks = lib.list_tracks()
     return {"tracks": tracks, "count": len(tracks)}
@@ -681,7 +692,7 @@ def list_music_catalog() -> dict[str, Any]:
 
 @router.post("/music/upload")
 async def upload_music_track(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
 ) -> dict[str, Any]:
     """Upload custom royalty-free music track into the local library."""
     if not file.filename:
@@ -694,11 +705,14 @@ async def upload_music_track(
         )
     content = await file.read()
     if len(content) > 50 * 1024 * 1024:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Audio file exceeds 50MB limit")
+        raise HTTPException(
+            status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Audio file exceeds 50MB limit"
+        )
     if len(content) < 1024:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Audio file is too small or empty")
 
     from ..audio.bgm_library import BGMLibrary
+
     lib = BGMLibrary()
     track_info = lib.add_custom_track(content, file.filename)
     return {"track": track_info.__dict__}
@@ -708,6 +722,7 @@ async def upload_music_track(
 def download_music_track(track_id: str) -> dict[str, Any]:
     """Download and cache an online royalty-free track locally."""
     from ..audio.bgm_library import BGMLibrary
+
     lib = BGMLibrary()
     local_path = lib.ensure_track_available(track_id)
     track = lib.get_track(track_id)
@@ -724,6 +739,7 @@ def download_music_track(track_id: str) -> dict[str, Any]:
 def stream_music_track(track_id: str) -> FileResponse:
     """Stream audio track for in-browser preview player."""
     from ..audio.bgm_library import BGMLibrary
+
     lib = BGMLibrary()
     track = lib.get_track(track_id)
     if not track:
@@ -735,4 +751,3 @@ def stream_music_track(track_id: str) -> FileResponse:
     ext = local_path.suffix.lower()
     media_type = "audio/mpeg" if ext == ".mp3" else "audio/wav" if ext == ".wav" else "audio/ogg"
     return FileResponse(local_path, media_type=media_type)
-

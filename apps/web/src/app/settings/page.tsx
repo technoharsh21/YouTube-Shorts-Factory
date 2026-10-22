@@ -624,7 +624,7 @@ function ChannelBrandingCard() {
   return (
     <Card title={`Channel Branding & Watermark (${branding?.channel_name || 'Harsh Gaming'})`}>
       <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>
-        Burn your channel logo watermark onto rendered Shorts and thumbnails to establish authentic brand identity and satisfy YouTube copyright fair-use transformativeness standards.
+        Burn your channel logo watermark onto rendered Shorts and thumbnails to establish a consistent brand identity.
       </p>
 
       {actionError && (

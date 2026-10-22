@@ -6,6 +6,7 @@ No sidecar status exists in the database — sidecars are artifacts + meta only.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -75,6 +76,90 @@ CAPTION_KWARGS = {
     "caption_max_chars": 32,
     "caption_max_words": 4,
 }
+
+
+def test_original_audio_speed_scales_caption_sidecars_and_render(
+    db, source_row, base_settings, tmp_path,
+):
+    from shorts_factory.media.transcript import TranscriptDocument, TranscriptSegment
+    from shorts_factory.pipeline.shorts import _playback_speed
+    from shorts_factory.render.vertical import render_vertical
+    from shorts_factory.subtitles.service import ensure_captions
+
+    settings = base_settings.model_copy(update=CAPTION_KWARGS)
+    transcript = TranscriptDocument(
+        source_sha256=source_row.sha256, language="en", language_probability=1.0,
+        source_duration_s=6.0, created_at=datetime.now(UTC),
+        segments=[TranscriptSegment(id="s1", start=2.0, end=4.0, text="Look here.")],
+    )
+    speed = _playback_speed({"requirements": {
+        "narration_preference": "original_audio",
+        "generation": {"video_speed": 2.0},
+    }})
+    kwargs = dict(
+        artifact_repo=ArtifactRepository(db), renders_dir=tmp_path,
+        source_id=source_row.id, project_id=source_row.project_id,
+        short_id="speed-test", candidate_id="candidate", caption_source="source",
+        language="en", duration_s=6.0, timing_fingerprint="source-clock",
+        grouping=settings.caption_grouping(), style=settings.caption_style(),
+        canvas_width=320, canvas_height=480, transcript=transcript,
+    )
+    normal = ensure_captions(**kwargs)
+    original_bytes = normal.ass_path.read_bytes()
+    fast = ensure_captions(**kwargs, playback_speed=speed)
+    assert fast.document.duration_s == 3.0
+    assert fast.document.captions[0].start_s == 1.0
+    assert fast.document.captions[0].end_s == 2.0
+    assert "00:00:01,000 --> 00:00:02,000" in fast.srt_path.read_text()
+    assert fast.ass_path != normal.ass_path
+    assert normal.ass_path.read_bytes() == original_bytes
+    assert ensure_captions(**kwargs, playback_speed=speed).reused
+
+    ffmpeg = FFmpegService.from_settings(settings)
+    audio = tmp_path / "fast.wav"
+    ffmpeg.run(ffmpeg.ffmpeg_path, [
+        "-y", "-i", source_row.storage_path, "-vn", "-af", "atempo=2", str(audio),
+    ], timeout_s=30.0)
+    output = tmp_path / "fast.mp4"
+    render_vertical(
+        ffmpeg, source_path=Path(source_row.storage_path), audio_wav=audio, out_path=output,
+        start_s=0.0, end_s=6.0,
+        cfg=RenderConfig(width=320, height=480, fps=15, crf=30,
+                         preset="ultrafast", video_speed=speed),
+        subtitle_ass_path=fast.ass_path,
+    )
+    assert abs(ffmpeg.probe(output).duration_s - fast.document.duration_s) < 0.15
+
+
+@pytest.mark.parametrize("headline", ["", "LOOK CLOSELY"])
+def test_caption_overlay_deletion_and_zero_coordinates(
+    db, short_prepared, base_settings, storage, headline,
+):
+    short, _, _ = short_prepared
+    requirements = {"tone": "viral_hook", "generation": {
+        "hook_headline": headline, "series_badge": "", "hook_x": 0, "hook_y": 0,
+    }}
+    with db.connect() as conn:
+        conn.execute("UPDATE shorts SET requirements_json=? WHERE id=?",
+                     (json.dumps(requirements), short["id"]))
+        conn.execute("UPDATE source_videos SET filename='Episode 2.mkv' WHERE id=?",
+                     (short["source_id"],))
+    settings = base_settings.model_copy(update=CAPTION_KWARGS)
+    deps = make_deps(db, storage, settings)
+    job = MagicMock()
+    job.id = real_job_id(db, settings, short["id"], "caption")
+    job.input = {"short_id": short["id"]}
+    _h_caption(job, mock_queue(), deps)
+    captions = deps.shorts.get(short["id"])["meta"]["captions"]
+    content = Path(captions["ass_path"]).read_text(encoding="utf-8")
+    events = [line for line in content.splitlines() if line.startswith("Dialogue:")]
+    assert not any("SeriesBadge" in line for line in events)
+    hook_events = [line for line in events if "HookBanner" in line]
+    if headline:
+        assert len(hook_events) == 1
+        assert r"\pos(0,0)" in hook_events[0]
+    else:
+        assert not hook_events
 
 
 def real_job_id(db, settings, short_id: str, job_type: str = "render") -> str:

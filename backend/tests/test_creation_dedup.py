@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Barrier
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +16,6 @@ from shorts_factory.api.main import create_app
 from shorts_factory.candidates.dedup import (
     ExistingSceneRange,
     candidate_overlaps_scene,
-    check_candidate_scene_overlap,
     get_existing_scene_ranges,
     suppress_previously_created_candidates,
     transcript_text_similarity,
@@ -141,7 +144,15 @@ def test_get_existing_scene_ranges_cross_project(tmp_path: Path) -> None:
         requirements={"count": 3},
         requirements_fingerprint="fp1",
     )
-    cand1 = _make_candidate("c_p1", 10.0, 40.0, project_id=p1.id, source_id=s1.id, source_sha256=hash_x, run_id=run1["id"])
+    cand1 = _make_candidate(
+        "c_p1",
+        10.0,
+        40.0,
+        project_id=p1.id,
+        source_id=s1.id,
+        source_sha256=hash_x,
+        run_id=run1["id"],
+    )
     cand_repo.insert_many([cand1])
 
     # Completed short in Project 1
@@ -200,8 +211,26 @@ def test_api_create_short_rejects_duplicate_scene_without_force(tmp_path: Path) 
     )
 
     # Candidate 1 and Candidate 2 covering the same scene [15-45s]
-    c1 = _make_candidate("cand_first", 15.0, 45.0, project_id=p.id, source_id=s.id, source_sha256=hash_shared, run_id=run["id"], status="selected")
-    c2 = _make_candidate("cand_second", 15.0, 45.0, project_id=p.id, source_id=s.id, source_sha256=hash_shared, run_id=run["id"], status="selected")
+    c1 = _make_candidate(
+        "cand_first",
+        15.0,
+        45.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
+    )
+    c2 = _make_candidate(
+        "cand_second",
+        15.0,
+        45.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
+    )
     cand_repo.insert_many([c1, c2])
 
     # First short completes
@@ -228,6 +257,40 @@ def test_api_create_short_rejects_duplicate_scene_without_force(tmp_path: Path) 
         assert r_forced.status_code == 202
 
 
+def test_concurrent_short_creation_cannot_claim_same_scene_twice(tmp_path: Path) -> None:
+    settings = Settings(_env_file=None, db_path=tmp_path / "concurrent.db",
+                        media_root=tmp_path / "media", temp_dir=tmp_path / "tmp")
+    app = create_app(settings)
+    db = Database(settings.resolved_db_path())
+    db.migrate()
+    proj = ProjectRepository(db).create("Concurrent", str(tmp_path / "media"))
+    source_repo = SourceVideoRepository(db)
+    source = source_repo.register(proj.id, "ep.mp4", str(tmp_path / "ep.mp4"))
+    source_repo.finalize_import(source.id, sha256="a" * 64,
+                                size_bytes=100, storage_path=source.storage_path)
+    run = CandidateRunRepository(db).create(
+        project_id=proj.id, source_id=source.id, source_sha256="a" * 64,
+        requirements={"count": 2}, requirements_fingerprint="concurrent",
+    )
+    candidates = CandidateRepository(db)
+    candidates.insert_many([
+        _make_candidate(cid, 10, 40, project_id=proj.id, source_id=source.id,
+                        run_id=run["id"], status="selected")
+        for cid in ("simultaneous-a", "simultaneous-b")
+    ])
+    barrier = Barrier(2)
+    with TestClient(app) as client:
+        def create(candidate_id: str):
+            barrier.wait(timeout=10)
+            return client.post("/shorts/", json={"candidate_id": candidate_id})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(create, ("simultaneous-a", "simultaneous-b")))
+
+    assert sorted(response.status_code for response in responses) == [202, 409]
+    assert len(ShortRepository(db).list_for_project(proj.id)) == 1
+
+
 def test_transcript_text_similarity_and_scene_overlap() -> None:
     text_1 = "Listen Morty you have to come with me to the garage right now"
     text_2 = "Listen Morty, you have to come with me to the garage right now!"
@@ -243,7 +306,10 @@ def test_transcript_text_similarity_and_scene_overlap() -> None:
 
     # Timestamps are non-overlapping [10-30s] vs [50-70s], but dialogue text matches:
     overlaps, metric = candidate_overlaps_scene(
-        10.0, 30.0, 50.0, 70.0,
+        10.0,
+        30.0,
+        50.0,
+        70.0,
         threshold=0.40,
         cand_text=text_1,
         scene_text=text_2,
@@ -276,9 +342,14 @@ def test_get_existing_scene_ranges_cross_project_candidates(tmp_path: Path) -> N
         requirements_fingerprint="fp1",
     )
     cand1 = _make_candidate(
-        "cand_p1", 10.0, 40.0,
-        project_id=p1.id, source_id=s1.id, source_sha256=hash_val,
-        run_id=run1["id"], status="selected",
+        "cand_p1",
+        10.0,
+        40.0,
+        project_id=p1.id,
+        source_id=s1.id,
+        source_sha256=hash_val,
+        run_id=run1["id"],
+        status="selected",
     )
     cand_repo.insert_many([cand1])
 
@@ -303,15 +374,90 @@ def test_get_existing_scene_ranges_cross_project_candidates(tmp_path: Path) -> N
 
     # Running suppress_previously_created_candidates suppresses overlapping candidate in Project 2
     cand_p2 = _make_candidate(
-        "cand_p2", 12.0, 42.0,
-        project_id=p2.id, source_id=s2.id, source_sha256=hash_val,
-        run_id="run_p2", status="scored",
+        "cand_p2",
+        12.0,
+        42.0,
+        project_id=p2.id,
+        source_id=s2.id,
+        source_sha256=hash_val,
+        run_id="run_p2",
+        status="scored",
     )
     cands_p2 = [cand_p2]
     suppressed = suppress_previously_created_candidates(cands_p2, existing, threshold=0.40)
     assert suppressed == 1
     assert cand_p2.status == "duplicate"
     assert "cand_p1" in (cand_p2.rejection_reason or "")
+
+
+@pytest.mark.parametrize("voice_mode", ["narrated", "original_audio"])
+def test_new_project_discovers_unused_moments_from_same_video(
+    tmp_path: Path, voice_mode: str,
+) -> None:
+    """Ranked suggestions elsewhere cannot suppress uncreated scenes here."""
+    from shorts_factory.pipeline.candidates import CandidateDeps, handle_deduplicate, handle_rank
+
+    db = Database(tmp_path / "candidate-discovery.db")
+    db.migrate()
+    projects = ProjectRepository(db)
+    sources = SourceVideoRepository(db)
+    runs = CandidateRunRepository(db)
+    candidates = CandidateRepository(db)
+    shorts = ShortRepository(db)
+    sha = "b" * 64
+
+    def source_and_run(name: str):
+        project = projects.create(name, str(tmp_path / name))
+        source = sources.register(project.id, "episode.mp4", str(tmp_path / name / "episode.mp4"))
+        sources.finalize_import(
+            source.id, sha256=sha, size_bytes=100, storage_path=source.storage_path,
+        )
+        run = runs.create(project_id=project.id, source_id=source.id, source_sha256=sha,
+                          requirements={"count": 2, "narration_preference": voice_mode},
+                          requirements_fingerprint=name)
+        return project, source, run
+
+    old_project, old_source, old_run = source_and_run("old")
+    first = _make_candidate("old-created", 10, 40, project_id=old_project.id,
+                            source_id=old_source.id, source_sha256=sha,
+                            run_id=old_run["id"], status="selected")
+    unused = _make_candidate("old-unused", 80, 110, project_id=old_project.id,
+                             source_id=old_source.id, source_sha256=sha,
+                             run_id=old_run["id"], status="ranked")
+    candidates.insert_many([first, unused])
+    shorts.create(project_id=old_project.id, source_id=old_source.id,
+                  candidate_id=first.candidate_id, run_id=old_run["id"], requirements={})
+
+    new_project, new_source, new_run = source_and_run("new")
+    created_overlap = _make_candidate("new-overlap", 10, 40, project_id=new_project.id,
+                                      source_id=new_source.id, source_sha256=sha,
+                                      run_id=new_run["id"])
+    created_overlap.text = "The first scene already became a short"
+    available = _make_candidate("new-available", 80, 110, project_id=new_project.id,
+                                source_id=new_source.id, source_sha256=sha,
+                                run_id=new_run["id"])
+    available.text = "An entirely different encounter follows later"
+    candidates.insert_many([created_overlap, available])
+    deps = CandidateDeps(
+        sources=sources, artifacts=MagicMock(), runs=runs, candidates=candidates,
+        ai_jobs=MagicMock(), settings=Settings(_env_file=None, db_path=db.path),
+    )
+    queue = MagicMock()
+    job = MagicMock()
+    job.id = "dedup-job"
+    job.input = {"run_id": new_run["id"], "pipeline": False}
+    handle_deduplicate(job, queue, deps)
+    assert candidates.get("new-overlap").status == "duplicate"
+    assert candidates.get("new-available").status == "proposed"
+
+    available = candidates.get("new-available")
+    available.status = "scored"
+    available.final_score = 0.9
+    candidates.update(available)
+    job.id = "rank-job"
+    handle_rank(job, queue, deps)
+    assert candidates.get("new-available").status == "selected"
+    assert runs.get(new_run["id"])["counts"]["selected"] == 1
 
 
 def test_api_review_approve_rejects_duplicate_scene_without_force(tmp_path: Path) -> None:
@@ -345,14 +491,24 @@ def test_api_review_approve_rejects_duplicate_scene_without_force(tmp_path: Path
     )
 
     c1 = _make_candidate(
-        "c_rev1", 20.0, 50.0,
-        project_id=p.id, source_id=s.id, source_sha256=hash_shared,
-        run_id=run["id"], status="selected",
+        "c_rev1",
+        20.0,
+        50.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
     )
     c2 = _make_candidate(
-        "c_rev2", 22.0, 52.0,
-        project_id=p.id, source_id=s.id, source_sha256=hash_shared,
-        run_id=run["id"], status="selected",
+        "c_rev2",
+        22.0,
+        52.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
     )
     cand_repo.insert_many([c1, c2])
 
@@ -374,7 +530,8 @@ def test_api_review_approve_rejects_duplicate_scene_without_force(tmp_path: Path
     # Mark both shorts as completed, and short 1 as approved
     with db.connect() as conn:
         conn.execute(
-            "UPDATE shorts SET status = 'completed', meta_json = json_object('review', json_object('status', 'approved')) WHERE id = ?",
+            "UPDATE shorts SET status = 'completed', "
+            "meta_json = json_object('review', json_object('status', 'approved')) WHERE id = ?",
             (sh1["id"],),
         )
         conn.execute(
@@ -454,15 +611,25 @@ def test_api_review_approve_rejects_matching_transcript_dialogue(tmp_path: Path)
     dialogue_a = "Listen Morty we need to go to dimension C-137 immediately"
     dialogue_b = "Listen Morty, we need to go to dimension C-137 immediately!"
     c1 = _make_candidate(
-        "c_trans1", 10.0, 25.0,
-        project_id=p.id, source_id=s.id, source_sha256=hash_shared,
-        run_id=run["id"], status="selected",
+        "c_trans1",
+        10.0,
+        25.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
     )
     c1.text = dialogue_a
     c2 = _make_candidate(
-        "c_trans2", 80.0, 95.0,
-        project_id=p.id, source_id=s.id, source_sha256=hash_shared,
-        run_id=run["id"], status="selected",
+        "c_trans2",
+        80.0,
+        95.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_shared,
+        run_id=run["id"],
+        status="selected",
     )
     c2.text = dialogue_b
     cand_repo.insert_many([c1, c2])
@@ -484,7 +651,8 @@ def test_api_review_approve_rejects_matching_transcript_dialogue(tmp_path: Path)
 
     with db.connect() as conn:
         conn.execute(
-            "UPDATE shorts SET status = 'completed', meta_json = json_object('review', json_object('status', 'approved')) WHERE id = ?",
+            "UPDATE shorts SET status = 'completed', "
+            "meta_json = json_object('review', json_object('status', 'approved')) WHERE id = ?",
             (sh1["id"],),
         )
         conn.execute(
@@ -547,7 +715,15 @@ def test_autopilot_scanner_detects_already_processed_episode(tmp_path: Path) -> 
         requirements={},
         requirements_fingerprint="fp_auto",
     )
-    c1 = _make_candidate("c_auto1", 0.0, 30.0, project_id=p.id, source_id=s.id, source_sha256=hash_ep, run_id=run["id"])
+    c1 = _make_candidate(
+        "c_auto1",
+        0.0,
+        30.0,
+        project_id=p.id,
+        source_id=s.id,
+        source_sha256=hash_ep,
+        run_id=run["id"],
+    )
     cand_repo.insert_many([c1])
 
     # Create completed short with short_type="hindi_recap"
@@ -576,8 +752,10 @@ def test_autopilot_scanner_detects_already_processed_episode(tmp_path: Path) -> 
         def probe(self, p: Any) -> Any:
             class DummyProbe:
                 duration_s = 1200.0
+
                 def to_dict(self) -> dict[str, Any]:
                     return {"format": {"duration": "1200.0"}}
+
             return DummyProbe()
 
     res = scan_episodes_directory(str(ep_dir), config=cfg, ffmpeg=DummyFFmpeg(), db=db)
@@ -587,5 +765,3 @@ def test_autopilot_scanner_detects_already_processed_episode(tmp_path: Path) -> 
     assert ep.already_processed is True
     assert ep.status == "completed"
     assert "hindi_recap" in ep.existing_shorts_types
-
-

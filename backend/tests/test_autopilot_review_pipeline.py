@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -11,7 +10,12 @@ from fastapi.testclient import TestClient
 
 from shorts_factory.api.main import create_app
 from shorts_factory.config import Settings
-from shorts_factory.db.repos import ProjectRepository, ShortRepository, SourceVideoRepository, YouTubeUploadRepository
+from shorts_factory.db.repos import (
+    ProjectRepository,
+    ShortRepository,
+    SourceVideoRepository,
+    YouTubeUploadRepository,
+)
 
 
 @pytest.fixture
@@ -29,7 +33,9 @@ def test_setup(tmp_path: Path) -> Iterator[tuple[TestClient, Settings]]:
         yield client, settings
 
 
-def test_autopilot_review_and_approval_flow(test_setup: tuple[TestClient, Settings], tmp_path: Path) -> None:
+def test_autopilot_review_and_approval_flow(
+    test_setup: tuple[TestClient, Settings], tmp_path: Path
+) -> None:
     client, settings = test_setup
 
     # 1. Check initial overview
@@ -43,6 +49,7 @@ def test_autopilot_review_and_approval_flow(test_setup: tuple[TestClient, Settin
 
     # 2. Seed a completed rendered short across a project
     from shorts_factory.db.database import Database
+
     db = Database(settings.db_path)
     proj_repo = ProjectRepository(db)
     p_dir = tmp_path / "media" / "projects" / "test_p"
@@ -66,6 +73,7 @@ def test_autopilot_review_and_approval_flow(test_setup: tuple[TestClient, Settin
     out_file.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42" + b"\x00" * 2000)
 
     from datetime import UTC, datetime
+
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.db.repos import CandidateRepository, CandidateRunRepository
 
@@ -238,9 +246,12 @@ def test_autopilot_cadence_config(test_setup: tuple[TestClient, Settings]) -> No
     assert ov["timezone"] == "UTC"
 
 
-def test_autopilot_review_rejection_flow(test_setup: tuple[TestClient, Settings], tmp_path: Path) -> None:
+def test_autopilot_review_rejection_flow(
+    test_setup: tuple[TestClient, Settings], tmp_path: Path
+) -> None:
     client, settings = test_setup
     from shorts_factory.db.database import Database
+
     db = Database(settings.db_path)
     proj_repo = ProjectRepository(db)
     p_dir = tmp_path / "media" / "projects" / "p_reject"
@@ -263,6 +274,7 @@ def test_autopilot_review_rejection_flow(test_setup: tuple[TestClient, Settings]
     out_file.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00isommp42" + b"\x00" * 2000)
 
     from datetime import UTC, datetime
+
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.db.repos import CandidateRepository, CandidateRunRepository
 
@@ -338,4 +350,3 @@ def test_autopilot_review_rejection_flow(test_setup: tuple[TestClient, Settings]
     assert db_short is not None
     assert db_short["meta"]["review"]["status"] == "rejected"
     assert db_short["meta"]["review"]["reason"] == "Audio desync in climax"
-

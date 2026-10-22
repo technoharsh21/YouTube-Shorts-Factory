@@ -19,9 +19,10 @@ must exist; otherwise the configured family is verified through
 from __future__ import annotations
 
 import logging
+import math
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,7 @@ def caption_fingerprint(
     series_badge_x: int | None = None,
     series_badge_y: int | None = None,
     caption_y: int | None = None,
+    playback_speed: float = 1.0,
 ) -> str:
     d: dict[str, object] = {
         "schema": 1,
@@ -108,6 +110,8 @@ def caption_fingerprint(
         d["series_badge_y"] = series_badge_y
     if caption_y is not None:
         d["caption_y"] = caption_y
+    if playback_speed != 1.0:
+        d["playback_speed"] = playback_speed
     return stable_fingerprint(d)
 
 
@@ -170,8 +174,13 @@ def ensure_captions(
     series_badge_x: int | None = None,
     series_badge_y: int | None = None,
     caption_y: int | None = None,
+    playback_speed: float = 1.0,
 ) -> CaptionArtifacts:
     """Produce (or reuse) validated ASS + SRT sidecars for one short."""
+    if not math.isfinite(playback_speed) or playback_speed <= 0:
+        raise CaptionError("playback_speed must be positive and finite")
+    output_duration_s = duration_s / playback_speed
+    hook_duration_s = min(hook_duration_s, output_duration_s)
     if caption_source == "none":
         raise CaptionError("caption_source=none generates no captions")
     fp = caption_fingerprint(
@@ -183,7 +192,7 @@ def ensure_captions(
         series_badge=series_badge,
         hook_x=hook_x, hook_y=hook_y,
         series_badge_x=series_badge_x, series_badge_y=series_badge_y,
-        caption_y=caption_y)
+        caption_y=caption_y, playback_speed=playback_speed)
 
     # Reuse: newest artifact whose fingerprint matches exactly, both files
     # still present. (Scan, not latest_for_source: a sibling short may own
@@ -224,6 +233,10 @@ def ensure_captions(
             transcript, candidate_start_s=candidate_start_s,
             candidate_end_s=candidate_start_s + duration_s)
 
+    if playback_speed != 1.0:
+        words = [replace(w, start_s=w.start_s / playback_speed,
+                         end_s=w.end_s / playback_speed) for w in words]
+
     if not words:
         if caption_source == "source":
             log.warning(
@@ -237,13 +250,13 @@ def ensure_captions(
                 f"(short {short_id}) — nothing to caption")
     else:
         captions = group_timed_words(
-            words, grouping, source=caption_source, duration_s=duration_s)
+            words, grouping, source=caption_source, duration_s=output_duration_s)
     document = CaptionDocument(
         short_id=short_id,
         candidate_id=candidate_id,
         caption_source=caption_source,
         language=language,
-        duration_s=round(duration_s, 3),
+        duration_s=round(output_duration_s, 3),
         timing_fingerprint=timing_fingerprint,
         grouping_fingerprint=grouping.fingerprint(),
         style_fingerprint=style.fingerprint(),
@@ -259,7 +272,7 @@ def ensure_captions(
     resolved_font = resolve_font(style)
     renders_dir.mkdir(parents=True, exist_ok=True)
     stem = renders_dir / f"{short_id}.cap-{fp[:12]}"
-    ass_path, srt_path = stem.with_suffix(".ass"), stem.with_suffix(".srt")
+    ass_path, srt_path = Path(f"{stem}.ass"), Path(f"{stem}.srt")
     if not ass_path.is_file():
         write_ass(document, style, str(ass_path),
                   canvas_width=canvas_width, canvas_height=canvas_height,

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -167,7 +167,8 @@ class Settings(BaseSettings):
     #: "presentation" / "card" = centered inset card; "top_bottom" = top video.
     render_framing: Literal[
         "centered", "smart", "full_bleed", "blurred_background",
-        "top_bottom", "presentation", "card", "custom_template"
+        "top_bottom", "presentation", "card", "custom_template",
+        "window_60"
     ] = "centered"
     #: Custom background framing template UUID and cutout window overrides.
     bg_template_id: str | None = None
@@ -419,10 +420,11 @@ class Settings(BaseSettings):
 
     @field_validator(
         "ai_api_key", "vlm_api_key", "openshorts_api_key",
-        "yt_client_secret", "yt_token_key", mode="before"
+        "yt_client_secret", "yt_token_key", "whisper_model_dir", "piper_model",
+        "piper_config", "watermark_path", mode="before"
     )
     @classmethod
-    def _clean_empty_secrets(cls, v: Any) -> Any:
+    def _clean_empty_optional_values(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
             return None
         return v

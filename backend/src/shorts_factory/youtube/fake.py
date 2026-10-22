@@ -58,9 +58,11 @@ def set_fake_video_published(video_id: str) -> None:
     """Test helper: simulate YouTube publishing the video itself."""
     if video_id not in _VIDEOS:
         raise KeyError(f"unknown fake video {video_id}")
-    _VIDEOS[video_id] = {"privacyStatus": "public",
-                         "publishAt": _VIDEOS[video_id].get("publishAt"),
-                         "uploadStatus": "processed"}
+    _VIDEOS[video_id] = {
+        "privacyStatus": "public",
+        "publishAt": _VIDEOS[video_id].get("publishAt"),
+        "uploadStatus": "processed",
+    }
 
 
 def reset_fake_youtube() -> None:
@@ -95,12 +97,9 @@ class FakeScript:
             raise queue.pop(0)
         if call == "upload_chunk" and self.fail_next_chunks > 0:
             self.fail_next_chunks -= 1
-            raise YouTubeApiError(
-                "fake network interruption during chunk upload",
-                kind="network")
+            raise YouTubeApiError("fake network interruption during chunk upload", kind="network")
         if call == "set_thumbnail" and self.fail_thumbnail:
-            raise YouTubeApiError(
-                "fake thumbnails.set failure", kind="thumbnail")
+            raise YouTubeApiError("fake thumbnails.set failure", kind="thumbnail")
 
 
 class FakeYouTubeClient:
@@ -120,20 +119,21 @@ class FakeYouTubeClient:
             access_token=f"fake-access-{next(_counters):06d}",
             expires_in=3600,
             refresh_token=(
-                None if self.script.missing_refresh_token
-                else "fake-refresh-token-stable"),
-            scope=" ".join((
-                "https://www.googleapis.com/auth/youtube.upload",
-                "https://www.googleapis.com/auth/youtube.readonly",
-                "https://www.googleapis.com/auth/youtube.force-ssl",
-            )),
+                None if self.script.missing_refresh_token else "fake-refresh-token-stable"
+            ),
+            scope=" ".join(
+                (
+                    "https://www.googleapis.com/auth/youtube.upload",
+                    "https://www.googleapis.com/auth/youtube.readonly",
+                    "https://www.googleapis.com/auth/youtube.force-ssl",
+                )
+            ),
         )
 
     def refresh(self, refresh_token: str) -> TokenSet:
         self.script._maybe_fail("refresh")
         if refresh_token != "fake-refresh-token-stable":
-            raise YouTubeApiError(
-                "fake: unknown refresh token", kind="token_refresh")
+            raise YouTubeApiError("fake: unknown refresh token", kind="token_refresh")
         # Google omits refresh_token on refreshes — so does the fake.
         return TokenSet(
             access_token=f"fake-access-{next(_counters):06d}",
@@ -151,8 +151,7 @@ class FakeYouTubeClient:
     def list_my_channel(self, access_token: str) -> ChannelInfo:
         self.script._maybe_fail("list_my_channel")
         if self.script.no_channel:
-            raise YouTubeApiError(
-                "fake: account owns no channel", kind="permission")
+            raise YouTubeApiError("fake: account owns no channel", kind="permission")
         return ChannelInfo(
             channel_id="UC_FAKE_CHANNEL_1",
             title="Fake Channel",
@@ -167,7 +166,10 @@ class FakeYouTubeClient:
         self.script._maybe_fail("start_resumable_upload")
         uri = f"https://fake.resume/session-{next(_counters):06d}"
         _SESSIONS[uri] = {
-            "body": body, "total": total_bytes, "received": 0, "video": None,
+            "body": body,
+            "total": total_bytes,
+            "received": 0,
+            "video": None,
         }
         return uri
 
@@ -182,12 +184,12 @@ class FakeYouTubeClient:
         self.script._maybe_fail("upload_chunk")
         session = _SESSIONS.get(session_uri)
         if session is None:
-            raise YouTubeApiError(
-                "fake: resumable session expired", kind="upload_interrupted")
+            raise YouTubeApiError("fake: resumable session expired", kind="upload_interrupted")
         if start != session["received"]:
             raise YouTubeApiError(
                 f"fake: expected offset {session['received']}, got {start}",
-                kind="upload_interrupted")
+                kind="upload_interrupted",
+            )
         session["received"] = start + len(data)
         if session["received"] >= session["total"]:
             body = session["body"]
@@ -198,8 +200,7 @@ class FakeYouTubeClient:
                 "id": video_id,
                 "snippet": body.get("snippet", {}),
                 "status": {
-                    "privacyStatus": status_body.get(
-                        "privacyStatus", "private"),
+                    "privacyStatus": status_body.get("privacyStatus", "private"),
                     "uploadStatus": "uploaded",
                 },
             }
@@ -208,8 +209,7 @@ class FakeYouTubeClient:
             _VIDEOS[video_id] = dict(video["status"])
             session["video"] = video
             return ChunkResult(done=True, bytes_received=total, video=video)
-        return ChunkResult(
-            done=False, bytes_received=session["received"], video=None)
+        return ChunkResult(done=False, bytes_received=session["received"], video=None)
 
     def query_resumable(
         self, access_token: str, session_uri: str, total_bytes: int
@@ -217,15 +217,12 @@ class FakeYouTubeClient:
         self.script._maybe_fail("query_resumable")
         session = _SESSIONS.get(session_uri)
         if session is None:
-            return ResumableStatus(
-                state="not_found", bytes_received=0, video=None)
+            return ResumableStatus(state="not_found", bytes_received=0, video=None)
         if session["video"] is not None:
             return ResumableStatus(
-                state="done",
-                bytes_received=session["total"],
-                video=session["video"])
-        return ResumableStatus(
-            state="uploading", bytes_received=session["received"], video=None)
+                state="done", bytes_received=session["total"], video=session["video"]
+            )
+        return ResumableStatus(state="uploading", bytes_received=session["received"], video=None)
 
     # ---- thumbnail ----
 
@@ -242,25 +239,28 @@ class FakeYouTubeClient:
     # ---- scheduling (Phase 9) ----
 
     def update_status(
-        self, access_token: str, video_id: str, *, privacy_status: str,
+        self,
+        access_token: str,
+        video_id: str,
+        *,
+        privacy_status: str,
         publish_at: str | None = None,
     ) -> VideoStatus:
         self.script._maybe_fail("update_status")
         video = _VIDEOS.get(video_id)
         if video is None:
-            raise YouTubeApiError(
-                f"fake: unknown video {video_id}", kind="invalid_metadata")
+            raise YouTubeApiError(f"fake: unknown video {video_id}", kind="invalid_metadata")
         published = video["privacyStatus"] == "public"
         if publish_at is not None:
             # Official constraint the real API enforces.
             if privacy_status != "private":
                 raise YouTubeApiError(
-                    "fake: publishAt requires privacyStatus=private",
-                    kind="invalid_metadata")
+                    "fake: publishAt requires privacyStatus=private", kind="invalid_metadata"
+                )
             if published:
                 raise YouTubeApiError(
-                    "fake: video already published, cannot (re)schedule",
-                    kind="invalid_metadata")
+                    "fake: video already published, cannot (re)schedule", kind="invalid_metadata"
+                )
         UPDATE_STATUS_CALLS.append((video_id, privacy_status, publish_at))
         video["privacyStatus"] = privacy_status
         # Documented update semantics: omitting a property deletes it.
@@ -275,14 +275,11 @@ class FakeYouTubeClient:
             upload_status=str(video.get("uploadStatus") or "uploaded"),
         )
 
-    def get_video_status(
-        self, access_token: str, video_id: str
-    ) -> VideoStatus:
+    def get_video_status(self, access_token: str, video_id: str) -> VideoStatus:
         self.script._maybe_fail("get_video_status")
         video = _VIDEOS.get(video_id)
         if video is None:
-            raise YouTubeApiError(
-                f"fake: unknown video {video_id}", kind="invalid_metadata")
+            raise YouTubeApiError(f"fake: unknown video {video_id}", kind="invalid_metadata")
         privacy = str(video["privacyStatus"])
         publish_at = video.get("publishAt")
         # Simulate YouTube's automatic flip once publishAt passes.
@@ -298,9 +295,24 @@ class FakeYouTubeClient:
     def list_my_playlists(self, access_token: str) -> list[dict[str, Any]]:
         self.script._maybe_fail("list_my_playlists")
         return [
-            {"id": "PL_sample_hindi", "title": "Hindi Highlights", "description": "Top Hindi moments", "item_count": 5},
-            {"id": "PL_sample_english", "title": "English Shorts", "description": "Best English clips", "item_count": 8},
-            {"id": "PL_sample_recaps", "title": "Episode Recaps", "description": "Story recaps", "item_count": 2},
+            {
+                "id": "PL_sample_hindi",
+                "title": "Hindi Highlights",
+                "description": "Top Hindi moments",
+                "item_count": 5,
+            },
+            {
+                "id": "PL_sample_english",
+                "title": "English Shorts",
+                "description": "Best English clips",
+                "item_count": 8,
+            },
+            {
+                "id": "PL_sample_recaps",
+                "title": "Episode Recaps",
+                "description": "Story recaps",
+                "item_count": 2,
+            },
         ]
 
     def add_video_to_playlist(
@@ -315,9 +327,7 @@ class FakeYouTubeClient:
             },
         }
 
-    def post_comment_thread(
-        self, access_token: str, video_id: str, text: str
-    ) -> dict[str, Any]:
+    def post_comment_thread(self, access_token: str, video_id: str, text: str) -> dict[str, Any]:
         self.script._maybe_fail("post_comment_thread")
         COMMENT_THREAD_CALLS.append((video_id, text))
         return {
@@ -331,7 +341,6 @@ class FakeYouTubeClient:
                 },
             },
         }
-
 
 
 def _is_past(iso_ts: str) -> bool:
@@ -353,9 +362,6 @@ def make_youtube_client(settings: Any) -> GoogleYouTubeClient | FakeYouTubeClien
     ``SSF_YT_CLIENT=google`` with a client id configured (spec §24: never
     any real upload automatically)."""
     if settings.yt_client == "google":
-        secret = (
-            settings.yt_client_secret.get_secret_value()
-            if settings.yt_client_secret
-            else None)
+        secret = settings.yt_client_secret.get_secret_value() if settings.yt_client_secret else None
         return GoogleYouTubeClient(settings.yt_client_id, secret)
     return FakeYouTubeClient()

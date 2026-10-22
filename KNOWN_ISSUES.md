@@ -1,5 +1,15 @@
 # Known Issues
 
+## Generation audit follow-ups — corrected (2026-10-21)
+
+The original audit findings are historical. Corrections and evidence are in
+`docs/AUDIT_FIX_PROGRESS.md`: routing, strict/atomic pack creation, VLM persistence,
+real template thumbnails, speed-aware captions and cache isolation, series context,
+timeline exclusions, overlay deletion and optional paths. Current baseline:
+**1345 passed, 5 skipped**; Ruff/mypy/web build/type checks pass. Existing renders
+retain their old scripts/overlays until regenerated. Subjective voice evaluation
+and broader per-format real-episode benchmarking remain separate quality work.
+
 ## FFmpeg 6.1.1 (this host): drawbox x/y expressions with `t` evaluate at init only
 
 - description: `drawbox=x='100+200*t'` renders a STATIC box (expression

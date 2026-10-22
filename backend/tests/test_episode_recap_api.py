@@ -99,3 +99,18 @@ def test_episode_recap_endpoint(client: TestClient, tmp_path: Path) -> None:
     assert data["short"]["project_id"] == proj_id
     assert data["short"]["requirements"]["mode"] == "episode_recap"
     assert data["short"]["requirements"]["target_duration_s"] == 80.0
+
+    repeat = client.post(f"/sources/{source_id}/episode-recap", json={"duration_s": 50.0})
+    assert repeat.status_code == 409
+    assert data["short"]["id"] in repeat.json()["detail"]
+
+    # Re-importing the same bytes in a different project cannot silently
+    # generate a second English recap either.
+    other = client.post("/projects/", json={"name": "Other Project"}).json()["id"]
+    with fake_video.open("rb") as video:
+        second_source = client.post(
+            "/sources/upload", data={"project_id": other},
+            files={"file": ("ep1.mp4", video, "video/mp4")},
+        ).json()["id"]
+    duplicate = client.post(f"/sources/{second_source}/episode-recap", json={})
+    assert duplicate.status_code == 409

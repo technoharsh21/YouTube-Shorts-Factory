@@ -19,17 +19,19 @@ from .scoring import ScoringWeights
 #: Well-known content types. The field is an extensible slug — values
 #: outside this set are allowed (validated as slugs), so new content types
 #: never require a code change.
-KNOWN_CONTENT_TYPES: Final[frozenset[str]] = frozenset({
-    "funny",
-    "surprising",
-    "emotional",
-    "action",
-    "reaction",
-    "interesting",
-    "best_dialogue",
-    "unexpected",
-    "custom",
-})
+KNOWN_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "funny",
+        "surprising",
+        "emotional",
+        "action",
+        "reaction",
+        "interesting",
+        "best_dialogue",
+        "unexpected",
+        "custom",
+    }
+)
 
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
@@ -39,12 +41,16 @@ class TimelineCut(BaseModel):
 
     start_s: float = Field(ge=0.0, description="Cut start timestamp in seconds")
     end_s: float = Field(gt=0.0, description="Cut end timestamp in seconds")
-    label: str = Field(default="", max_length=100, description="Optional label: 'intro', 'outro', 'ad', etc.")
+    label: str = Field(
+        default="", max_length=100, description="Optional label: 'intro', 'outro', 'ad', etc."
+    )
 
     @model_validator(mode="after")
     def validate_interval(self) -> TimelineCut:
         if self.end_s <= self.start_s:
-            raise ValueError(f"Cut end_s ({self.end_s}) must be greater than start_s ({self.start_s})")
+            raise ValueError(
+                f"Cut end_s ({self.end_s}) must be greater than start_s ({self.start_s})"
+            )
         return self
 
 
@@ -90,11 +96,26 @@ def normalize_timeline_cuts(
     return collapsed
 
 
+class SeriesContext(BaseModel):
+    """Grounded continuity shared by every part of one generated series."""
+
+    series_id: str = Field(min_length=1, max_length=100)
+    part: int = Field(ge=1, le=100)
+    total_parts: int = Field(ge=1, le=100)
+    previous_excerpt: str = Field(default="", max_length=1200)
+    next_excerpt: str = Field(default="", max_length=1200)
+
+    @model_validator(mode="after")
+    def ordered_parts(self) -> SeriesContext:
+        if self.part > self.total_parts:
+            raise ValueError("series part must not exceed total_parts")
+        return self
+
+
 class ShortRequirements(BaseModel):
     """Validated user specification for a candidate generation run."""
 
-    count: int = Field(default=5, ge=1, le=50,
-                       description="Requested number of Shorts.")
+    count: int = Field(default=5, ge=1, le=50, description="Requested number of Shorts.")
     min_duration_s: float = Field(default=15.0, gt=0, le=600)
     max_duration_s: float = Field(default=60.0, gt=0, le=600)
     #: Skip beginning / intro theme & credits (seconds).
@@ -116,6 +137,7 @@ class ShortRequirements(BaseModel):
     tone: str = ""
     production_style: str = ""
     series_badge: str = ""
+    series_context: SeriesContext | None = None
     #: Things the user explicitly does not want (e.g. "long exposition").
     exclude: list[str] = Field(default_factory=list, max_length=20)
     #: Relative signal weights for deterministic candidate scoring. The
@@ -128,8 +150,8 @@ class ShortRequirements(BaseModel):
     def _slug(cls, v: str) -> str:
         if not _SLUG_RE.match(v):
             raise ValueError(
-                f"content_type must be a lowercase slug [a-z][a-z0-9_] "
-                f"up to 40 chars, got {v!r}")
+                f"content_type must be a lowercase slug [a-z][a-z0-9_] up to 40 chars, got {v!r}"
+            )
         return v
 
     @field_validator("exclude")
@@ -142,11 +164,13 @@ class ShortRequirements(BaseModel):
         if self.min_duration_s >= self.max_duration_s:
             raise ValueError(
                 f"min_duration_s ({self.min_duration_s}) must be < "
-                f"max_duration_s ({self.max_duration_s})")
+                f"max_duration_s ({self.max_duration_s})"
+            )
         if self.max_duration_s > 180:
             raise ValueError(
                 "max_duration_s > 180 is not a Short; raise the cap "
-                "deliberately in a later phase if needed")
+                "deliberately in a later phase if needed"
+            )
         return self
 
     def config_fingerprint(self) -> str:

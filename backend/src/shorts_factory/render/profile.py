@@ -47,6 +47,7 @@ class LayoutName(StrEnum):
     PRESENTATION = "presentation"          # clean card presentation with header/caption safe zones
     CARD = "card"                          # alias of presentation
     CUSTOM_TEMPLATE = "custom_template"    # custom user-uploaded background frame/template
+    WINDOW_60 = "window_60"                # 60% cropped window with blurred top/bottom fill
 
 
 #: Layouts that render without a reframing plan. SMART additionally requires
@@ -55,7 +56,7 @@ PLANLESS_LAYOUTS = frozenset({
     LayoutName.CENTERED, LayoutName.FULL_BLEED,
     LayoutName.BLURRED_BACKGROUND, LayoutName.TOP_BOTTOM,
     LayoutName.PRESENTATION, LayoutName.CARD,
-    LayoutName.CUSTOM_TEMPLATE,
+    LayoutName.CUSTOM_TEMPLATE, LayoutName.WINDOW_60,
 })
 
 
@@ -385,7 +386,9 @@ def profile_from_settings(settings: Settings) -> RenderProfile:
         # overridden) settings so the profile and the pipeline agree.
         policy = EncoderPolicy(settings.render_encoder)
         mix = AudioMix(source_volume=settings.source_audio_volume,
-                       narration_volume=settings.narration_audio_volume)
+                       narration_volume=settings.narration_audio_volume,
+                       ducking=preset.audio_mix.ducking,
+                       bgm_volume=preset.audio_mix.bgm_volume)
         if policy != preset.encoder_policy or mix != preset.audio_mix:
             preset = _replace(preset, encoder_policy=policy, audio_mix=mix)
         if (caption_override is not None
@@ -452,9 +455,9 @@ def resolve_encoder(policy: EncoderPolicy,
     None). There is NO silent failure:
 
     - ``CPU`` → always libx264, no probe, no note.
-    - ``NVENC`` → hard requirement; if this ffmpeg build lacks
-      ``h264_nvenc`` we raise rather than quietly CPU-rendering.
-    - ``AUTO`` → NVENC when available, else CPU with a recorded note.
+    - ``NVENC`` → hard requirement; an encoder listing is insufficient unless
+      NVENC can actually initialize its CUDA driver and encode a frame.
+    - ``AUTO`` → NVENC only after that probe; otherwise CPU with a recorded note.
     """
     if policy is EncoderPolicy.CPU:
         return "cpu", None
@@ -465,8 +468,12 @@ def resolve_encoder(policy: EncoderPolicy,
                 "render_encoder=nvenc requested but this ffmpeg build "
                 "does not provide h264_nvenc — install an NVENC-capable "
                 "ffmpeg or set render_encoder=cpu/auto")
+        if not ffmpeg.nvenc_usable():
+            raise RenderProfileError(
+                "render_encoder=nvenc requested but CUDA/NVENC cannot initialize; "
+                "select cpu/auto or install a working NVIDIA driver")
         return "nvenc", None
     # AUTO
-    if available:
+    if available and ffmpeg.nvenc_usable():
         return "nvenc", None
-    return "cpu", "gpu_unavailable: h264_nvenc not in ffmpeg build"
+    return "cpu", "gpu_unavailable: NVENC encoder or CUDA runtime unavailable"

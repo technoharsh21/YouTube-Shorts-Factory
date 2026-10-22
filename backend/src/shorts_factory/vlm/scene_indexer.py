@@ -62,10 +62,7 @@ class VLMSceneIndexDocument(BaseModel):
 
     def find_scenes_covering(self, start_s: float, end_s: float) -> list[VLMSceneItem]:
         """Return all indexed scenes overlapping the given time window."""
-        return [
-            sc for sc in self.scenes
-            if sc.end_s > start_s and sc.start_s < end_s
-        ]
+        return [sc for sc in self.scenes if sc.end_s > start_s and sc.start_s < end_s]
 
     def get_best_hook_scene(
         self,
@@ -116,19 +113,29 @@ def extract_scene_keyframes(
         frame_path = output_dir / f"kf_{sc.id}_{midpoint_s:.2f}s.jpg"
         if not frame_path.exists():
             args = [
-                "-hide_banner", "-loglevel", "error",
-                "-ss", f"{midpoint_s:.3f}",
-                "-i", str(video_path),
-                "-vframes", "1",
-                "-vf", f"scale={frame_width}:-2",
-                "-q:v", str(jpeg_quality),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{midpoint_s:.3f}",
+                "-i",
+                str(video_path),
+                "-vframes",
+                "1",
+                "-vf",
+                f"scale={frame_width}:-2",
+                "-q:v",
+                str(jpeg_quality),
                 "-y",
                 str(frame_path),
             ]
             try:
                 ffmpeg_svc.run(ffmpeg_svc.ffmpeg_path, args, timeout_s=30.0)
             except Exception as exc:
-                log.warning("failed to extract keyframe for scene", extra={"scene_id": sc.id, "error": str(exc)})
+                log.warning(
+                    "failed to extract keyframe for scene",
+                    extra={"scene_id": sc.id, "error": str(exc)},
+                )
                 continue
         if frame_path.exists():
             results.append((sc, midpoint_s, frame_path))
@@ -154,7 +161,8 @@ def build_fallback_scene_index(
                 end_s=sc.end,
                 duration_s=dur,
                 keyframe_timestamp_s=midpoint,
-                visual_summary=f"Scene cut from {sc.start:.1f}s to {sc.end:.1f}s (duration {dur:.1f}s)",
+                visual_summary=(f"Scene cut from {sc.start:.1f}s to {sc.end:.1f}s "
+                                f"(duration {dur:.1f}s)"),
                 characters=[],
                 visual_mood="neutral",
                 action_intensity=5.0,
@@ -184,7 +192,7 @@ def index_source_scenes_with_vlm(
     max_scenes: int = 35,
 ) -> VLMSceneIndexDocument:
     """Index video scenes with VLM visual summaries and hook scoring.
-    
+
     Caches the generated VLMSceneIndexDocument in artifact_dir/vlm_scene_index.json.
     """
     cfg = settings or get_settings()
@@ -193,21 +201,38 @@ def index_source_scenes_with_vlm(
     cache_file = (
         artifact_dir / "vlm_scene_index.json"
         if artifact_dir
-        else Path(cfg.media_root) / "projects" / project_id / "sources" / source_id / "artifacts" / "vlm_scene_index.json"
+        else Path(cfg.media_root)
+        / "projects"
+        / project_id
+        / "sources"
+        / source_id
+        / "artifacts"
+        / "vlm_scene_index.json"
     )
 
     if cache_file.exists():
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
             doc = VLMSceneIndexDocument.model_validate(data)
-            if doc.source_sha256 == source_sha256:
-                log.info("reusing cached vlm scene index", extra={"source_id": source_id, "scenes": len(doc.scenes)})
+            if (
+                doc.source_sha256 == source_sha256
+                and doc.source_id == source_id
+                and doc.model != "fallback"
+            ):
+                log.info(
+                    "reusing cached vlm scene index",
+                    extra={"source_id": source_id, "scenes": len(doc.scenes)},
+                )
                 return doc
         except Exception as exc:
             log.warning("failed reading cached vlm scene index", extra={"error": str(exc)})
 
     # If VLM is not configured or disabled, return baseline fallback
-    provider_name = cfg.vlm_provider if cfg.vlm_provider not in ("none", "mock", "") else cfg.ai_provider
+    if not cfg.vlm_enabled and vlm_provider is None:
+        return build_fallback_scene_index(scenes_doc, source_id, project_id, source_sha256)
+    provider_name = (
+        cfg.vlm_provider if cfg.vlm_provider not in ("none", "mock", "") else cfg.ai_provider
+    )
     model_name = cfg.vlm_model or cfg.ai_model
     api_key = (
         cfg.vlm_api_key.get_secret_value()
@@ -216,14 +241,21 @@ def index_source_scenes_with_vlm(
     )
 
     if not vlm_provider and (not api_key or provider_name in ("none", "mock", "")):
-        log.info("vlm provider not active, using baseline scene index", extra={"source_id": source_id})
+        log.info(
+            "vlm provider not active, using baseline scene index", extra={"source_id": source_id}
+        )
         return build_fallback_scene_index(scenes_doc, source_id, project_id, source_sha256)
 
     # 2. Extract keyframes
     frames_dir = (
         artifact_dir / "vlm_scene_frames"
         if artifact_dir
-        else Path(cfg.media_root) / "projects" / project_id / "sources" / source_id / "vlm_scene_frames"
+        else Path(cfg.media_root)
+        / "projects"
+        / project_id
+        / "sources"
+        / source_id
+        / "vlm_scene_frames"
     )
 
     extracted = extract_scene_keyframes(
@@ -257,11 +289,11 @@ def index_source_scenes_with_vlm(
 
     for b_idx in range(0, len(extracted), batch_size):
         chunk = extracted[b_idx : b_idx + batch_size]
-        parts: list[dict[str, Any]] = []
 
         system_prompt = (
-            "You are an expert anime/video visual director analyzing video keyframes for YouTube Shorts. "
-            "For each keyframe provided, analyze the visual action and return a structured JSON object with a 'scenes' list. "
+            "You are an expert anime/video visual director analyzing video keyframes "
+            "for YouTube Shorts. For each keyframe provided, analyze the visual action "
+            "and return a structured JSON object with a 'scenes' list. "
             "Never fabricate unseen elements. Use concise descriptions."
         )
 
@@ -274,11 +306,13 @@ def index_source_scenes_with_vlm(
                     '  "scenes": [\n'
                     "    {\n"
                     '      "scene_id": "<exact_scene_id>",\n'
-                    '      "visual_summary": "<1-2 concise sentences describing visual action, setting, humor/gag>",\n'
+                    '      "visual_summary": "<1-2 concise sentences describing visual '
+                    'action, setting, humor/gag>",\n'
                     '      "characters": ["<character/subject 1>", "<character 2>"],\n'
                     '      "visual_mood": "comedy|action|drama|tension|calm|neutral",\n'
                     '      "action_intensity": <float 1.0-10.0>,\n'
-                    '      "is_visual_hook": <true/false if high-impact reaction or funny visual gag>,\n'
+                    '      "is_visual_hook": <true/false if high-impact reaction '
+                    'or funny visual gag>,\n'
                     '      "hook_reason": "<brief rationale if is_visual_hook is true>"\n'
                     "    }\n"
                     "  ]\n"
@@ -289,14 +323,19 @@ def index_source_scenes_with_vlm(
         ]
 
         for sc, ts, frame_path in chunk:
-            user_content.append({
-                "type": "text",
-                "text": f"Scene ID: {sc.id} (Timestamp: {ts:.1f}s, Scene Duration: {sc.end - sc.start:.1f}s)\n",
-            })
-            user_content.append({
-                "type": "image_url",
-                "image_url": _encode_image_to_base64_url(frame_path),
-            })
+            user_content.append(
+                {
+                    "type": "text",
+                    "text": (f"Scene ID: {sc.id} (Timestamp: {ts:.1f}s, "
+                             f"Scene Duration: {sc.end - sc.start:.1f}s)\n"),
+                }
+            )
+            user_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": _encode_image_to_base64_url(frame_path),
+                }
+            )
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
@@ -339,7 +378,10 @@ def index_source_scenes_with_vlm(
                     )
                 )
         except Exception as exc:
-            log.warning("vlm batch analysis failed, using fallback for batch", extra={"error": str(exc), "batch_idx": b_idx})
+            log.warning(
+                "vlm batch analysis failed, using fallback for batch",
+                extra={"error": str(exc), "batch_idx": b_idx},
+            )
             for sc, ts, frame_path in chunk:
                 dur = round(sc.end - sc.start, 3)
                 all_scene_items.append(
@@ -371,7 +413,10 @@ def index_source_scenes_with_vlm(
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
-        log.info("saved vlm scene index artifact", extra={"path": str(cache_file), "scenes_count": len(doc.scenes)})
+        log.info(
+            "saved vlm scene index artifact",
+            extra={"path": str(cache_file), "scenes_count": len(doc.scenes)},
+        )
     except Exception as exc:
         log.warning("failed to persist vlm scene index artifact", extra={"error": str(exc)})
 

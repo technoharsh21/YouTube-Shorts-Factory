@@ -844,6 +844,7 @@ def test_split_overlong_word() -> None:
 
 def test_group_timed_words_handles_overlong_words() -> None:
     from datetime import UTC, datetime
+
     from shorts_factory.subtitles.grouping import group_timed_words
     from shorts_factory.subtitles.model import (
         CaptionDocument,

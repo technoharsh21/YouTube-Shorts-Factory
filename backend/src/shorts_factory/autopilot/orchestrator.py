@@ -16,6 +16,7 @@ from ..candidates.dedup import (
     DedupConfig,
     ExistingSceneRange,
     check_candidate_scene_overlap,
+    existing_episode_recap,
     get_existing_scene_ranges,
     suppress_overlapping,
     suppress_previously_created_candidates,
@@ -143,14 +144,15 @@ class AutopilotOrchestrator:
         episode: EpisodeScanItem,
         subtitle_preference: str = "english",
     ) -> str:
-        """Register an episode file as a SourceVideo in the database and configure subtitle selection."""
+        """Register an episode SourceVideo and configure subtitle selection."""
         src_repo = SourceVideoRepository(self.db)
         path = Path(episode.filepath)
 
         # Check if source video is already registered in this project
         with self.db.connect() as conn:
             row = conn.execute(
-                "SELECT id FROM source_videos WHERE project_id = ? AND (filename = ? OR storage_path = ?)",
+                "SELECT id FROM source_videos WHERE project_id = ? "
+                "AND (filename = ? OR storage_path = ?)",
                 (project_id, path.name, str(path)),
             ).fetchone()
             if row:
@@ -232,7 +234,7 @@ def on_episode_analysis_completed(
     project_id: str,
     settings: Settings,
 ) -> list[str]:
-    """Called when an episode finishes scene.detect to generate and enqueue its configured Shorts."""
+    """Generate configured Shorts after episode scene detection finishes."""
     proj_repo = ProjectRepository(db)
     proj = proj_repo.get(project_id)
     if not proj:
@@ -353,7 +355,9 @@ def on_episode_analysis_completed(
     created_shorts: list[dict[str, Any]] = []
 
     # 1. Hindi Story Recap
-    if short_types.enable_hindi_recap and "hindi_recap" not in existing_types:
+    if (short_types.enable_hindi_recap and "hindi_recap" not in existing_types
+            and not existing_episode_recap(
+                db, source_id=source_id, source_sha256=src.sha256, language="hi")):
         try:
             cand = generate_episode_recap_candidate(
                 run_id=run_id,
@@ -400,7 +404,9 @@ def on_episode_analysis_completed(
             log.warning("failed to generate hindi recap short", extra={"error": str(exc)})
 
     # 2. English Story Recap
-    if short_types.enable_english_recap and "english_recap" not in existing_types:
+    if (short_types.enable_english_recap and "english_recap" not in existing_types
+            and not existing_episode_recap(
+                db, source_id=source_id, source_sha256=src.sha256, language="en")):
         try:
             cand = generate_episode_recap_candidate(
                 run_id=run_id,
@@ -512,25 +518,21 @@ def on_episode_analysis_completed(
             score_key="final_score",
         )
 
-        # Creation-time deduplication against previously created/approved/uploaded scenes and other projects
+        # Deduplicate against existing scenes, including other projects.
         existing_scenes = get_existing_scene_ranges(
             db,
             source_id=source_id,
             source_sha256=src.sha256 if src else None,
             current_project_id=project_id,
-            include_ranked_candidates=True,
+            include_ranked_candidates=False,
         )
         if existing_scenes:
-            suppress_previously_created_candidates(
-                scored, existing_scenes, threshold=0.40
-            )
+            suppress_previously_created_candidates(scored, existing_scenes, threshold=0.40)
 
         scored.sort(key=lambda x: x.final_score if x.final_score is not None else 0.0, reverse=True)
         cand_repo.insert_many(scored)
 
         scored_pool = [c for c in scored if c.status != "duplicate"]
-        if not scored_pool and scored:
-            scored_pool = scored
 
         used_scenes: list[ExistingSceneRange] = list(existing_scenes)
         used_cand_ids: set[str] = set()
@@ -567,15 +569,16 @@ def on_episode_analysis_completed(
         # Action Clips
         if short_types.enable_action_clips and "action_clip" not in existing_types:
             for idx in range(short_types.action_clips_count):
-                cand = _pick_next_candidate()
-                if not cand:
+                picked = _pick_next_candidate()
+                if picked is None:
                     log.warning(
                         "no distinct non-overlapping candidate found for action clip",
                         extra={"clip_index": idx + 1, "source_id": source_id},
                     )
                     break
+                cand = picked
                 g_cfg = GenerationConfig(
-                    render_profile="presentation",
+                    render_framing="presentation",
                     captions_enabled=True,
                     source_audio_volume=1.0,
                     narration_audio_volume=0.0,
@@ -602,15 +605,16 @@ def on_episode_analysis_completed(
         # Comedy Clips
         if short_types.enable_comedy_clips and "comedy_clip" not in existing_types:
             for idx in range(short_types.comedy_clips_count):
-                cand = _pick_next_candidate()
-                if not cand:
+                picked = _pick_next_candidate()
+                if picked is None:
                     log.warning(
                         "no distinct non-overlapping candidate found for comedy clip",
                         extra={"clip_index": idx + 1, "source_id": source_id},
                     )
                     break
+                cand = picked
                 g_cfg = GenerationConfig(
-                    render_profile="dialogue",
+                    render_profile="captioned_shorts",
                     captions_enabled=True,
                     source_audio_volume=1.0,
                     narration_audio_volume=0.0,
@@ -637,15 +641,16 @@ def on_episode_analysis_completed(
         # Dialogue Punchlines
         if short_types.enable_dialogue_punchlines and "dialogue_punchline" not in existing_types:
             for idx in range(short_types.dialogue_punchlines_count):
-                cand = _pick_next_candidate()
-                if not cand:
+                picked = _pick_next_candidate()
+                if picked is None:
                     log.warning(
                         "no distinct non-overlapping candidate found for dialogue punchline",
                         extra={"clip_index": idx + 1, "source_id": source_id},
                     )
                     break
+                cand = picked
                 g_cfg = GenerationConfig(
-                    render_profile="dialogue",
+                    render_profile="captioned_shorts",
                     captions_enabled=True,
                     source_audio_volume=1.0,
                     narration_audio_volume=0.0,

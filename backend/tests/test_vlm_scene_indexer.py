@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-
-import pytest
 
 from shorts_factory.candidates.recap import generate_episode_recap_candidate
 from shorts_factory.director.semantic_matcher import build_semantic_recap_director_plan
 from shorts_factory.media.scenes import SceneItem, ScenesDocument
-from shorts_factory.media.transcript import TranscriptDocument, TranscriptSegment
 from shorts_factory.narration.model import NarrationScript, NarrationSegment
 from shorts_factory.vlm.scene_indexer import (
     VLMSceneIndexDocument,
@@ -125,12 +120,39 @@ def test_semantic_matcher_with_vlm_scene_index() -> None:
         candidate_duration_s=60.0,
         words_per_minute=180.0,
         estimated_duration_s=60.0,
-        full_text="Nobita weeps over his failed homework. Doraemon shows a magical gadget from pocket. Giant goes on a rampage across town. Everything returns back to peaceful neighborhood.",
+        full_text=("Nobita weeps over his failed homework. "
+                   "Doraemon shows a magical gadget from pocket. "
+                   "Giant goes on a rampage across town. "
+                   "Everything returns back to peaceful neighborhood."),
         segments=[
-            NarrationSegment(segment_id="seg1", role="hook", text="Nobita weeps over his failed homework.", relative_start_s=0.0, relative_end_s=15.0),
-            NarrationSegment(segment_id="seg2", role="context", text="Doraemon shows a magical gadget from pocket.", relative_start_s=15.0, relative_end_s=30.0),
-            NarrationSegment(segment_id="seg3", role="payoff", text="Giant goes on a rampage across town.", relative_start_s=30.0, relative_end_s=45.0),
-            NarrationSegment(segment_id="seg4", role="ending", text="Everything returns back to peaceful neighborhood.", relative_start_s=45.0, relative_end_s=60.0),
+            NarrationSegment(
+                segment_id="seg1",
+                role="hook",
+                text="Nobita weeps over his failed homework.",
+                relative_start_s=0.0,
+                relative_end_s=15.0,
+            ),
+            NarrationSegment(
+                segment_id="seg2",
+                role="context",
+                text="Doraemon shows a magical gadget from pocket.",
+                relative_start_s=15.0,
+                relative_end_s=30.0,
+            ),
+            NarrationSegment(
+                segment_id="seg3",
+                role="payoff",
+                text="Giant goes on a rampage across town.",
+                relative_start_s=30.0,
+                relative_end_s=45.0,
+            ),
+            NarrationSegment(
+                segment_id="seg4",
+                role="ending",
+                text="Everything returns back to peaceful neighborhood.",
+                relative_start_s=45.0,
+                relative_end_s=60.0,
+            ),
         ],
     )
 

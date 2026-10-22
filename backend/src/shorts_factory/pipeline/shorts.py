@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import re
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -154,6 +155,7 @@ class ShortDeps:
             return self.templates
         if self.db is not None:
             from ..db.repos import BackgroundTemplateRepository
+
             return BackgroundTemplateRepository(self.db)
         return None
 
@@ -182,13 +184,11 @@ def _candidate(candidate_id: str, deps: ShortDeps) -> Candidate:
     return c
 
 
-def _requirements(short: dict[str, Any],
-                  deps: ShortDeps) -> ShortRequirements:
+def _requirements(short: dict[str, Any], deps: ShortDeps) -> ShortRequirements:
     return ShortRequirements.model_validate(short["requirements"])
 
 
-def _effective_deps(short: dict[str, Any],
-                    deps: ShortDeps) -> ShortDeps:
+def _effective_deps(short: dict[str, Any], deps: ShortDeps) -> ShortDeps:
     """Deps with the short's stored generation config applied to settings.
 
     The Generate Short configuration form persists a ``GenerationConfig``
@@ -227,17 +227,37 @@ def _source(source_id: str, deps: ShortDeps) -> dict[str, Any]:
     s = deps.sources.get(source_id)
     if s is None:
         raise ValueError(f"source {source_id} not found")
-    return {"id": s.id, "storage_path": s.storage_path,
-            "sha256": s.sha256,
-            "media_info": s.media_info}
+    return {
+        "id": s.id,
+        "filename": s.filename,
+        "storage_path": s.storage_path,
+        "sha256": s.sha256,
+        "media_info": s.media_info,
+    }
+
+
+def _playback_speed(short: dict[str, Any]) -> float:
+    """The source-video clock shared by render, validation and captions."""
+    config = _generation_config(short)
+    requirements = short.get("requirements") or {}
+    script = short.get("narration") or {}
+    original = (
+        requirements.get("narration_preference") == "original_audio"
+        or config.get("narration_preference") == "original_audio"
+        or script.get("narration_disabled", False)
+    )
+    if original and config.get("anti_copyright_shield", True):
+        return float(config.get("video_speed") or config.get("speed") or 1.03)
+    return 1.0
 
 
 def _has_audio(source: dict[str, Any]) -> bool:
     return bool(source.get("media_info", {}).get("has_audio", False))
 
 
-def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
-                  fingerprint: str | None = None) -> Path | None:
+def _artifact_for(
+    source_id: str, kind: str, deps: ShortDeps, fingerprint: str | None = None
+) -> Path | None:
     """Return artifact path only if file exists and fingerprint matches.
 
     With a fingerprint, ANY matching artifact qualifies (newest first) —
@@ -245,17 +265,18 @@ def _artifact_for(source_id: str, kind: str, deps: ShortDeps,
     for one source, and the newest artifact may belong to a different
     config. Without one, the newest artifact is the answer (legacy reuse).
     """
-    arts = ([deps.artifacts.latest_for_source(source_id, kind)]
-            if fingerprint is None else
-            list(reversed(deps.artifacts.list_for_source(source_id, kind))))
+    arts = (
+        [deps.artifacts.latest_for_source(source_id, kind)]
+        if fingerprint is None
+        else list(reversed(deps.artifacts.list_for_source(source_id, kind)))
+    )
     for art in arts:
         if art is None or not art.storage_path:
             continue
         p = Path(art.storage_path)
         if not p.is_file():
             continue
-        if (fingerprint is not None
-                and art.meta.get("fingerprint") != fingerprint):
+        if fingerprint is not None and art.meta.get("fingerprint") != fingerprint:
             continue
         return p
     return None
@@ -281,14 +302,13 @@ def _get_effective_recap_duration(
 
     - When voiceover narration exists (TTS audio): adapts video length to the real narration
       duration + 0.4s buffer, eliminating dead background video running after narration completes,
-      while allowing video to extend slightly if narration speech needs more time (bounded by source media).
+      while allowing speech to finish within source media bounds.
     - When un-narrated (original audio only or no TTS): preserves full candidate scene duration.
     """
     tts_dur_s: float | None = None
     if short.get("tts_fingerprint"):
         tts_art = _artifact_for(
-            short["source_id"], ARTIFACT_KIND["tts"], deps,
-            fingerprint=short["tts_fingerprint"]
+            short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=short["tts_fingerprint"]
         )
         if tts_art is not None and tts_art.is_file():
             try:
@@ -325,14 +345,13 @@ def _after_tts(deps: ShortDeps) -> str | None:
     # sidecar even when the legacy captions_enabled flag is off.
     from ..render.profile import profile_from_settings
 
-    return ("caption"
-            if profile_from_settings(deps.settings).caption_profile.enabled
-            else None)
-
+    return "caption" if profile_from_settings(deps.settings).caption_profile.enabled else None
 
 
 def _chain(
-    queue: JobQueue, short: dict[str, Any], stage: str,
+    queue: JobQueue,
+    short: dict[str, Any],
+    stage: str,
     next_stage: str | None = None,
 ) -> None:
     """Enqueue the next job in the chain.
@@ -388,15 +407,19 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     stored = (short.get("meta") or {}).get("director_plan")
     from ..director.model import DIRECTOR_SCHEMA_VERSION
 
-    if (isinstance(stored, dict)
-            and stored.get("candidate_id") == short["candidate_id"]
-            and stored.get("schema_version") == DIRECTOR_SCHEMA_VERSION):
-        log.info("reusing existing director plan",
-                 extra={"context": {"short": short["id"],
-                                    "plan_id": stored.get("plan_id", "")}})
+    if (
+        isinstance(stored, dict)
+        and stored.get("candidate_id") == short["candidate_id"]
+        and stored.get("schema_version") == DIRECTOR_SCHEMA_VERSION
+    ):
+        log.info(
+            "reusing existing director plan",
+            extra={"context": {"short": short["id"], "plan_id": stored.get("plan_id", "")}},
+        )
         deps.shorts.set_status(short["id"], "directing")
-        queue.complete(job.id, {"short_id": short["id"], "reused": True,
-                                "plan_id": stored.get("plan_id", "")})
+        queue.complete(
+            job.id, {"short_id": short["id"], "reused": True, "plan_id": stored.get("plan_id", "")}
+        )
         _chain(queue, short, "direct")
         return
 
@@ -413,7 +436,8 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
         try:
             scenes = ScenesDocument.model_validate(
-                _json.loads(Path(s_art.storage_path).read_text()))
+                _json.loads(Path(s_art.storage_path).read_text())
+            )
         except Exception:  # noqa: BLE001 — scenes optional for director
             scenes = None
 
@@ -452,8 +476,7 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 director_note = sanitize_error(str(exc))
                 log.warning(
                     "AI Director failed, falling back to default plan",
-                    extra={"context": {"short": short["id"],
-                                       "error": director_note}},
+                    extra={"context": {"short": short["id"], "error": director_note}},
                 )
                 plan = None
 
@@ -486,13 +509,16 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         },
     )
     deps.shorts.set_status(short["id"], "directing")
-    queue.complete(job.id, {
-        "short_id": short["id"],
-        "plan_id": plan.plan_id,
-        "fingerprint": plan_fingerprint,
-        "origin": origin,
-        "shots": len(plan.shots),
-    })
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "plan_id": plan.plan_id,
+            "fingerprint": plan_fingerprint,
+            "origin": origin,
+            "shots": len(plan.shots),
+        },
+    )
     _chain(queue, short, "direct")
 
 
@@ -508,8 +534,14 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Reuse guard: outputs already exist.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["narrating"]:
         log.info("narrate stage already done", extra={"context": {"short": short["id"]}})
-        queue.complete(job.id, {"short_id": short["id"], "reused": True,
-                                 "fingerprint": short.get("narration_fingerprint")})
+        queue.complete(
+            job.id,
+            {
+                "short_id": short["id"],
+                "reused": True,
+                "fingerprint": short.get("narration_fingerprint"),
+            },
+        )
         _chain(queue, short, "narrate")
         return
 
@@ -531,11 +563,14 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 base_url=deps.settings.ai_base_url,
                 api_key=(
                     deps.settings.ai_api_key.get_secret_value()
-                    if deps.settings.ai_api_key else None),
+                    if deps.settings.ai_api_key
+                    else None
+                ),
             )
         if provider is None:
-            deps.shorts.set_status(short["id"], "failed",
-                f"AI provider {deps.settings.ai_provider!r} unavailable")
+            deps.shorts.set_status(
+                short["id"], "failed", f"AI provider {deps.settings.ai_provider!r} unavailable"
+            )
             queue.complete(job.id, {"status": "failed"})
             return
 
@@ -550,7 +585,9 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
             try:
                 outcome = generate_narration_routed(
-                    candidate, reqs, router,
+                    candidate,
+                    reqs,
+                    router,
                     max_retries=deps.settings.ai_max_retries,
                     words_per_minute=deps.settings.narration_words_per_minute,
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
@@ -559,7 +596,9 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             except Exception:  # noqa: BLE001
                 # Router failed, fall back to direct generation
                 outcome = generate_narration(
-                    candidate, reqs, provider,
+                    candidate,
+                    reqs,
+                    provider,
                     provider_model=deps.settings.ai_model or provider.name,
                     max_retries=deps.settings.ai_max_retries,
                     words_per_minute=deps.settings.narration_words_per_minute,
@@ -568,7 +607,9 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 )
         else:
             outcome = generate_narration(
-                candidate, reqs, provider,
+                candidate,
+                reqs,
+                provider,
                 provider_model=deps.settings.ai_model or provider.name,
                 max_retries=deps.settings.ai_max_retries,
                 words_per_minute=deps.settings.narration_words_per_minute,
@@ -592,18 +633,25 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         short["id"],
         narration=script.model_dump(mode="json"),
         narration_fingerprint=fp,
-        meta={"attempts": outcome_attempts, "origin": script.origin,
-              "provider": script.provider, "model": script.model,
-              "prompt_id": getattr(script, "prompt_id", ""),
-              "prompt_version": getattr(script, "prompt_version", None)},
+        meta={
+            "attempts": outcome_attempts,
+            "origin": script.origin,
+            "provider": script.provider,
+            "model": script.model,
+            "prompt_id": getattr(script, "prompt_id", ""),
+            "prompt_version": getattr(script, "prompt_version", None),
+        },
     )
     deps.shorts.set_status(short["id"], "narrating")
-    queue.complete(job.id, {
-        "short_id": short["id"],
-        "script_id": script.script_id,
-        "origin": script.origin,
-        "fingerprint": fp,
-    })
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "script_id": script.script_id,
+            "origin": script.origin,
+            "fingerprint": fp,
+        },
+    )
     _chain(queue, short, "narrate")
 
 
@@ -652,14 +700,16 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     if timed.estimated_duration_s > candidate.duration_s + 0.05:
         deps.shorts.set_status(
-            short["id"], "failed",
+            short["id"],
+            "failed",
             f"time: narration needs {timed.estimated_duration_s:.1f}s "
-            f"but window is {candidate.duration_s:.1f}s")
+            f"but window is {candidate.duration_s:.1f}s",
+        )
         queue.complete(job.id, {"status": "failed"})
         return
 
     timing_meta: dict[str, Any] = {"timing_wpm": timed.words_per_minute}
-    short_meta = short.get("meta") or {}
+    short.get("meta") or {}
     gen_cfg = _generation_config(short)
     is_recap = (
         candidate.generation_method == "episode_recap"
@@ -680,22 +730,48 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         t_art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
         if t_art and t_art.storage_path and Path(t_art.storage_path).is_file():
             with contextlib.suppress(Exception):
-                t_doc = TranscriptDocument.model_validate_json(Path(t_art.storage_path).read_text(encoding="utf-8"))
+                t_doc = TranscriptDocument.model_validate_json(
+                    Path(t_art.storage_path).read_text(encoding="utf-8")
+                )
 
         sc_doc = None
         sc_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
         if sc_art and sc_art.storage_path and Path(sc_art.storage_path).is_file():
             with contextlib.suppress(Exception):
-                sc_doc = ScenesDocument.model_validate_json(Path(sc_art.storage_path).read_text(encoding="utf-8"))
+                sc_doc = ScenesDocument.model_validate_json(
+                    Path(sc_art.storage_path).read_text(encoding="utf-8")
+                )
 
         vlm_doc = None
         vlm_art = deps.artifacts.latest_for_source(short["source_id"], "vlm-scene-index")
         if vlm_art and vlm_art.storage_path and Path(vlm_art.storage_path).is_file():
             with contextlib.suppress(Exception):
-                vlm_doc = VLMSceneIndexDocument.model_validate_json(Path(vlm_art.storage_path).read_text(encoding="utf-8"))
-        elif sc_doc and source and source.get("storage_path") and Path(source["storage_path"]).is_file():
-            with contextlib.suppress(Exception):
-                art_dir = Path(deps.settings.media_root) / "projects" / short["project_id"] / "sources" / short["source_id"] / "artifacts"
+                vlm_doc = VLMSceneIndexDocument.model_validate_json(
+                    Path(vlm_art.storage_path).read_text(encoding="utf-8")
+                )
+                if (
+                    source is None
+                    or vlm_doc.source_sha256 != source.get("sha256")
+                    or deps.settings.vlm_enabled
+                    and vlm_doc.model == "fallback"
+                ):
+                    vlm_doc = None
+        if (
+            vlm_doc is None
+            and sc_doc
+            and source
+            and source.get("storage_path")
+            and Path(source["storage_path"]).is_file()
+        ):
+            try:
+                art_dir = (
+                    Path(deps.settings.media_root)
+                    / "projects"
+                    / short["project_id"]
+                    / "sources"
+                    / short["source_id"]
+                    / "artifacts"
+                )
                 vlm_doc = index_source_scenes_with_vlm(
                     Path(source["storage_path"]),
                     sc_doc,
@@ -707,14 +783,21 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 )
                 # Record artifact in repo
                 if vlm_doc:
+                    art_dir.mkdir(parents=True, exist_ok=True)
+                    index_path = art_dir / "vlm_scene_index.json"
+                    index_path.write_text(vlm_doc.model_dump_json(), encoding="utf-8")
                     deps.artifacts.record(
                         source_id=short["source_id"],
                         project_id=short["project_id"],
                         kind="vlm-scene-index",
-                        storage_path=str(art_dir / "vlm_scene_index.json"),
-                        payload_json=vlm_doc.model_dump(mode="json"),
+                        storage_path=str(index_path),
+                        meta={"model": vlm_doc.model, "source_sha256": vlm_doc.source_sha256},
+                        checksum_sha256=sha256_file(index_path),
+                        size_bytes=index_path.stat().st_size,
                         job_id=job.id,
                     )
+            except Exception as exc:
+                log.warning("recap scene index unavailable (%s)", type(exc).__name__)
 
         try:
             plan = build_semantic_recap_director_plan(
@@ -729,6 +812,11 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             timing_meta["director_plan"] = plan.model_dump(mode="json")
         except Exception as exc:
             log.warning("semantic recap director plan failed: %s", exc)
+            if candidate.generation_config.get("timeline_cuts"):
+                error = "recap cannot honor the excluded source intervals"
+                deps.shorts.set_status(short["id"], "failed", error)
+                queue.complete(job.id, {"status": "failed", "error": error})
+                return
 
     deps.shorts.set_stage_output(
         short["id"],
@@ -736,9 +824,15 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         meta=timing_meta,
     )
     deps.shorts.set_status(short["id"], "timing")
-    queue.complete(job.id, {"short_id": short["id"], "timed": True,
-                             "wpm": timed.words_per_minute,
-                             "est_s": timed.estimated_duration_s})
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "timed": True,
+            "wpm": timed.words_per_minute,
+            "est_s": timed.estimated_duration_s,
+        },
+    )
     _chain(queue, short, "time")
 
 
@@ -749,8 +843,10 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["tts"]:
         log.info("tts stage already done", extra={"context": {"short": short["id"]}})
-        queue.complete(job.id, {"short_id": short["id"], "reused": True,
-                                 "fingerprint": short.get("tts_fingerprint")})
+        queue.complete(
+            job.id,
+            {"short_id": short["id"], "reused": True, "fingerprint": short.get("tts_fingerprint")},
+        )
         _chain(queue, short, "tts", _after_tts(deps))
         return
 
@@ -768,8 +864,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     if script.narration_disabled:
         # Skip TTS entirely; set tts_fingerprint=None to signal no audio.
-        deps.shorts.set_stage_output(short["id"],
-                                     meta={"tts_skipped": True})
+        deps.shorts.set_stage_output(short["id"], meta={"tts_skipped": True})
         deps.shorts.set_status(short["id"], "tts")
         queue.complete(job.id, {"short_id": short["id"], "skipped": True})
         _chain(queue, short, "tts", _after_tts(deps))
@@ -786,10 +881,10 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or candidate.generation_method == "episode_recap"
     )
     is_viral_hook = (
-        candidate.generation_method == "viral_hook"
-        or gen_cfg.get("preset") in ("viral_hook", "viral")
+        gen_cfg.get("preset") in ("viral_hook", "viral")
         or gen_cfg.get("production_style") in ("viral_hook", "viral")
-        or (short.get("requirements") or {}).get("tone", "").lower() in ("viral_hook", "viral", "hook")
+        or (short.get("requirements") or {}).get("tone", "").lower()
+        in ("viral_hook", "viral", "hook")
     )
     if is_recap:
         eff_length_scale = 0.80
@@ -812,18 +907,18 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     fp = cfg.fingerprint(script.full_text)
 
     # Reuse: check artifact meta fingerprint matches.
-    existing_art = _artifact_for(
-        short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=fp)
+    existing_art = _artifact_for(short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=fp)
     if existing_art is not None:
-        log.info("TTS reused", extra={"context": {
-            "short": short["id"], "path": str(existing_art)}})
+        log.info("TTS reused", extra={"context": {"short": short["id"], "path": str(existing_art)}})
         deps.shorts.set_stage_output(
-            short["id"], tts_fingerprint=fp,
-            meta={"reused_path": str(existing_art),
-                  "adapter": tts_adapter.name})
+            short["id"],
+            tts_fingerprint=fp,
+            meta={"reused_path": str(existing_art), "adapter": tts_adapter.name},
+        )
         deps.shorts.set_status(short["id"], "tts")
-        queue.complete(job.id, {"short_id": short["id"],
-                               "fingerprint": fp, "reused": str(existing_art)})
+        queue.complete(
+            job.id, {"short_id": short["id"], "fingerprint": fp, "reused": str(existing_art)}
+        )
         _chain(queue, short, "tts", _after_tts(deps))
         return
 
@@ -850,14 +945,13 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         meta={"fingerprint": fp, "adapter": tts_adapter.name},
     )
     deps.shorts.set_stage_output(
-        short["id"], tts_fingerprint=fp,
-        meta={"adapter": tts_adapter.name,
-              "checksum": checksum[:12]})
+        short["id"],
+        tts_fingerprint=fp,
+        meta={"adapter": tts_adapter.name, "checksum": checksum[:12]},
+    )
     deps.shorts.set_status(short["id"], "tts")
-    queue.complete(job.id, {"short_id": short["id"],
-                           "fingerprint": fp, "path": str(wav_path)})
+    queue.complete(job.id, {"short_id": short["id"], "fingerprint": fp, "path": str(wav_path)})
     _chain(queue, short, "tts", _after_tts(deps))
-
 
 
 def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -867,8 +961,14 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["composing"]:
         log.info("compose stage already done", extra={"context": {"short": short["id"]}})
-        queue.complete(job.id, {"short_id": short["id"], "reused": True,
-                                 "fingerprint": short.get("audio_fingerprint")})
+        queue.complete(
+            job.id,
+            {
+                "short_id": short["id"],
+                "reused": True,
+                "fingerprint": short.get("audio_fingerprint"),
+            },
+        )
         _chain(queue, short, "compose")
         return
 
@@ -878,18 +978,14 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     source = _source(short["source_id"], deps)
     candidate = _candidate(short["candidate_id"], deps)
     script_dict = short.get("narration")
-    script = (
-        NarrationScript.model_validate(script_dict)
-        if script_dict else None)
+    script = NarrationScript.model_validate(script_dict) if script_dict else None
 
     # Locate TTS WAV if narration is enabled.
     tts_wav: Path | None = None
-    if (script is not None
-            and not script.narration_disabled
-            and short.get("tts_fingerprint")):
+    if script is not None and not script.narration_disabled and short.get("tts_fingerprint"):
         tts_wav = _artifact_for(
-            short["source_id"], ARTIFACT_KIND["tts"], deps,
-            fingerprint=short["tts_fingerprint"])
+            short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=short["tts_fingerprint"]
+        )
 
     from ..render.profile import profile_from_settings
 
@@ -906,10 +1002,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         req_dict.get("narration_preference") == "original_audio"
         or gen_cfg.get("narration_preference") == "original_audio"
     )
-    is_original_audio = (
-        is_original_voice
-        or (script is not None and script.narration_disabled)
-    )
+    is_original_audio = is_original_voice or (script is not None and script.narration_disabled)
     if is_original_audio:
         source_vol = float(gen_cfg.get("source_audio_volume", 1.0))
         narration_vol = 0.0
@@ -919,15 +1012,23 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             if candidate.generation_method == "episode_recap"
             else float(gen_cfg.get("source_audio_volume", profile.audio_mix.source_volume))
         )
-        narration_vol = float(gen_cfg.get("narration_audio_volume", profile.audio_mix.narration_volume))
+        narration_vol = float(
+            gen_cfg.get("narration_audio_volume", profile.audio_mix.narration_volume)
+        )
 
     paths = deps.storage.project_paths(short["project_id"])
 
     bgm_wav: Path | None = None
-    bgm_spec = gen_cfg.get("bgm_track") or gen_cfg.get("bgm_path") or gen_cfg.get("bgm_file") or short_meta.get("bgm_path")
-    
+    bgm_spec = (
+        gen_cfg.get("bgm_track")
+        or gen_cfg.get("bgm_path")
+        or gen_cfg.get("bgm_file")
+        or short_meta.get("bgm_path")
+    )
+
     # Auto-resolve or library track resolution
     from ..audio.bgm_selector import resolve_bgm_track
+
     candidate_dict = candidate.model_dump(mode="json") if hasattr(candidate, "model_dump") else {}
     auto_bgm = "auto" if (is_original_voice and _has_audio(source)) else None
     resolved_path, _ = resolve_bgm_track(
@@ -948,10 +1049,17 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     elif (paths.root / "music" / "bgm.wav").is_file():
         bgm_wav = paths.root / "music" / "bgm.wav"
 
-    bgm_vol = float(gen_cfg.get("bgm_volume", 0.08 if is_original_audio else getattr(profile.audio_mix, "bgm_volume", 0.12)))
-    anti_copyright_shield = bool(
-        gen_cfg.get("anti_copyright_shield", True if is_original_audio else False)
+    bgm_vol = float(
+        gen_cfg.get(
+            "bgm_volume",
+            0.08 if is_original_audio else getattr(profile.audio_mix, "bgm_volume", 0.12),
+        )
     )
+    anti_copyright_shield = bool(
+        gen_cfg.get("anti_copyright_shield", bool(is_original_audio))
+    )
+
+    eff_atempo = _playback_speed(short) if is_original_audio else 1.008
 
     is_dramatic = (
         profile.name in ("viral_hook", "story_drama")
@@ -963,7 +1071,9 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         source_volume=source_vol,
         narration_volume=narration_vol,
         bgm_volume=bgm_vol,
-        ducking=profile.audio_mix.ducking if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0)) else False,
+        ducking=profile.audio_mix.ducking
+        if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0))
+        else False,
         ducking_threshold=0.06 if is_dramatic else 0.08,
         ducking_ratio=6.0 if is_dramatic else 4.0,
         ducking_attack_ms=12.0 if is_dramatic else 20.0,
@@ -973,6 +1083,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         target_lra=1.0,
         target_tp=-1.5,
         anti_copyright_shield=anti_copyright_shield,
+        atempo_shift=eff_atempo,
     )
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     compose_end_s = candidate.start_s + eff_duration_s
@@ -990,26 +1101,23 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Silent branch: no source audio AND no narration WAV AND no BGM. audio_fingerprint
     # stays NULL — render gets no audio input, validate expects no audio.
     if tts_wav is None and not _has_audio(source) and bgm_wav is None:
-        deps.shorts.set_stage_output(
-            short["id"],
-            meta={"silent": True, "silent_fingerprint": fp})
+        deps.shorts.set_stage_output(short["id"], meta={"silent": True, "silent_fingerprint": fp})
         deps.shorts.set_status(short["id"], "composing")
-        queue.complete(job.id, {"short_id": short["id"],
-                               "fingerprint": fp, "silent": True})
+        queue.complete(job.id, {"short_id": short["id"], "fingerprint": fp, "silent": True})
         _chain(queue, short, "compose")
         return
 
     # Reuse: check artifact meta fingerprint matches.
-    existing_art = _artifact_for(
-        short["source_id"], ARTIFACT_KIND["compose"], deps, fingerprint=fp)
+    existing_art = _artifact_for(short["source_id"], ARTIFACT_KIND["compose"], deps, fingerprint=fp)
     if existing_art is not None:
         log.info("audio mix reused", extra={"context": {"short": short["id"]}})
         deps.shorts.set_stage_output(
-            short["id"], audio_fingerprint=fp,
-            meta={"reused_path": str(existing_art)})
+            short["id"], audio_fingerprint=fp, meta={"reused_path": str(existing_art)}
+        )
         deps.shorts.set_status(short["id"], "composing")
-        queue.complete(job.id, {"short_id": short["id"],
-                               "fingerprint": fp, "reused": str(existing_art)})
+        queue.complete(
+            job.id, {"short_id": short["id"], "fingerprint": fp, "reused": str(existing_art)}
+        )
         _chain(queue, short, "compose")
         return
 
@@ -1043,17 +1151,14 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         meta={"fingerprint": fp},
     )
     deps.shorts.set_stage_output(
-        short["id"], audio_fingerprint=fp,
-        meta={"checksum": checksum[:12]})
+        short["id"], audio_fingerprint=fp, meta={"checksum": checksum[:12]}
+    )
     deps.shorts.set_status(short["id"], "composing")
-    queue.complete(job.id, {"short_id": short["id"],
-                           "fingerprint": fp, "path": str(out_path)})
+    queue.complete(job.id, {"short_id": short["id"], "fingerprint": fp, "path": str(out_path)})
     _chain(queue, short, "compose")
 
 
-def _candidate_analysis(
-    short: dict[str, Any], candidate_id: str, deps: ShortDeps
-) -> Any | None:
+def _candidate_analysis(short: dict[str, Any], candidate_id: str, deps: ShortDeps) -> Any | None:
     """This candidate's persisted vision analysis, or None (never raise)."""
     from ..vision.model import VisionAnalysis
 
@@ -1065,8 +1170,7 @@ def _candidate_analysis(
         if not art.storage_path or not Path(art.storage_path).is_file():
             continue
         try:
-            return VisionAnalysis.model_validate(
-                json.loads(Path(art.storage_path).read_text()))
+            return VisionAnalysis.model_validate(json.loads(Path(art.storage_path).read_text()))
         except Exception:  # noqa: BLE001 — corrupt artifact → treat as absent
             continue
     return None
@@ -1089,8 +1193,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     from ..render.profile import profile_from_settings
 
     if not profile_from_settings(deps.settings).caption_profile.enabled:
-        queue.complete(job.id, {"short_id": short["id"],
-                               "skipped": "captions disabled"})
+        queue.complete(job.id, {"short_id": short["id"], "skipped": "captions disabled"})
         _chain(queue, short, "caption", next_stage="compose")
         return
 
@@ -1100,8 +1203,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     candidate = _candidate(short["candidate_id"], deps)
     script_dict = short.get("narration")
-    script = (
-        NarrationScript.model_validate(script_dict) if script_dict else None)
+    script = NarrationScript.model_validate(script_dict) if script_dict else None
 
     timing_fp: str
     transcript = None
@@ -1124,7 +1226,8 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             fail(
                 "caption source is 'narration' but this short has no "
                 "narration (preference original_audio?) — set "
-                "SSF_CAPTION_SOURCE=source for source-dialogue captions")
+                "SSF_CAPTION_SOURCE=source for source-dialogue captions"
+            )
             return
         if not short.get("narration_fingerprint"):
             fail("no narration fingerprint; run the narrate stage first")
@@ -1132,25 +1235,26 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         timing_fp = str(short["narration_fingerprint"])
         if short.get("tts_fingerprint"):
             tts_wav = _artifact_for(
-                short["source_id"], ARTIFACT_KIND["tts"], deps,
-                fingerprint=short["tts_fingerprint"])
+                short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=short["tts_fingerprint"]
+            )
     else:
         from ..media.transcript import TranscriptDocument
 
         art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
-        if art is None or not art.storage_path or not Path(
-                art.storage_path).is_file():
-            fail("caption source is 'source' but the source has no "
-                 "transcript artifact — run source analysis first")
+        if art is None or not art.storage_path or not Path(art.storage_path).is_file():
+            fail(
+                "caption source is 'source' but the source has no "
+                "transcript artifact — run source analysis first"
+            )
             return
         try:
             transcript = TranscriptDocument.model_validate_json(
-                Path(art.storage_path).read_text(encoding="utf-8"))
+                Path(art.storage_path).read_text(encoding="utf-8")
+            )
         except Exception as exc:  # noqa: BLE001 — corrupt transcript artifact
             fail(f"transcript artifact unreadable: {exc}")
             return
-        timing_fp = str(art.meta.get("fingerprint")
-                        or sha256_file(Path(art.storage_path)))
+        timing_fp = str(art.meta.get("fingerprint") or sha256_file(Path(art.storage_path)))
 
     paths = deps.storage.project_paths(short["project_id"])
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
@@ -1159,30 +1263,20 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or (short.get("requirements") or {}).get("output_language")
         or s.caption_language_tag
     )
-    short_meta = short.get("meta") or {}
     gen_cfg = _generation_config(short)
-    is_recap = (
-        candidate.generation_method == "episode_recap"
-        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
-        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
-    )
-    is_viral_hook = (
-        candidate.generation_method == "viral_hook"
-        or gen_cfg.get("preset") in ("viral_hook", "viral")
-        or gen_cfg.get("production_style") in ("viral_hook", "viral")
-        or (short.get("requirements") or {}).get("tone", "").lower() in ("viral_hook", "viral")
-    )
     cap_style = s.caption_style()
     # Universal modern karaoke subtitle style across all shorts
-    cap_style = cap_style.model_copy(update={
-        "position": "bottom-bar",
-        "karaoke": True,
-        "highlight_color": "#FFE600",
-        "primary_color": "#FFFFFF",
-        "outline_color": "#000000",
-        "outline_width": 5,
-        "bold": True,
-    })
+    cap_style = cap_style.model_copy(
+        update={
+            "position": "bottom-bar",
+            "karaoke": True,
+            "highlight_color": "#FFE600",
+            "primary_color": "#FFFFFF",
+            "outline_color": "#000000",
+            "outline_width": 5,
+            "bold": True,
+        }
+    )
     if req_lang.startswith("hi"):
         cap_style = cap_style.model_copy(update={"font": "Noto Sans Devanagari"})
 
@@ -1194,14 +1288,12 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or gen_cfg.get("text_hook")
         or ""
     )
-    if not text_hook and is_viral_hook and script and script.segments:
-        hook_words = script.segments[0].text.split()
-        text_hook = " ".join(hook_words[:min(6, len(hook_words))])
+    # A headline is an explicit editorial choice. Arbitrarily taking six words
+    # from narration produced incomplete banners and also defeated deletion.
 
     # Hook banner duration: default to full video duration if not specified
-    raw_hook_dur = (
-        req_dict.get("hook_headline_duration_s")
-        or gen_cfg.get("hook_headline_duration_s")
+    raw_hook_dur = req_dict.get("hook_headline_duration_s") or gen_cfg.get(
+        "hook_headline_duration_s"
     )
     hook_duration_s: float = eff_duration_s
     if raw_hook_dur is not None:
@@ -1212,22 +1304,19 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         except (ValueError, TypeError):
             pass
 
-    raw_hook_x = req_dict.get("hook_x") or gen_cfg.get("hook_x")
-    raw_hook_y = req_dict.get("hook_y") or gen_cfg.get("hook_y")
-    raw_badge_x = req_dict.get("series_badge_x") or gen_cfg.get("series_badge_x")
-    raw_badge_y = req_dict.get("series_badge_y") or gen_cfg.get("series_badge_y")
-    raw_caption_y = req_dict.get("caption_y") or gen_cfg.get("caption_y")
+    raw_hook_x = req_dict.get("hook_x", gen_cfg.get("hook_x"))
+    raw_hook_y = req_dict.get("hook_y", gen_cfg.get("hook_y"))
+    raw_badge_x = req_dict.get("series_badge_x", gen_cfg.get("series_badge_x"))
+    raw_badge_y = req_dict.get("series_badge_y", gen_cfg.get("series_badge_y"))
+    raw_caption_y = req_dict.get("caption_y", gen_cfg.get("caption_y"))
     hook_x = int(raw_hook_x) if raw_hook_x is not None else None
     hook_y = int(raw_hook_y) if raw_hook_y is not None else None
     series_badge_x = int(raw_badge_x) if raw_badge_x is not None else None
     series_badge_y = int(raw_badge_y) if raw_badge_y is not None else None
     caption_y = int(raw_caption_y) if raw_caption_y is not None else None
 
-    series_badge = (
-        req_dict.get("series_badge")
-        or gen_cfg.get("series_badge")
-    )
-    if not series_badge:
+    series_badge = req_dict.get("series_badge") or gen_cfg.get("series_badge")
+    if not series_badge and "series_badge" not in req_dict and "series_badge" not in gen_cfg:
         try:
             source = _source(short["source_id"], deps)
             fname = source.get("filename", "")
@@ -1269,6 +1358,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             series_badge_x=series_badge_x,
             series_badge_y=series_badge_y,
             caption_y=caption_y,
+            playback_speed=_playback_speed(short),
         )
     except CaptionError as exc:
         fail(str(exc))
@@ -1276,12 +1366,25 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     meta = captions_meta(arts)
     deps.shorts.set_stage_output(short["id"], meta={"captions": meta})
-    log.info("caption sidecars ready", extra={"context": {
-        "short": short["id"], "source": s.caption_source,
-        "captions": meta["caption_count"], "reused": meta["reused"]}})
-    queue.complete(job.id, {"short_id": short["id"],
-                            "fingerprint": arts.fingerprint,
-                            "captions": len(arts.document.captions)})
+    log.info(
+        "caption sidecars ready",
+        extra={
+            "context": {
+                "short": short["id"],
+                "source": s.caption_source,
+                "captions": meta["caption_count"],
+                "reused": meta["reused"],
+            }
+        },
+    )
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "fingerprint": arts.fingerprint,
+            "captions": len(arts.document.captions),
+        },
+    )
     _chain(queue, short, "caption", next_stage="compose")
 
 
@@ -1296,12 +1399,10 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     deps = _effective_deps(short, deps)
     s = deps.settings
     if not s.thumbnails_enabled:
-        queue.complete(job.id, {"short_id": short["id"],
-                               "skipped": "thumbnails disabled"})
+        queue.complete(job.id, {"short_id": short["id"], "skipped": "thumbnails disabled"})
         return
     if short["status"] != "completed":
-        queue.fail(job.id, f"thumbnail requires a completed short, got "
-                           f"{short['status']!r}")
+        queue.fail(job.id, f"thumbnail requires a completed short, got {short['status']!r}")
         return
     if not short.get("output_path") or not Path(short["output_path"]).is_file():
         queue.fail(job.id, "thumbnail: rendered output missing")
@@ -1312,8 +1413,7 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     validation = meta.get("validation") or {}
     duration_s = float(validation.get("duration_s") or candidate.duration_s)
     script_dict = short.get("narration")
-    script = (
-        NarrationScript.model_validate(script_dict) if script_dict else None)
+    script = NarrationScript.model_validate(script_dict) if script_dict else None
     analysis = _candidate_analysis(short, candidate.candidate_id, deps)
     paths = deps.storage.project_paths(short["project_id"])
 
@@ -1348,12 +1448,25 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         return
 
     deps.shorts.set_stage_output(short["id"], meta={"thumbnail": thumbnail_meta(arts)})
-    log.info("thumbnail ready", extra={"context": {
-        "short": short["id"], "strategy": arts.selection.strategy,
-        "reused": arts.reused}})
-    queue.complete(job.id, {
-        "short_id": short["id"], "fingerprint": arts.fingerprint,
-        "strategy": arts.selection.strategy, "path": str(arts.path)})
+    log.info(
+        "thumbnail ready",
+        extra={
+            "context": {
+                "short": short["id"],
+                "strategy": arts.selection.strategy,
+                "reused": arts.reused,
+            }
+        },
+    )
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "fingerprint": arts.fingerprint,
+            "strategy": arts.selection.strategy,
+            "path": str(arts.path),
+        },
+    )
 
 
 def _smart_plan(
@@ -1382,23 +1495,25 @@ def _smart_plan(
         ema_alpha=s.reframing_ema_alpha,
         min_track_frames=s.reframing_min_track_frames,
     )
-    analysis: VisionAnalysis | None = _candidate_analysis(
-        short, candidate.candidate_id, deps)
+    analysis: VisionAnalysis | None = _candidate_analysis(short, candidate.candidate_id, deps)
     if analysis is None and deps.media is not None:
         try:
             from ..vision.service import run_vision_analysis
+
             s_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
             scenes_doc = None
             if s_art is not None and s_art.storage_path and Path(s_art.storage_path).is_file():
                 with contextlib.suppress(Exception):
                     scenes_doc = ScenesDocument.model_validate(
-                        json.loads(Path(s_art.storage_path).read_text()))
+                        json.loads(Path(s_art.storage_path).read_text())
+                    )
             paths = deps.storage.project_paths(short["project_id"])
             art_dir = paths.analysis / "vision" / candidate.candidate_id
             analysis_settings = deps.settings
             if analysis_settings.vision_detector == "none":
                 analysis_settings = dataclasses.replace(
-                    analysis_settings, vision_detector="haar", vision_enabled=True)
+                    analysis_settings, vision_detector="haar", vision_enabled=True
+                )
             video_p = Path(source.get("storage_path") or "")
             if video_p.is_file() and source.get("sha256"):
                 analysis = run_vision_analysis(
@@ -1425,22 +1540,21 @@ def _smart_plan(
             analysis = None
 
     if analysis is None:
-        return None, {"framing": "centered-fallback",
-                      "framing_reason": "no vision analysis for candidate"}
+        return None, {
+            "framing": "centered-fallback",
+            "framing_reason": "no vision analysis for candidate",
+        }
 
     video = (source.get("media_info") or {}).get("video") or {}
     sw, sh = video.get("width"), video.get("height")
     if not sw or not sh:
-        return None, {"framing": "centered-fallback",
-                      "framing_reason": "source dimensions unknown"}
+        return None, {"framing": "centered-fallback", "framing_reason": "source dimensions unknown"}
 
     scenes: ScenesDocument | None = None
     s_art = deps.artifacts.latest_for_source(short["source_id"], "scene-list")
-    if s_art is not None and s_art.storage_path and Path(
-            s_art.storage_path).is_file():
+    if s_art is not None and s_art.storage_path and Path(s_art.storage_path).is_file():
         try:
-            scenes = ScenesDocument.model_validate(
-                json.loads(Path(s_art.storage_path).read_text()))
+            scenes = ScenesDocument.model_validate(json.loads(Path(s_art.storage_path).read_text()))
         except Exception:  # noqa: BLE001 — scenes optional for the plan
             scenes = None
 
@@ -1461,13 +1575,13 @@ def _smart_plan(
             artifact_repo=deps.artifacts,
             plan_dir=paths.analysis / "vision" / candidate.candidate_id,
         )
-    except (ReframingUnavailable, ReframingPlanError, ValueError,
-            OSError) as exc:
-        return None, {"framing": "centered-fallback",
-                      "framing_reason": f"plan build failed: {exc}"}
+    except (ReframingUnavailable, ReframingPlanError, ValueError, OSError) as exc:
+        return None, {"framing": "centered-fallback", "framing_reason": f"plan build failed: {exc}"}
     if plan is None:
-        return None, {"framing": "centered-fallback",
-                      "framing_reason": "no track eligible for reframing"}
+        return None, {
+            "framing": "centered-fallback",
+            "framing_reason": "no track eligible for reframing",
+        }
     return plan, {"framing": "smart", "plan_fingerprint": plan.fingerprint}
 
 
@@ -1478,9 +1592,15 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["rendering"]:
         log.info("render stage already done", extra={"context": {"short": short["id"]}})
-        queue.complete(job.id, {"short_id": short["id"], "reused": True,
-                                 "fingerprint": short.get("render_fingerprint"),
-                                 "path": short.get("output_path")})
+        queue.complete(
+            job.id,
+            {
+                "short_id": short["id"],
+                "reused": True,
+                "fingerprint": short.get("render_fingerprint"),
+                "path": short.get("output_path"),
+            },
+        )
         _chain(queue, short, "render")
         return
 
@@ -1494,8 +1614,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     mix_wav: Path | None = None
     if short.get("audio_fingerprint"):
         mix_wav = _artifact_for(
-            short["source_id"], ARTIFACT_KIND["compose"], deps,
-            fingerprint=short["audio_fingerprint"])
+            short["source_id"],
+            ARTIFACT_KIND["compose"],
+            deps,
+            fingerprint=short["audio_fingerprint"],
+        )
 
     # Phase 14: the RenderProfile is the single source of composition truth.
     # With no named preset it reproduces the legacy per-knob config exactly
@@ -1509,8 +1632,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     profile = profile_from_settings(deps.settings)
     try:
-        encoder, gpu_fallback = resolve_encoder(
-            profile.encoder_policy, deps.media)
+        encoder, gpu_fallback = resolve_encoder(profile.encoder_policy, deps.media)
     except RenderProfileError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
         queue.complete(job.id, {"status": "failed", "error": str(exc)})
@@ -1539,10 +1661,20 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "presentation": LayoutName.PRESENTATION,
                 "card": LayoutName.CARD,
                 "custom_template": LayoutName.CUSTOM_TEMPLATE,
+                "window_60": LayoutName.WINDOW_60,
             }
 
             def _resolve_shot_layout(crop_val: str, prof_l: LayoutName) -> LayoutName:
-                if prof_l in (LayoutName.CENTERED, LayoutName.BLURRED_BACKGROUND, LayoutName.CUSTOM_TEMPLATE):
+                if prof_l in (
+                    LayoutName.CENTERED,
+                    LayoutName.BLURRED_BACKGROUND,
+                    LayoutName.CUSTOM_TEMPLATE,
+                    LayoutName.FULL_BLEED,
+                    LayoutName.PRESENTATION,
+                    LayoutName.CARD,
+                    LayoutName.TOP_BOTTOM,
+                    LayoutName.WINDOW_60,
+                ):
                     return prof_l
                 if prof_l is LayoutName.SMART or crop_val == "smart":
                     return LayoutName.SMART
@@ -1575,16 +1707,15 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     ]
             # A single-shot plan is exactly the legacy behavior: render it the
             # original single-window way (byte-identical output + fingerprint).
-            wants_smart = wants_smart or any(
-                s.layout is LayoutName.SMART for s in shot_specs)
+            wants_smart = wants_smart or any(s.layout is LayoutName.SMART for s in shot_specs)
             director_shots = shot_specs if len(shot_specs) > 1 else None
             director_meta = {
                 "director_plan_id": director_plan.plan_id,
                 "director_shots": len(shot_specs),
                 "director_multi_shot": len(shot_specs) > 1,
                 "director_fingerprint": (
-                    director_plan.fingerprint()
-                    if len(shot_specs) > 1 else ""),
+                    director_plan.fingerprint() if len(shot_specs) > 1 else ""
+                ),
             }
         except Exception:  # noqa: BLE001 — corrupt plan → render without shots
             director_shots = None
@@ -1598,12 +1729,16 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     # Custom background framing template (opt-in)
     layout_to_render = profile.layout
-    short_meta = short.get("meta") or {}
+    short.get("meta") or {}
     gen_cfg = _generation_config(short)
     template_id = getattr(deps.settings, "bg_template_id", None) or gen_cfg.get("bg_template_id")
     template_repo = deps.get_templates()
 
-    if (profile.layout is LayoutName.CUSTOM_TEMPLATE or template_id) and template_repo and template_id:
+    if (
+        (profile.layout is LayoutName.CUSTOM_TEMPLATE or template_id)
+        and template_repo
+        and template_id
+    ):
         tmpl = template_repo.get(template_id)
         if tmpl and tmpl.storage_path and Path(tmpl.storage_path).is_file():
             win_x = getattr(deps.settings, "bg_window_x", None)
@@ -1621,7 +1756,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
             render_cfg = dataclasses.replace(
                 render_cfg,
-                bg_template_path=Path(tmpl.storage_path),
+                bg_template_path=tmpl.storage_path,
                 bg_template_media_type=tmpl.media_type,
                 bg_template_has_alpha=bool(tmpl.has_alpha),
                 bg_window_x=int(win_x),
@@ -1633,7 +1768,9 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             framing_meta["framing"] = "custom_template"
             framing_meta["bg_template_id"] = template_id
         else:
-            log.warning("template %s not found or missing file, falling back to centered", template_id)
+            log.warning(
+                "template %s not found or missing file, falling back to centered", template_id
+            )
             layout_to_render = LayoutName.CENTERED
 
     # Channel branding watermark (opt-in via Settings or GenerationConfig)
@@ -1654,13 +1791,14 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             wm_path = default_wm
 
         if wm_path is not None:
-            cfg_file = Path(getattr(deps.settings, "branding_dir", Path("storage/branding"))) / "branding.json"
+            cfg_file = (
+                Path(getattr(deps.settings, "branding_dir", Path("storage/branding")))
+                / "branding.json"
+            )
             cfg_pos: dict[str, Any] = {}
             if cfg_file.is_file():
-                try:
+                with contextlib.suppress(Exception):
                     cfg_pos = json.loads(cfg_file.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
 
             # Precedence:
             # 1. Explicit per-short config from generation form (gen_cfg)
@@ -1668,20 +1806,40 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             # 3. Settings / system defaults
             wm_op = gen_cfg.get("watermark_opacity")
             if wm_op is None:
-                wm_op = cfg_pos.get("opacity") if "opacity" in cfg_pos else getattr(deps.settings, "watermark_opacity", 0.6)
+                wm_op = (
+                    cfg_pos.get("opacity")
+                    if "opacity" in cfg_pos
+                    else getattr(deps.settings, "watermark_opacity", 0.6)
+                )
 
             wm_x = gen_cfg.get("watermark_x")
             if wm_x is None:
-                wm_x = cfg_pos.get("x") if "x" in cfg_pos else getattr(deps.settings, "watermark_x", 12)
+                wm_x = (
+                    cfg_pos.get("x")
+                    if "x" in cfg_pos
+                    else getattr(deps.settings, "watermark_x", 12)
+                )
 
             wm_y = gen_cfg.get("watermark_y")
             if wm_y is None:
-                wm_y = cfg_pos.get("y") if "y" in cfg_pos else getattr(deps.settings, "watermark_y", 663)
+                wm_y = (
+                    cfg_pos.get("y")
+                    if "y" in cfg_pos
+                    else getattr(deps.settings, "watermark_y", 663)
+                )
 
             wm_w = gen_cfg.get("watermark_w")
             if wm_w is None:
-                wm_w = cfg_pos.get("w") if "w" in cfg_pos else getattr(deps.settings, "watermark_width", 140)
+                wm_w = (
+                    cfg_pos.get("w")
+                    if "w" in cfg_pos
+                    else getattr(deps.settings, "watermark_width", 140)
+                )
 
+            wm_op = float(wm_op if wm_op is not None else deps.settings.watermark_opacity)
+            wm_x = int(wm_x if wm_x is not None else deps.settings.watermark_x)
+            wm_y = int(wm_y if wm_y is not None else deps.settings.watermark_y)
+            wm_w = int(wm_w if wm_w is not None else deps.settings.watermark_width)
             render_cfg = dataclasses.replace(
                 render_cfg,
                 watermark_path=str(wm_path),
@@ -1713,9 +1871,11 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         ass = cap_meta.get("ass_path")
         if not ass or not Path(ass).is_file():
             deps.shorts.set_status(
-                short["id"], "failed",
+                short["id"],
+                "failed",
                 "render: captions are enabled but no validated caption "
-                "artifacts exist — re-run the caption stage")
+                "artifacts exist — re-run the caption stage",
+            )
             queue.complete(job.id, {"status": "failed"})
             return
         caption_ass = Path(ass)
@@ -1729,6 +1889,42 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             "caption_count": cap_meta.get("caption_count"),
             "caption_font": cap_meta.get("resolved_font"),
         }
+
+    # Anti-copyright mitigation / speed / zoom / color grade
+    req_dict = short.get("requirements") or {}
+    script_dict = short.get("narration")
+    is_orig_audio = (
+        req_dict.get("narration_preference") == "original_audio"
+        or gen_cfg.get("narration_preference") == "original_audio"
+        or (script_dict and script_dict.get("narration_disabled"))
+    )
+    anti_shield = bool(gen_cfg.get("anti_copyright_shield", bool(is_orig_audio)))
+
+    effective_speed = _playback_speed(short)
+
+    eff_zoom = 1.0
+    if gen_cfg.get("zoom_scale") is not None:
+        eff_zoom = float(gen_cfg["zoom_scale"])
+    elif gen_cfg.get("zoom_effect") or (anti_shield and gen_cfg.get("zoom_crop")):
+        eff_zoom = 1.06
+
+    eff_contrast = 1.0
+    eff_saturation = 1.0
+    if gen_cfg.get("color_grade_enabled") or gen_cfg.get("color_grade"):
+        eff_contrast = float(gen_cfg.get("contrast", 1.05))
+        eff_saturation = float(gen_cfg.get("saturation", 1.05))
+    elif gen_cfg.get("contrast") is not None or gen_cfg.get("saturation") is not None:
+        eff_contrast = float(gen_cfg.get("contrast", 1.0))
+        eff_saturation = float(gen_cfg.get("saturation", 1.0))
+
+    if eff_zoom != 1.0 or eff_contrast != 1.0 or eff_saturation != 1.0 or effective_speed != 1.0:
+        render_cfg = dataclasses.replace(
+            render_cfg,
+            zoom_scale=eff_zoom,
+            contrast=eff_contrast,
+            saturation=eff_saturation,
+            video_speed=effective_speed,
+        )
 
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     render_end_s = candidate.start_s + eff_duration_s
@@ -1762,19 +1958,26 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     fp = stable_fingerprint(fp_payload)
 
     # Reuse: check artifact meta fingerprint matches.
-    existing_art = _artifact_for(
-        short["source_id"], ARTIFACT_KIND["render"], deps, fingerprint=fp)
+    existing_art = _artifact_for(short["source_id"], ARTIFACT_KIND["render"], deps, fingerprint=fp)
     if existing_art is not None:
         log.info("short MP4 reused", extra={"context": {"short": short["id"]}})
         deps.shorts.set_stage_output(
-            short["id"], render_fingerprint=fp,
+            short["id"],
+            render_fingerprint=fp,
             output_path=str(existing_art),
-            meta={"reused_path": str(existing_art), **framing_meta,
-                  **caption_meta_info, **encoder_meta, **director_meta,
-                  **watermark_meta})
+            meta={
+                "reused_path": str(existing_art),
+                **framing_meta,
+                **caption_meta_info,
+                **encoder_meta,
+                **director_meta,
+                **watermark_meta,
+            },
+        )
         deps.shorts.set_status(short["id"], "rendering")
-        queue.complete(job.id, {"short_id": short["id"],
-                               "fingerprint": fp, "reused": str(existing_art)})
+        queue.complete(
+            job.id, {"short_id": short["id"], "fingerprint": fp, "reused": str(existing_art)}
+        )
         _chain(queue, short, "render")
         return
 
@@ -1809,18 +2012,31 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         checksum_sha256=checksum,
         size_bytes=out_path.stat().st_size,
         source_id=short["source_id"],
-        meta={"fingerprint": fp, "checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta, **director_meta,
-              **watermark_meta},
+        meta={
+            "fingerprint": fp,
+            "checksum": checksum[:12],
+            **framing_meta,
+            **caption_meta_info,
+            **encoder_meta,
+            **director_meta,
+            **watermark_meta,
+        },
     )
     deps.shorts.set_stage_output(
-        short["id"], render_fingerprint=fp, output_path=str(out_path),
-        meta={"checksum": checksum[:12], **framing_meta,
-              **caption_meta_info, **encoder_meta, **director_meta,
-              **watermark_meta})
+        short["id"],
+        render_fingerprint=fp,
+        output_path=str(out_path),
+        meta={
+            "checksum": checksum[:12],
+            **framing_meta,
+            **caption_meta_info,
+            **encoder_meta,
+            **director_meta,
+            **watermark_meta,
+        },
+    )
     deps.shorts.set_status(short["id"], "rendering")
-    queue.complete(job.id, {"short_id": short["id"],
-                           "fingerprint": fp, "path": str(out_path)})
+    queue.complete(job.id, {"short_id": short["id"], "fingerprint": fp, "path": str(out_path)})
     _chain(queue, short, "render")
 
 
@@ -1850,8 +2066,7 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     out_path = Path(short["output_path"])
     if not out_path.is_file():
-        deps.shorts.set_status(short["id"], "failed",
-                              f"output missing: {out_path}")
+        deps.shorts.set_status(short["id"], "failed", f"output missing: {out_path}")
         queue.complete(job.id, {"status": "failed"})
         return
 
@@ -1861,13 +2076,24 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     from ..render.profile import profile_from_settings
 
     render_cfg = profile_from_settings(deps.settings).to_render_config("cpu")
+    req_dict = short.get("requirements") or {}
+    gen_cfg = _generation_config(short)
+    script_dict = short.get("narration")
+    is_orig_audio = (
+        req_dict.get("narration_preference") == "original_audio"
+        or gen_cfg.get("narration_preference") == "original_audio"
+        or (script_dict and script_dict.get("narration_disabled"))
+    )
+    bool(gen_cfg.get("anti_copyright_shield", bool(is_orig_audio)))
+    effective_speed = _playback_speed(short)
+
+    if effective_speed != 1.0:
+        render_cfg = dataclasses.replace(render_cfg, video_speed=effective_speed)
+
     # expect_audio when an audio mix artifact exists; NULL audio_fingerprint
     # (silent branch) means no audio track was produced.
     meta = short.get("meta") or {}
-    expect_audio = (
-        bool(short.get("audio_fingerprint"))
-        and not meta.get("silent")
-    )
+    expect_audio = bool(short.get("audio_fingerprint")) and not meta.get("silent")
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     try:
         info = validate_render(
@@ -1880,6 +2106,14 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"validation: {exc}")
         queue.complete(job.id, {"status": "failed", "error": str(exc)})
+        # Invalidate broken render artifact and file so retries can freshly re-render
+        with contextlib.suppress(Exception):
+            out_path.unlink(missing_ok=True)
+            with deps.db.connect() as conn:
+                conn.execute(
+                    "DELETE FROM artifacts WHERE storage_path = ? AND kind = 'short-mp4'",
+                    (str(out_path),),
+                )
         return
 
     v = info.video
@@ -1897,19 +2131,21 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     # A completed short enters review at ``ready_for_review``. Stamped ONLY
     # when absent, so a validate retry never clobbers an in-flight review.
     if "review" not in meta:
-        new_meta["review"] = initial_review(
-            datetime.now(UTC).isoformat()).to_mapping()
+        new_meta["review"] = initial_review(datetime.now(UTC).isoformat()).to_mapping()
     deps.shorts.set_stage_output(short["id"], meta=new_meta)
     deps.shorts.set_status(short["id"], "completed")
     if deps.settings.thumbnails_enabled:
         # Sidecar after the render is validated (it needs the finished MP4).
         _chain(queue, short, "validate", next_stage="thumbnail")
-    queue.complete(job.id, {
-        "short_id": short["id"],
-        "validated": True,
-        "duration_s": info.duration_s,
-        "dimensions": f"{v.width}x{v.height}",
-    })
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "validated": True,
+            "duration_s": info.duration_s,
+            "dimensions": f"{v.width}x{v.height}",
+        },
+    )
 
 
 def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
@@ -1923,35 +2159,28 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     review = get_review(short)
     if review is None or review.status != "approved":
-        queue.fail(job.id, "short is not approved — metadata generation "
-                            "runs only after approval")
+        queue.fail(job.id, "short is not approved — metadata generation runs only after approval")
         return
 
     meta = short.get("meta") or {}
     stage_outputs = short.get("stage_outputs") or {}
     narration = (
-        meta.get("narration")
-        or stage_outputs.get("narrate")
-        or short.get("narration")
-        or {}
+        meta.get("narration") or stage_outputs.get("narrate") or short.get("narration") or {}
     )
-    narration_text = str(
-        narration.get("full_text")
-        or meta.get("script")
-        or ""
-    ).strip()
+    narration_text = str(narration.get("full_text") or meta.get("script") or "").strip()
 
     candidate = _candidate(short["candidate_id"], deps)
     transcript_text = str(candidate.text or "").strip()
 
-    # For original audio shorts (Dialogue, Hooks, Action, Comedy) where synthetic narration voiceover is not used,
+    # For original-audio shorts without synthetic narration voiceover,
     # the candidate transcript is the spoken audio!
     req = short.get("requirements") or {}
     is_original_audio = (
         req.get("narration_preference") == "original_audio"
         or req.get("audio_mode") == "original"
         or bool(narration.get("narration_disabled"))
-        or str(req.get("category") or "").lower() in ("popular_dialogue", "dialogue", "action", "comedy", "punchline")
+        or str(req.get("category") or "").lower()
+        in ("popular_dialogue", "dialogue", "action", "comedy", "punchline")
     )
 
     if not narration_text:
@@ -1966,17 +2195,18 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 narration_text = f"Hook: {hook}\nStory: {story}\nPayoff: {payoff}"
 
     if not narration_text:
-        queue.fail(job.id,
-                   "short has no narration text to base metadata on")
+        queue.fail(job.id, "short has no narration text to base metadata on")
         return
 
     s = deps.settings
     provider: LLMProvider | None = None
     if s.ai_provider not in ("none", ""):
         provider = make_provider(
-            s.ai_provider, model=s.ai_model, base_url=s.ai_base_url,
-            api_key=(s.ai_api_key.get_secret_value()
-                     if s.ai_api_key else None))
+            s.ai_provider,
+            model=s.ai_model,
+            base_url=s.ai_base_url,
+            api_key=(s.ai_api_key.get_secret_value() if s.ai_api_key else None),
+        )
     if provider is None:
         queue.fail(job.id, f"AI provider {s.ai_provider!r} unavailable")
         return
@@ -2001,18 +2231,27 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         )
     except MetadataGenerationError as exc:
         reason = str(exc)[:400]
-        deps.shorts.set_stage_output(short["id"], meta={"metadata": {
-            "state": "error", "error": reason,
-            "at": datetime.now(UTC).isoformat()}})
+        deps.shorts.set_stage_output(
+            short["id"],
+            meta={
+                "metadata": {"state": "error", "error": reason, "at": datetime.now(UTC).isoformat()}
+            },
+        )
         queue.fail(job.id, reason)
         return
 
     deps.shorts.set_stage_output(
-        short["id"],
-        meta=draft_to_meta(draft, at=datetime.now(UTC).isoformat()))
-    queue.complete(job.id, {"short_id": short["id"], "title": draft.title,
-                            "tags": len(draft.tags),
-                            "provider": draft.provider})
+        short["id"], meta=draft_to_meta(draft, at=datetime.now(UTC).isoformat())
+    )
+    queue.complete(
+        job.id,
+        {
+            "short_id": short["id"],
+            "title": draft.title,
+            "tags": len(draft.tags),
+            "provider": draft.provider,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2054,8 +2293,9 @@ class ShortRunner(PipelineRunner):
         except JobCancelledError:
             queue.finalize_cancelled(job.id)
         except Exception as exc:  # noqa: BLE001
-            log.exception("short handler failed", extra={
-                "context": {"job_id": job.id, "type": job.type}})
+            log.exception(
+                "short handler failed", extra={"context": {"job_id": job.id, "type": job.type}}
+            )
             queue.fail(job.id, f"{type(exc).__name__}: {exc}")
         finally:
             self._sync_batch_item(job, queue)
@@ -2078,27 +2318,26 @@ class ShortRunner(PipelineRunner):
         try:
             with self._deps.db.connect() as conn:
                 row = conn.execute(
-                    "SELECT batch_id FROM short_batch_item"
-                    " WHERE short_id = ? LIMIT 1",
+                    "SELECT batch_id FROM short_batch_item WHERE short_id = ? LIMIT 1",
                     (short_id,),
                 ).fetchone()
             if row is None:
                 return
             queue.enqueue(
                 job_type="batch.short",
-                input_data={"batch_id": str(row["batch_id"]),
-                            "short_id": short_id},
+                input_data={"batch_id": str(row["batch_id"]), "short_id": short_id},
                 project_id=job.project_id,
-                idempotency_key=(
-                    f"batch:sync:{row['batch_id']}:{short_id}:{job.id}"),
+                idempotency_key=(f"batch:sync:{row['batch_id']}:{short_id}:{job.id}"),
                 max_attempts=PIPELINE_MAX_ATTEMPTS,
                 source_id=job.source_id,
             )
         except ValueError:
             pass  # a sync for this key is already active — it will re-read
         except Exception:  # noqa: BLE001 — progress sync must never break a stage
-            log.warning("batch progress sync failed", extra={
-                "context": {"job_id": job.id, "short_id": short_id}})
+            log.warning(
+                "batch progress sync failed",
+                extra={"context": {"job_id": job.id, "short_id": short_id}},
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2187,9 +2426,7 @@ def regenerate_short(
     return new_row, job
 
 
-def build_edited_script(
-    short: dict[str, Any], texts: list[str]
-) -> NarrationScript:
+def build_edited_script(short: dict[str, Any], texts: list[str]) -> NarrationScript:
     """Rebuild a valid :class:`NarrationScript` from edited segment texts.
 
     Positional text replacement over the parent's segments: the beat structure
@@ -2205,8 +2442,8 @@ def build_edited_script(
     segs = base.get("segments") or []
     if len(texts) != len(segs):
         raise ValueError(
-            f"edited script must keep the same number of segments "
-            f"({len(segs)}); got {len(texts)}")
+            f"edited script must keep the same number of segments ({len(segs)}); got {len(texts)}"
+        )
     new_segs: list[dict[str, Any]] = []
     for seg, text in zip(segs, texts, strict=True):
         stripped = text.strip()

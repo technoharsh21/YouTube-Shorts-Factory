@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from .candidates.requirements import TimelineCut
+from .candidates.requirements import SeriesContext, TimelineCut
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -63,11 +63,21 @@ class GenerationConfig(BaseModel):
     #: Named render preset name (see render/profile.PRESETS): controls
     #: captions, framing/layout, audio ducking and pacing defaults.
     render_profile: str | None = None
-    #: Framing layout strategy (centered, smart, full_bleed, presentation, card, top_bottom, custom_template).
-    render_framing: Literal[
-        "centered", "smart", "full_bleed", "blurred_background",
-        "top_bottom", "presentation", "card", "custom_template"
-    ] | None = None
+    #: Framing layout strategy; see render_framing literals below.
+    render_framing: (
+        Literal[
+            "centered",
+            "smart",
+            "full_bleed",
+            "blurred_background",
+            "top_bottom",
+            "presentation",
+            "card",
+            "custom_template",
+            "window_60",
+        ]
+        | None
+    ) = None
     #: Custom background framing template UUID and cutout window overrides.
     bg_template_id: str | None = None
     bg_window_x: int | None = None
@@ -88,8 +98,7 @@ class GenerationConfig(BaseModel):
     #: must be written in — e.g. "en", "hi". Merged into the short's stored
     #: ``requirements.language``, which the narration + director prompts
     #: already read. Unset keeps the historical "en".
-    output_language: str | None = Field(
-        default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
+    output_language: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
     #: Speaking-rate multiplier: 1.0 = normal, 1.25 = 25% faster. Mapped to
     #: Piper ``--length-scale`` (inverse) AND the timing words-per-minute so
     #: narration budget and audio stay coherent.
@@ -98,7 +107,7 @@ class GenerationConfig(BaseModel):
     #: field — same ``tone`` batch already exposes).
     tone: str | None = None
     custom_instruction: str | None = None
-    #: Narration preference: "narrated" for AI voiceover, "original_audio" for original dialogue only.
+    #: "narrated" = AI voiceover; "original_audio" = source dialogue only.
     narration_preference: Literal["any", "narrated", "original_audio"] | None = None
 
     # ── Audio balance (same knobs as the global audio mix settings) ─────
@@ -120,7 +129,7 @@ class GenerationConfig(BaseModel):
     hook_headline: str | None = None
     #: Duration of the top hook headline banner in seconds (None = persistent for full video).
     hook_headline_duration_s: float | None = Field(default=None, ge=1.0, le=180.0)
-    #: Horizontal placement X for hook headline (px from left of 1080x1920 reference, center-anchored).
+    #: Hook headline X on the 1080x1920 reference canvas (center anchor).
     hook_x: int | None = Field(default=None, ge=0, le=1080)
     #: Vertical placement Y for hook headline (px from top of 1080x1920 reference).
     hook_y: int | None = Field(default=None, ge=0, le=1920)
@@ -128,7 +137,8 @@ class GenerationConfig(BaseModel):
     caption_y: int | None = Field(default=None, ge=0, le=1920)
     #: Series/episodic badge (e.g. "PART 1", "EP 04").
     series_badge: str | None = None
-    #: Horizontal placement X for series badge (px from left of 1080x1920 reference, top-left anchored).
+    series_context: SeriesContext | None = None
+    #: Series badge X on the 1080x1920 reference canvas (top-left anchor).
     series_badge_x: int | None = Field(default=None, ge=0, le=1080)
     #: Vertical placement Y for series badge (px from top of 1080x1920 reference).
     series_badge_y: int | None = Field(default=None, ge=0, le=1920)
@@ -140,15 +150,30 @@ class GenerationConfig(BaseModel):
     bgm_volume: float | None = Field(default=None, ge=0.0, le=1.0)
     #: Anti-copyright audio defense (suppresses original OST, isolates voice, shifts acoustic hash).
     anti_copyright_shield: bool | None = None
+    #: Anti-fingerprint zoom scale / punch-in (e.g. 1.06 = 106% zoom).
+    zoom_scale: float | None = Field(default=None, ge=1.0, le=2.0)
+    #: Whether to apply subtle anti-fingerprint zoom (1.06x).
+    zoom_effect: bool | None = None
+    #: Playback speed factor (applied when using original audio, e.g. 1.03x).
+    video_speed: float | None = Field(default=None, ge=0.5, le=2.0)
+    #: Color grading toggle (default: +5% contrast, +5% saturation).
+    color_grade_enabled: bool | None = None
+    #: Custom contrast multiplier (default 1.05 when color grade enabled).
+    contrast: float | None = Field(default=None, ge=0.5, le=2.0)
+    #: Custom saturation multiplier (default 1.05 when color grade enabled).
+    saturation: float | None = Field(default=None, ge=0.5, le=2.0)
 
     @model_validator(mode="after")
     def _coherent(self) -> GenerationConfig:
-        if (self.min_duration_s is not None
-                and self.max_duration_s is not None
-                and self.min_duration_s >= self.max_duration_s):
+        if (
+            self.min_duration_s is not None
+            and self.max_duration_s is not None
+            and self.min_duration_s >= self.max_duration_s
+        ):
             raise ValueError(
                 f"min_duration_s ({self.min_duration_s}) must be < "
-                f"max_duration_s ({self.max_duration_s})")
+                f"max_duration_s ({self.max_duration_s})"
+            )
         if self.render_profile:
             from .render.profile import RenderProfileError, get_preset
 
@@ -197,6 +222,8 @@ class GenerationConfig(BaseModel):
             updates["caption_y"] = self.caption_y
         if self.series_badge is not None:
             updates["series_badge"] = self.series_badge
+        if self.series_context is not None:
+            updates["series_context"] = self.series_context.model_dump(mode="json")
         if self.series_badge_x is not None:
             updates["series_badge_x"] = self.series_badge_x
         if self.series_badge_y is not None:
@@ -209,6 +236,18 @@ class GenerationConfig(BaseModel):
             updates["bgm_volume"] = self.bgm_volume
         if self.anti_copyright_shield is not None:
             updates["anti_copyright_shield"] = self.anti_copyright_shield
+        if self.zoom_scale is not None:
+            updates["zoom_scale"] = self.zoom_scale
+        if self.zoom_effect is not None:
+            updates["zoom_effect"] = self.zoom_effect
+        if self.video_speed is not None:
+            updates["video_speed"] = self.video_speed
+        if self.color_grade_enabled is not None:
+            updates["color_grade_enabled"] = self.color_grade_enabled
+        if self.contrast is not None:
+            updates["contrast"] = self.contrast
+        if self.saturation is not None:
+            updates["saturation"] = self.saturation
         if self.output_language is not None:
             updates["language"] = self.output_language
         elif self.narration_voice and self.narration_voice.startswith("hi"):
@@ -220,15 +259,13 @@ class GenerationConfig(BaseModel):
         if "min_duration_s" in updates and "max_duration_s" not in updates:
             cur_max = float(merged.get("max_duration_s", 60.0))
             if updates["min_duration_s"] >= cur_max:
-                updates["max_duration_s"] = min(
-                    updates["min_duration_s"] * 2, 179.9)
+                updates["max_duration_s"] = min(updates["min_duration_s"] * 2, 179.9)
         if "max_duration_s" in updates and "min_duration_s" not in updates:
             cur_min = float(merged.get("min_duration_s", 15.0))
             if updates["max_duration_s"] <= cur_min:
                 updates["min_duration_s"] = updates["max_duration_s"] / 2
         merged.update(updates)
-        merged[GENERATION_KEY] = self.model_dump(mode="json",
-                                                 exclude_none=True)
+        merged[GENERATION_KEY] = self.model_dump(mode="json", exclude_none=True)
         return merged
 
     # ── Settings merge (the knobs that actually reach the render) ───────
@@ -264,11 +301,20 @@ class GenerationConfig(BaseModel):
         if self.captions_enabled is not None:
             update["render_caption_override"] = self.captions_enabled
         selected_voice = self.narration_voice
-        if not selected_voice and self.output_language:
-            if self.output_language.startswith("hi"):
-                selected_voice = "hi_IN-pratham-medium"
-            elif self.output_language.startswith("en"):
-                selected_voice = "en_US-ryan-high"
+        if (
+            not selected_voice
+            and self.output_language
+            and self.narration_preference != "original_audio"
+        ):
+            language = self.output_language.split("-", 1)[0]
+            matches = [v for v in available_voices(settings) if v.language == language]
+            if not matches:
+                raise GenerationConfigError(
+                    f"no installed narration voice for language {self.output_language!r}"
+                )
+            quality_rank = {"high": 0, "medium": 1, "low": 2, "x-low": 3}
+            matches.sort(key=lambda v: (not v.is_default, quality_rank.get(v.quality, 4), v.id))
+            selected_voice = matches[0].id
 
         if selected_voice:
             voice = resolve_voice_model(settings, selected_voice)
@@ -283,9 +329,11 @@ class GenerationConfig(BaseModel):
             # Keep the deterministic timing budget in step with the actual
             # audio speed, else narration may not fit the window.
             update["narration_words_per_minute"] = round(
-                settings.narration_words_per_minute * self.speech_rate, 2)
+                settings.narration_words_per_minute * self.speech_rate, 2
+            )
             update["narration_max_words_per_minute"] = round(
-                settings.narration_max_words_per_minute * self.speech_rate, 2)
+                settings.narration_max_words_per_minute * self.speech_rate, 2
+            )
         if self.source_audio_volume is not None:
             update["source_audio_volume"] = self.source_audio_volume
         if self.narration_audio_volume is not None:
@@ -330,8 +378,7 @@ class VoiceInfo(BaseModel):
 def available_voices(settings: Settings) -> list[VoiceInfo]:
     """Piper voices on disk (``piper_voices_dir`` + the configured default)."""
     voices: dict[str, VoiceInfo] = {}
-    default_path = (str(settings.piper_model) if settings.piper_model
-                    else None)
+    default_path = str(settings.piper_model) if settings.piper_model else None
     root = settings.piper_voices_dir
     if not root.is_absolute():
         root = Path.cwd() / root
@@ -350,9 +397,10 @@ def available_voices(settings: Settings) -> list[VoiceInfo]:
             language=_voice_language(path, vid),
             quality=_voice_quality(vid),
             path=path.resolve(),
-            is_default=(default_path is not None
-                        and str(path.resolve())
-                        == str(Path(default_path).resolve())),
+            is_default=(
+                default_path is not None
+                and str(path.resolve()) == str(Path(default_path).resolve())
+            ),
         )
     return sorted(voices.values(), key=lambda v: v.id)
 
@@ -429,14 +477,15 @@ def resolve_voice_model(settings: Settings, voice_id: str) -> VoiceInfo:
     that into a 422 so a typo can never silently keep the old voice.
     """
     if not voice_id or Path(voice_id).name != voice_id:
-        raise GenerationConfigError(
-            f"invalid narration voice id {voice_id!r}")
+        raise GenerationConfigError(f"invalid narration voice id {voice_id!r}")
     for v in available_voices(settings):
         if v.id == voice_id:
             return v
     raise GenerationConfigError(
         f"unknown narration voice {voice_id!r}; available: "
-        + ", ".join(v.id for v in available_voices(settings)) or "none")
+        + ", ".join(v.id for v in available_voices(settings))
+        or "none"
+    )
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -486,8 +535,7 @@ def language_display(code: str) -> str:
 # ────────────────────────────────────────────────────────────────────────────
 
 
-def generation_from_requirements(
-        requirements: dict[str, Any] | None) -> GenerationConfig | None:
+def generation_from_requirements(requirements: dict[str, Any] | None) -> GenerationConfig | None:
     """Parse the stored generation config from a short's requirements.
 
     Invalid stored configs fail LOUD at stage time (raise) rather than

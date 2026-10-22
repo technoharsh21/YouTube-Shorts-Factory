@@ -265,16 +265,25 @@ class ShortCreate(BaseModel):
 
     candidate_id: str
     config: GenerationConfig | None = None
-    force: bool = Field(default=False, description="Override duplicate scene check and force short creation")
+    force: bool = Field(
+        default=False, description="Override duplicate scene check and force short creation"
+    )
 
 
 class EpisodeRecapCreate(BaseModel):
     """Request a full-episode story recap short (30-180s) with optional intro/outro trimming."""
 
-    duration_s: float = Field(default=50.0, ge=20.0, le=180.0, description="Target duration in seconds (default 50.0s for Shorts < 60s)")
+    duration_s: float = Field(
+        default=50.0,
+        ge=20.0,
+        le=180.0,
+        description="Target duration in seconds (default 50.0s for Shorts < 60s)",
+    )
     intro_skip_s: float = Field(default=0.0, ge=0.0)
     outro_skip_s: float = Field(default=0.0, ge=0.0)
-    timeline_cuts: list[TimelineCut] = Field(default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude")
+    timeline_cuts: list[TimelineCut] = Field(
+        default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude"
+    )
     custom_instruction: str = ""
     #: Optional style/narration/audio choices (same form as single Shorts
     #: and batches). Recap duration is carried by ``duration_s``; duration
@@ -328,7 +337,9 @@ class ReviewApproveRequest(BaseModel):
     notes: str = Field(default="", max_length=4000)
     note_items: list[ReviewNote] = Field(default_factory=list)
     rating: int | None = Field(default=None, ge=0, le=5)
-    force: bool = Field(default=False, description="Override duplicate content approval check if true")
+    force: bool = Field(
+        default=False, description="Override duplicate content approval check if true"
+    )
 
 
 class ReviewRejectRequest(BaseModel):
@@ -448,7 +459,6 @@ class YouTubeScheduleCreate(BaseModel):
     pinned_comment: str | None = None
 
 
-
 class YouTubeScheduleResponse(BaseModel):
     id: str
     short_id: str
@@ -486,9 +496,7 @@ class OpenShortsStatusResponse(BaseModel):
 
 class OpenShortsProcessRequest(BaseModel):
     source_id: str
-    output_format: str = Field(
-        default="auto",
-        pattern=r"^(auto|vertical|horizontal|square)$")
+    output_format: str = Field(default="auto", pattern=r"^(auto|vertical|horizontal|square)$")
 
 
 class ExternalJobResponse(BaseModel):
@@ -518,14 +526,13 @@ class OpenShortsProcessResponse(BaseModel):
 # Phase 10: Offline AI workflow
 # ---------------------------------------------------------------------------
 
+
 class OfflineExportRequest(BaseModel):
     run_id: str = Field(min_length=1)
-    job_type: str = Field(min_length=1, max_length=50,
-                          description="evaluate | narrate")
+    job_type: str = Field(min_length=1, max_length=50, description="evaluate | narrate")
     provider: str = Field(default="", max_length=50)
     model: str = Field(default="", max_length=200)
-    capabilities: list[str] = Field(
-        default_factory=lambda: ["text_only", "structured_json"])
+    capabilities: list[str] = Field(default_factory=lambda: ["text_only", "structured_json"])
     base_url: str = Field(default="", max_length=500)
 
 
@@ -566,8 +573,7 @@ class OfflineJobResponse(BaseModel):
 
 class OfflineImportRequest(BaseModel):
     offline_job_id: str = Field(min_length=1)
-    result_package_path: str = Field(min_length=1,
-                                     description="absolute path to the result ZIP")
+    result_package_path: str = Field(min_length=1, description="absolute path to the result ZIP")
 
 
 class OfflineImportResponse(BaseModel):
@@ -781,13 +787,18 @@ class MetadataUpdateRequest(BaseModel):
 class ProductionPackCreate(BaseModel):
     """Configuration for 1-Click Multi-Format Omni-Production Pack generation."""
 
-    include_hindi_moments: bool = True
+    include_hindi_moments: bool = False
     hindi_moments_count: int = Field(default=5, ge=1, le=10)
     include_english_moments: bool = True
     english_moments_count: int = Field(default=5, ge=1, le=10)
-    include_hindi_recap: bool = True
+    include_hindi_recap: bool = False
     include_english_recap: bool = True
-    recap_duration_s: float = Field(default=50.0, ge=20.0, le=180.0, description="Target duration for recaps in seconds (default 50.0s)")
+    recap_duration_s: float = Field(
+        default=50.0,
+        ge=20.0,
+        le=180.0,
+        description="Target duration for recaps in seconds (default 50.0s)",
+    )
     include_popular_dialogues: bool = True
     dialogues_count: int = Field(default=2, ge=1, le=5)
     include_promo_teasers: bool = True
@@ -795,10 +806,19 @@ class ProductionPackCreate(BaseModel):
 
     intro_skip_s: float = Field(default=0.0, ge=0.0)
     outro_skip_s: float = Field(default=0.0, ge=0.0)
-    timeline_cuts: list[TimelineCut] = Field(default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude")
+    timeline_cuts: list[TimelineCut] = Field(
+        default_factory=list, description="Arbitrary time cuts (mid-intros, ads, outros) to exclude"
+    )
     render_framing: Literal[
-        "centered", "smart", "full_bleed", "blurred_background",
-        "top_bottom", "presentation", "card"
+        "centered",
+        "smart",
+        "full_bleed",
+        "blurred_background",
+        "top_bottom",
+        "presentation",
+        "card",
+        "custom_template",
+        "window_60",
     ] = "centered"
     render_encoder: Literal["cpu", "nvenc", "auto"] = "cpu"
     captions_enabled: bool = True
@@ -806,6 +826,10 @@ class ProductionPackCreate(BaseModel):
     hindi_voice: str | None = None
     english_voice: str | None = None
     narration_preference: Literal["any", "narrated", "original_audio"] = "any"
+
+    # Shared framing, branding and generation options; format-specific audio
+    # and language settings remain owned by each pack item.
+    config: GenerationConfig | None = None
 
 
 class PackShortItem(BaseModel):
@@ -827,6 +851,7 @@ class ProductionPackResponse(BaseModel):
     total_shorts_queued: int
     items: list[PackShortItem]
     created_at: str
+    shortages: dict[str, int] = Field(default_factory=dict)
 
 
 # ── Storage Management & Cleanup ──────────────────────────────────────

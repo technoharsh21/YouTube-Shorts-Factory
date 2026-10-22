@@ -266,6 +266,26 @@ export default function YouTubePage() {
     }
   }
 
+  async function pauseSchedule(id: string) {
+    try {
+      await api(`/youtube/schedules/${encodeURIComponent(id)}/pause`, { method: 'POST' });
+      setActionMsg('Schedule paused (will not upload while paused).');
+      void schedules.refresh();
+    } catch (e) {
+      setActionMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function resumeSchedule(id: string) {
+    try {
+      await api(`/youtube/schedules/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+      setActionMsg('Schedule resumed.');
+      void schedules.refresh();
+    } catch (e) {
+      setActionMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
   async function retryThumbnail(uploadId: string) {
     try {
       await api(`/youtube/uploads/${encodeURIComponent(uploadId)}/retry-thumbnail`, { method: 'POST' });
@@ -730,15 +750,46 @@ export default function YouTubePage() {
                               )}
                             </td>
                             <td>
-                              {s.state === 'pending' || s.state === 'scheduled' ? (
-                                <button
-                                  className="danger"
-                                  style={{ padding: '3px 8px', fontSize: 11 }}
-                                  onClick={() => void cancelSchedule(s.id)}
-                                  title="Cancel this schedule"
-                                >
-                                  Cancel
-                                </button>
+                              {s.state === 'pending' || s.state === 'scheduled' || s.state === 'retry_wait' ? (
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  <button
+                                    className="secondary"
+                                    style={{ padding: '3px 8px', fontSize: 11 }}
+                                    onClick={() => void pauseSchedule(s.id)}
+                                    title="Pause this scheduled upload"
+                                  >
+                                    ⏸️ Pause
+                                  </button>
+                                  <button
+                                    className="danger"
+                                    style={{ padding: '3px 8px', fontSize: 11 }}
+                                    onClick={() => void cancelSchedule(s.id)}
+                                    title="Cancel this schedule"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : s.state === 'paused' ? (
+                                <div style={{ display: 'flex', gap: 6 }}>
+                                  <button
+                                    className="primary"
+                                    style={{ padding: '3px 8px', fontSize: 11 }}
+                                    onClick={() => void resumeSchedule(s.id)}
+                                    title="Resume this scheduled upload"
+                                  >
+                                    ▶️ Resume
+                                  </button>
+                                  <button
+                                    className="danger"
+                                    style={{ padding: '3px 8px', fontSize: 11 }}
+                                    onClick={() => void cancelSchedule(s.id)}
+                                    title="Cancel this schedule"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : s.state === 'processing' ? (
+                                <span className="running" style={{ fontSize: 11 }}>Uploading…</span>
                               ) : (
                                 <span className="muted">—</span>
                               )}

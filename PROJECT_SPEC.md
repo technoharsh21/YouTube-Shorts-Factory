@@ -1,5 +1,14 @@
 # YouTube Shorts Factory — Complete Product Specification
 
+## Current creator configuration (confirmed 2026-10-21)
+
+Focus on English-dubbed cartoons/anime and all existing short types. Main shorts
+start with a 30–60s discovery range and 50s recap target; shorter teasers are
+allowed. Hindi variants remain optional. Keep the configured Gemini model.
+Narration should match the scene's emotion, rather than forcing comedy or loops.
+Series must retain shared part ordering/context and avoid promising a nonexistent
+next part. Packs return shortages rather than duplicate filler scenes.
+
 ## 1. Product Goal
 
 Build a local-first application that converts legally usable long-form videos into original, commentary-driven YouTube Shorts.

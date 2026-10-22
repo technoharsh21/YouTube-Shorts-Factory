@@ -24,8 +24,6 @@ from shorts_factory.db.repos import (
     YouTubeUploadRepository,
 )
 from shorts_factory.youtube.metadata_builder import (
-    build_youtube_upload_metadata,
-    generate_clean_entertainment_title,
     is_placeholder_title,
 )
 
@@ -68,7 +66,9 @@ def test_is_placeholder_title() -> None:
     # Real, legitimate titles
     assert is_placeholder_title("Avengers Assemble S01E16") is False
     assert is_placeholder_title("[Story Explainer] Avengers Assemble S01E16 #shorts") is False
-    assert is_placeholder_title("Dracula Receives The Ultimatum | Avengers Assemble #shorts") is False
+    assert (
+        is_placeholder_title("Dracula Receives The Ultimatum | Avengers Assemble #shorts") is False
+    )
     assert is_placeholder_title("[Action Climax] Epic Boss Battle Climax #shorts") is False
 
 

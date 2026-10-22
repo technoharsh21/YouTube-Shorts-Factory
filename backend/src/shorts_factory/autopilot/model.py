@@ -78,7 +78,8 @@ class AutopilotConfig(BaseModel):
     # Subtitle / transcript settings
     subtitle_preference: str = Field(
         default="english",
-        description="Preferred subtitle source: 'english', 'hindi', 'first_available', 'whisper_asr', or track ID",
+        description=("Preferred subtitle source: 'english', 'hindi', "
+                     "'first_available', 'whisper_asr', or track ID"),
     )
 
     # Publishing settings
@@ -103,6 +104,19 @@ class AutopilotConfig(BaseModel):
     privacy: Literal["public", "unlisted", "private"] = Field(default="public")
 
 
+EpisodeStatus = Literal[
+    "discovered",
+    "registered",
+    "validated",
+    "analyzing",
+    "analyzed",
+    "ingested",
+    "processing",
+    "completed",
+    "failed",
+]
+
+
 class EpisodeScanItem(BaseModel):
     """One discovered episode video file in the scanned folder."""
 
@@ -112,16 +126,7 @@ class EpisodeScanItem(BaseModel):
     duration_s: float | None = None
     sha256: str | None = None
     source_id: str | None = None
-    status: Literal[
-        "discovered",
-        "registered",
-        "validated",
-        "analyzed",
-        "ingested",
-        "processing",
-        "completed",
-        "failed",
-    ] = "discovered"
+    status: EpisodeStatus = "discovered"
     shorts_count: int = 0
     already_processed: bool = False
     existing_shorts_types: list[str] = Field(default_factory=list)

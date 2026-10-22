@@ -1,5 +1,20 @@
 # Architecture
 
+## Generation reliability boundaries (2026-10-21)
+
+- `Database.transaction()` shares a context-local SQLite connection across
+  repositories/queue for atomic production-pack creation. It uses BEGIN IMMEDIATE
+  and rejects nested transactions; ordinary calls retain per-operation connections.
+- Production-pack counts are ceilings with structured shortages; selection never
+  refills from suppressed/used scenes. Teasers persist separate speech-boundary
+  candidates rather than relying on config bounds to shorten longer moments.
+- Requirements JSON carries validated SeriesContext (shared identity, order and
+  adjacent excerpts). Visible overlays do not determine narrative continuity.
+- Caption documents/ASS/SRT follow the effective playback clock, and their file
+  paths retain fingerprints so changed timing cannot overwrite an older artifact.
+- Direct/routed narration share `match-scene-v1`; hook responses carry explicit
+  AI/heuristic provenance. Optional visual indexing honors its enabled setting.
+
 ## Target architecture
 
 ```text

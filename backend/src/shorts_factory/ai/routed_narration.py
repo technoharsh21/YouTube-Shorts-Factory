@@ -18,7 +18,9 @@ from ..logging_setup import get_logger
 from ..narration.generate import (
     NarrationOutcome,
     _build_payload,
+    editorial_guidance,
     min_word_budget,
+    series_ending_errors,
     target_word_budget,
     word_budget,
 )
@@ -64,39 +66,60 @@ def generate_narration_routed(
     """
     tone_lower = (requirements.tone or "").lower()
     gen_method = getattr(candidate, "generation_method", "")
-    series_badge = getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", "")
+    series_badge = getattr(requirements, "series_badge", "") or getattr(
+        candidate, "series_badge", ""
+    )
     prod_style = getattr(requirements, "production_style", "").lower()
 
-    if (series_badge.upper().startswith("PART")
-            or "part" in series_badge.lower()
-            or tone_lower in ("series", "episodic", "multi_part")
-            or prod_style in ("series", "episodic")
-            or gen_method in ("series", "episodic")):
+    if (
+        requirements.series_context is not None
+        or series_badge.upper().startswith("PART")
+        or "part" in series_badge.lower()
+        or tone_lower in ("series", "episodic", "multi_part")
+        or prod_style in ("series", "episodic")
+        or gen_method in ("series", "episodic")
+    ):
         prompt = load_prompt(EPISODIC_SERIES_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 165.0
             max_words_per_minute = 195.0
-    elif (gen_method == "viral_hook"
-            or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
-            or prod_style == "viral_hook"):
+    elif (
+        gen_method == "viral_hook"
+        or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
+        or prod_style == "viral_hook"
+    ):
         prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 165.0
             max_words_per_minute = 195.0
-    elif (gen_method == "episode_recap"
-            or tone_lower in ("anime_recap", "anime", "recap", "story_explainer")):
+    elif gen_method == "episode_recap" or tone_lower in (
+        "anime_recap",
+        "anime",
+        "recap",
+        "story_explainer",
+    ):
         prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 240.0
             max_words_per_minute = 300.0
-    elif (gen_method == "karma_downfall"
-            or tone_lower in ("karma_downfall", "karma", "downfall", "greed_karma", "hubris")):
+    elif gen_method == "karma_downfall" or tone_lower in (
+        "karma_downfall",
+        "karma",
+        "downfall",
+        "greed_karma",
+        "hubris",
+    ):
         prompt = load_prompt(KARMA_DOWNFALL_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 175.0
             max_words_per_minute = 205.0
-    elif (gen_method == "suspense_mystery"
-            or tone_lower in ("suspense_mystery", "suspense", "mystery", "dark_secret", "investigation")):
+    elif gen_method == "suspense_mystery" or tone_lower in (
+        "suspense_mystery",
+        "suspense",
+        "mystery",
+        "dark_secret",
+        "investigation",
+    ):
         prompt = load_prompt(SUSPENSE_MYSTERY_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 165.0
@@ -111,9 +134,11 @@ def generate_narration_routed(
     system = (
         "You write original voiceover narration for a short-video moment. "
         "Respond ONLY with a JSON object in the exact schema given. "
-        "Do not output timestamps. Do not output any field not in the schema.")
+        "Do not output timestamps. Do not output any field not in the schema."
+    ) + editorial_guidance(requirements)
     base_user = prompt.render(
-        requirements=requirements.model_dump_json(), candidate_json=payload_json)
+        requirements=requirements.model_dump_json(), candidate_json=payload_json
+    )
 
     last_errors: list[str] = []
     collected: NarrationResponse | None = None
@@ -142,7 +167,8 @@ def generate_narration_routed(
                 user += (
                     "\n\nYour previous response FAILED validation:\n- "
                     + "\n- ".join(last_errors[:10])
-                    + "\nFix every issue and respond with ONLY the JSON object.")
+                    + "\nFix every issue and respond with ONLY the JSON object."
+                )
 
             # Get provider
             llm = router._registry.llm_providers.get(prov_name)
@@ -158,8 +184,10 @@ def generate_narration_routed(
                 router.record_failure(prov_name, category)
                 sanitized = sanitize_error(str(exc))
                 last_errors = [f"provider error: {sanitized}"]
-                log.warning("narration provider call failed", extra={
-                    "context": {"attempt": attempt, "error": sanitized}})
+                log.warning(
+                    "narration provider call failed",
+                    extra={"context": {"attempt": attempt, "error": sanitized}},
+                )
                 if router.should_retry(category, attempt):
                     continue
                 break
@@ -177,7 +205,8 @@ def generate_narration_routed(
             if collected.candidate_id != candidate.candidate_id:
                 errors.append(
                     f"candidate_id mismatch: expected {candidate.candidate_id!r}, "
-                    f"got {collected.candidate_id!r}")
+                    f"got {collected.candidate_id!r}"
+                )
             if not collected.segments:
                 errors.append("no segments in response")
             for seg in collected.segments:
@@ -189,7 +218,8 @@ def generate_narration_routed(
                     f"narration too long: {total_words} words exceed the "
                     f"{budget}-word budget for this "
                     f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
-                    "keeping only the strongest lines")
+                    "keeping only the strongest lines"
+                )
             min_words = min_word_budget(candidate, words_per_minute)
             target_words = target_word_budget(candidate, words_per_minute)
             if total_words < min_words:
@@ -197,18 +227,25 @@ def generate_narration_routed(
                     f"narration too short: {total_words} words is too brief for a "
                     f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
                     f"target {target_words} words) — expand the narrative commentary "
-                    "across more segments to cover the full duration")
+                    "across more segments to cover the full duration"
+                )
             if collected.segments:
                 last_seg = collected.segments[-1]
                 last_text = last_seg.text.strip()
+                errors.extend(series_ending_errors(last_text, requirements))
                 if last_text.endswith(("...", "…")):
                     errors.append(
                         f"the final segment ({last_seg.segment_id}) must be a complete sentence "
-                        "and must not trail off with ellipses (...) — provide a complete final punchline or closing line"
+                        "and must not trail off with ellipses (...) — provide a complete "
+                        "final punchline or closing line"
                     )
-                elif any(last_text.lower().endswith(w) for w in (" that", " of", " because", " which is why", " and", " with")):
+                elif any(
+                    last_text.lower().endswith(w)
+                    for w in (" that", " of", " because", " which is why", " and", " with")
+                ):
                     errors.append(
-                        f"the final segment ({last_seg.segment_id}) ends on an unfinished half-clause "
+                        f"the final segment ({last_seg.segment_id}) "
+                        "ends on an unfinished half-clause "
                         f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
                     )
             last_errors = errors
@@ -224,7 +261,8 @@ def generate_narration_routed(
         return NarrationOutcome(
             error=(
                 f"no valid narration after {attempts} attempt(s): "
-                + (last_errors[0] if last_errors else "unknown")),
+                + (last_errors[0] if last_errors else "unknown")
+            ),
             attempts=attempts,
             metadata={
                 "prompt_id": prompt.id,
@@ -269,7 +307,8 @@ def generate_narration_routed(
         full_text=" ".join(s.text for s in norm_segments),
         word_count=sum(s.word_count for s in norm_segments),
         estimated_duration_s=estimate_duration_s(
-            sum(s.word_count for s in norm_segments), words_per_minute),
+            sum(s.word_count for s in norm_segments), words_per_minute
+        ),
         candidate_duration_s=candidate.duration_s,
         prompt_id=prompt.id,
         prompt_version=prompt.version,
@@ -284,6 +323,7 @@ def generate_narration_routed(
         script=script,
         attempts=attempts,
         metadata={
+            "editorial_policy": "match-scene-v1",
             "prompt_id": prompt.id,
             "prompt_version": prompt.version,
             "provider": current_provider,

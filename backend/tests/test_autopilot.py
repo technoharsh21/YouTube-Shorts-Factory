@@ -82,7 +82,7 @@ def test_build_episode_short_specs() -> None:
     )
 
     specs = build_episode_short_specs(config, episode_index=1)
-    # Total specs: 1 hindi recap + 1 english recap + 2 action clips + 1 comedy clip + 1 punchline = 6
+    # Six specs: two recaps, two action clips, one comedy clip and one punchline.
     assert len(specs) == 6
 
     hindi_spec = next(s for s in specs if s.kind == "hindi_recap")
@@ -220,6 +220,6 @@ def test_detect_and_match_subtitles(tmp_path: Path) -> None:
     asr_match = match_subtitle_track(tracks, "whisper_asr")
     assert asr_match is None
 
-    # Test preference matching: Missing language (e.g. Russian) falls back to None (so system uses Whisper ASR)
+    # A missing language falls back to None, selecting Whisper ASR.
     ru_match = match_subtitle_track(tracks, "russian")
     assert ru_match is None

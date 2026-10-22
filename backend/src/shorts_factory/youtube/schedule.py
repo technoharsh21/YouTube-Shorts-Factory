@@ -54,29 +54,30 @@ def _new_id() -> str:
     return uuid.uuid4().hex
 
 ScheduleState = Literal[
-    "scheduled", "processing", "retry_wait", "awaiting_publish",
+    "scheduled", "paused", "processing", "retry_wait", "awaiting_publish",
     "published", "cancelled", "failed",
 ]
 
 #: States in which the schedule is still live (blocks a second active
 #: schedule for the same short version — mirrored by a partial UNIQUE index).
 ACTIVE_SCHEDULE_STATES: frozenset[ScheduleState] = frozenset(
-    {"scheduled", "processing", "retry_wait", "awaiting_publish"})
+    {"scheduled", "paused", "processing", "retry_wait", "awaiting_publish"})
 
 #: States from which a local-only cancellation is honest (the video is not
 #: waiting on YouTube yet, so there is nothing to revoke there).
 PRE_UPLOAD_CANCEL_STATES: frozenset[ScheduleState] = frozenset(
-    {"scheduled", "retry_wait"})
+    {"scheduled", "paused", "retry_wait"})
 
 TERMINAL_SCHEDULE_STATES: frozenset[ScheduleState] = frozenset(
     {"published", "cancelled", "failed"})
 
 #: Allowed (current → next) publication-state edges.
 SCHEDULE_TRANSITIONS: dict[ScheduleState, frozenset[ScheduleState]] = {
-    "scheduled": frozenset({"processing", "cancelled", "failed"}),
+    "scheduled": frozenset({"paused", "processing", "cancelled", "failed"}),
+    "paused": frozenset({"scheduled", "cancelled", "failed"}),
     "processing": frozenset(
         {"awaiting_publish", "published", "retry_wait", "failed", "cancelled"}),
-    "retry_wait": frozenset({"processing", "cancelled", "failed"}),
+    "retry_wait": frozenset({"paused", "processing", "cancelled", "failed"}),
     "awaiting_publish": frozenset(
         {"published", "cancelled", "failed", "awaiting_publish"}),
     "published": frozenset(),
@@ -467,6 +468,46 @@ class ScheduleRepository:
         updated = self.get(schedule_id)
         assert updated is not None
         return updated
+
+    def pause(self, schedule_id: str) -> dict[str, Any]:
+        """Pause a scheduled upload so it is not processed while paused."""
+        schedule = self.get(schedule_id)
+        if schedule is None:
+            raise KeyError(f"youtube schedule {schedule_id} not found")
+        if schedule["state"] == "paused":
+            return schedule
+        return self.set_state(schedule_id, "paused")
+
+    def resume(self, schedule_id: str) -> dict[str, Any]:
+        """Resume a paused upload so it can be processed when due."""
+        schedule = self.get(schedule_id)
+        if schedule is None:
+            raise KeyError(f"youtube schedule {schedule_id} not found")
+        if schedule["state"] == "scheduled":
+            return schedule
+        return self.set_state(schedule_id, "scheduled")
+
+    def pause_all(self) -> int:
+        """Pause all currently scheduled or retry_wait uploads in a single update."""
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE youtube_schedule SET state = 'paused', updated_at = ?"
+                " WHERE state IN ('scheduled', 'retry_wait')",
+                (now,),
+            )
+            return cur.rowcount
+
+    def resume_all(self) -> int:
+        """Resume all paused uploads back to 'scheduled' state."""
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            cur = conn.execute(
+                "UPDATE youtube_schedule SET state = 'scheduled', updated_at = ?"
+                " WHERE state = 'paused'",
+                (now,),
+            )
+            return cur.rowcount
 
     def bind_upload(
         self, schedule_id: str, *, upload_id: str,

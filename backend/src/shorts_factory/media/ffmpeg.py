@@ -192,6 +192,20 @@ class FFmpegService:
                 return True
         return False
 
+    def nvenc_usable(self) -> bool:
+        """Test actual CUDA/NVENC initialization, not just FFmpeg's encoder list."""
+        try:
+            self.run(
+                self.ffmpeg_path,
+                ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                 "color=c=black:s=64x64:r=1:d=1", "-frames:v", "1",
+                 "-c:v", "h264_nvenc", "-f", "null", "-"],
+                timeout_s=15.0,
+            )
+        except (FFmpegError, OSError):
+            return False
+        return True
+
     # -- raw execution ----------------------------------------------------
 
     def run(self, exe: str, args: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:

@@ -179,6 +179,7 @@ type YouTubeSchedule = {
 
 const ACTIVE_SCHEDULE_STATES = [
   "scheduled",
+  "paused",
   "processing",
   "retry_wait",
   "awaiting_publish",
@@ -726,13 +727,15 @@ export default function ShortDetailClient({
   const uploadedOk = (ytUploads ?? []).some((u) => u.status === "uploaded");
   const ytPanelState = publishedSchedule
     ? "Published"
-    : activeSchedule
-      ? "Scheduled"
-      : uploadedOk
-        ? "Uploaded"
-        : (ytSchedules ?? []).some((x) => x.state === "failed")
-          ? "Failed"
-          : "Not uploaded";
+    : activeSchedule?.state === "paused"
+      ? "Paused"
+      : activeSchedule
+        ? "Scheduled"
+        : uploadedOk
+          ? "Uploaded"
+          : (ytSchedules ?? []).some((x) => x.state === "failed")
+            ? "Failed"
+            : "Not uploaded";
 
   // Schedule dialog preview (server recomputes authoritatively).
   useEffect(() => {
@@ -794,6 +797,42 @@ export default function ShortDetailClient({
         method: "POST",
       });
       setYtMsg("Schedule cancelled (local record preserved).");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+      loadYouTube();
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function pauseSchedule(scheduleId: string) {
+    setYtBusy(true);
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      await api(`/youtube/schedules/${scheduleId}/pause`, {
+        method: "POST",
+      });
+      setYtMsg("Schedule paused (will not upload while paused).");
+      loadYouTube();
+    } catch (e) {
+      setYtError(e instanceof Error ? e.message : String(e));
+      loadYouTube();
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function resumeSchedule(scheduleId: string) {
+    setYtBusy(true);
+    setYtMsg(null);
+    setYtError(null);
+    try {
+      await api(`/youtube/schedules/${scheduleId}/resume`, {
+        method: "POST",
+      });
+      setYtMsg("Schedule resumed.");
       loadYouTube();
     } catch (e) {
       setYtError(e instanceof Error ? e.message : String(e));
@@ -1825,7 +1864,27 @@ export default function ShortDetailClient({
               )}
 
               {ytConn?.status === "connected" && activeSchedule && (
-                <div style={{ marginTop: 12 }}>
+                <div style={{ marginTop: 12, display: "flex", gap: 8, alignItems: "center" }}>
+                  {(activeSchedule.state === "scheduled" || activeSchedule.state === "retry_wait") && (
+                    <button
+                      onClick={() => pauseSchedule(activeSchedule.id)}
+                      disabled={ytBusy}
+                      className="secondary"
+                      title="Pause upload schedule"
+                    >
+                      ⏸️ Pause Schedule
+                    </button>
+                  )}
+                  {activeSchedule.state === "paused" && (
+                    <button
+                      onClick={() => resumeSchedule(activeSchedule.id)}
+                      disabled={ytBusy}
+                      className="primary"
+                      title="Resume upload schedule"
+                    >
+                      ▶️ Resume Schedule
+                    </button>
+                  )}
                   <button
                     onClick={() => cancelSchedule(activeSchedule.id)}
                     disabled={ytBusy}

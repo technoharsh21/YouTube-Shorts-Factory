@@ -12,7 +12,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -689,11 +690,72 @@ def _build_migrations() -> dict[int, str]:
     );
     CREATE INDEX IF NOT EXISTS ix_bg_templates_created ON background_templates(created_at);
     """,
+    16: """
+    -- Pausable upload schedules: allow state 'paused'
+    PRAGMA foreign_keys=OFF;
+
+    CREATE TABLE youtube_schedule_v16 (
+        id                 TEXT PRIMARY KEY,
+        short_id           TEXT NOT NULL REFERENCES shorts(id),
+        version_number     INTEGER NOT NULL CHECK (version_number >= 1),
+        upload_id          TEXT REFERENCES youtube_upload(id),
+        youtube_video_id   TEXT,
+        fingerprint        TEXT NOT NULL UNIQUE,
+        state              TEXT NOT NULL DEFAULT 'scheduled'
+                           CHECK (state IN ('scheduled','paused','processing',
+                                            'retry_wait','awaiting_publish',
+                                            'published','cancelled','failed')),
+        scheduled_at_utc   TEXT NOT NULL,
+        timezone           TEXT NOT NULL,
+        privacy_status     TEXT NOT NULL DEFAULT 'public'
+                           CHECK (privacy_status IN ('public','unlisted','private')),
+        title              TEXT NOT NULL,
+        description        TEXT NOT NULL,
+        tags_json          TEXT NOT NULL DEFAULT '[]',
+        category_id        TEXT NOT NULL DEFAULT '22',
+        self_declared_made_for_kids INTEGER,
+        video_checksum_sha256 TEXT NOT NULL,
+        verify_attempts    INTEGER NOT NULL DEFAULT 0,
+        failure_reason     TEXT,
+        error_kind         TEXT,
+        published_at       TEXT,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+    );
+
+    INSERT INTO youtube_schedule_v16 (
+        id, short_id, version_number, upload_id, youtube_video_id,
+        fingerprint, state, scheduled_at_utc, timezone, privacy_status,
+        title, description, tags_json, category_id, self_declared_made_for_kids,
+        video_checksum_sha256, verify_attempts, failure_reason, error_kind,
+        published_at, created_at, updated_at
+    )
+    SELECT
+        id, short_id, version_number, upload_id, youtube_video_id,
+        fingerprint, state, scheduled_at_utc, timezone, privacy_status,
+        title, description, tags_json, category_id, self_declared_made_for_kids,
+        video_checksum_sha256, verify_attempts, failure_reason, error_kind,
+        published_at, created_at, updated_at
+    FROM youtube_schedule;
+
+    DROP TABLE youtube_schedule;
+    ALTER TABLE youtube_schedule_v16 RENAME TO youtube_schedule;
+
+    CREATE INDEX ix_youtube_schedules_state
+        ON youtube_schedule(state, scheduled_at_utc);
+    CREATE INDEX ix_youtube_schedules_short ON youtube_schedule(short_id);
+    CREATE UNIQUE INDEX ux_youtube_schedules_active_version
+        ON youtube_schedule(short_id, version_number)
+        WHERE state IN ('scheduled','paused','processing','retry_wait',
+                        'awaiting_publish');
+
+    PRAGMA foreign_keys=ON;
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 15  # Background frame templates
+LATEST_SCHEMA_VERSION = 16  # Pausable upload schedules
 
 
 
@@ -702,12 +764,20 @@ class Database:
     """SQLite handle. Thread-safe: each operation opens its own connection."""
 
     path: Path
+    _transaction_connection: ContextVar[sqlite3.Connection | None] = field(
+        default_factory=lambda: ContextVar("transaction_connection", default=None),
+        init=False, repr=False, compare=False,
+    )
 
     def __post_init__(self) -> None:
         self.path = Path(self.path)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        active = self._transaction_connection.get()
+        if active is not None:
+            yield active
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.path, timeout=30)
         conn.row_factory = sqlite3.Row
@@ -722,6 +792,23 @@ class Database:
             raise
         finally:
             conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Share one atomic write boundary across repositories on this handle.
+
+        Context-local state isolates concurrent API requests. Callers must let
+        repository exceptions propagate so the outer connection rolls back.
+        """
+        if self._transaction_connection.get() is not None:
+            raise RuntimeError("nested database transactions are not supported")
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            token = self._transaction_connection.set(conn)
+            try:
+                yield
+            finally:
+                self._transaction_connection.reset(token)
 
     def migrate(self) -> int:
         """Apply pending migrations. Returns the resulting schema version."""

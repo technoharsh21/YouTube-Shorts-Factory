@@ -27,6 +27,7 @@ export interface WatermarkPositionerProps {
     | 'top_bottom'
     | 'blurred_background'
     | 'custom_template'
+    | 'window_60'
     | string;
   windowX?: number;
   windowY?: number;
@@ -534,6 +535,7 @@ export function WatermarkPositioner({
 
   // Framing layout flags
   const isCentered = framing === 'centered' || framing === 'blurred_background';
+  const isWindow60 = framing === 'window_60';
   const isSmart = framing === 'smart';
   const isFullBleed = framing === 'full_bleed';
   const isPresentation = framing === 'presentation' || framing === 'card';
@@ -734,6 +736,35 @@ export function WatermarkPositioner({
                 </span>
               </div>
             </>
+          ) : isWindow60 ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                background: 'radial-gradient(circle, #312e81 0%, #0f172a 100%)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <div
+                style={{
+                  width: '100%',
+                  height: '60%',
+                  background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
+                  borderTop: '1.5px solid rgba(255,255,255,0.4)',
+                  borderBottom: '1.5px solid rgba(255,255,255,0.4)',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.6)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <span style={{ fontSize: 10, fontWeight: 800, color: '#fff' }}>60% Video Window</span>
+                <span style={{ fontSize: 8, color: 'rgba(255,255,255,0.85)' }}>Center Crop · Blurred Fill</span>
+              </div>
+            </div>
           ) : isPresentation ? (
             <div
               style={{

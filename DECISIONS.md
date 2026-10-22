@@ -1,5 +1,16 @@
 # Architecture Decisions
 
+## Audit corrections — 2026-10-21
+
+- Pack counts are requested ceilings: report shortages instead of reusing scenes.
+- Database.transaction() provides a context-local shared connection for atomic
+  repository/queue writes; the pack queue must use the same Database handle.
+- Series continuity is validated requirements JSON, independent of visible badges.
+- Caption clocks follow effective playback speed; artifact names retain fingerprints.
+- Narration defaults to matching scene emotion, with grounded final-part closure.
+- Preserve existing stored effect keys, describe editing behavior honestly in UI.
+- Keep Gemini/current CPU defaults; model benchmarking is separate quality work.
+
 ## ADR-001 — Local-first
 Status: Accepted
 
@@ -1090,6 +1101,5 @@ Status: Accepted (2026-10-20)
    - Videos end cleanly right when the voiceover narration completes.
    - Zero dead background video running after narration finishes.
    - Speech pacing is natural and energetic without rushing.
-
 
 

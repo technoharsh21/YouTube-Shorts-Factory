@@ -41,6 +41,11 @@ WORKER_PID=$!
 echo "$WORKER_PID" > runtime/worker.pid
 
 # Start Web
+if ! command -v pnpm &>/dev/null && [[ -s "$HOME/.nvm/nvm.sh" ]]; then
+  export NVM_DIR="$HOME/.nvm"
+  # shellcheck source=/dev/null
+  source "$NVM_DIR/nvm.sh"
+fi
 pnpm web &
 WEB_PID=$!
 echo "$WEB_PID" > runtime/web.pid

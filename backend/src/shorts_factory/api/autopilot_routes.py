@@ -3,18 +3,19 @@
 Provides:
 - GET /autopilot/overview: Aggregated metrics across review, schedule, and uploaded queues.
 - GET /autopilot/review-queue: Unreviewed completed shorts across all projects.
-- POST /autopilot/review-queue/{short_id}/approve: 1-click approve & auto-schedule into daily 3-per-day slots.
+- POST /autopilot/review-queue/{short_id}/approve: approve and allocate a publishing slot.
 - POST /autopilot/review-queue/{short_id}/reject: Reject a short.
 - GET /autopilot/schedule-queue: Upcoming scheduled release queue (3/day).
 - POST /autopilot/schedule-queue/{short_id}/publish-now: Immediately upload a scheduled short.
 - GET /autopilot/uploaded: Shorts successfully uploaded to YouTube across all projects.
 - DELETE /autopilot/shorts/{short_id}: Delete local short file and database record.
-- GET /autopilot/config & PUT /autopilot/config: Configure publishing cadence (daily target, slots, timezone).
+- GET /autopilot/config & PUT /autopilot/config: configure daily target, slots and timezone.
 - Legacy compatibility: /calendar, /status, /reset, /catchup, /scan, /start.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import shutil
@@ -59,7 +60,7 @@ from ..youtube.metadata_builder import (
     generate_pinned_comment,
     is_placeholder_title,
 )
-from ..youtube.schedule import normalize_timezone, parse_utc, to_utc_iso
+from ..youtube.schedule import ScheduleRepository, normalize_timezone, parse_utc, to_utc_iso
 
 log = get_logger("api.autopilot_routes")
 
@@ -155,7 +156,8 @@ def find_next_available_publishing_slot(
 
     with db.connect() as conn:
         active_rows = conn.execute(
-            "SELECT scheduled_at_utc FROM youtube_schedule WHERE state IN ('scheduled', 'awaiting_publish') AND scheduled_at_utc >= ?",
+            "SELECT scheduled_at_utc FROM youtube_schedule "
+            "WHERE state IN ('scheduled', 'awaiting_publish') AND scheduled_at_utc >= ?",
             (now_utc_dt.isoformat(),),
         ).fetchall()
 
@@ -315,9 +317,13 @@ def get_autopilot_overview() -> dict[str, Any]:
     yt_connected = bool(conn and conn.get("status") == "connected")
     channel_title = conn.get("channel_title") if conn else None
 
+    paused_count = sum(1 for item in schedule_queue if item.get("schedule_state") == "paused")
+
     return {
         "pending_review_count": len(review_queue),
         "scheduled_count": len(schedule_queue),
+        "paused_count": paused_count,
+        "is_all_paused": len(schedule_queue) > 0 and paused_count == len(schedule_queue),
         "uploaded_count": len(uploaded_queue),
         "daily_target": cfg.daily_target,
         "time_slots": cfg.time_slots,
@@ -347,7 +353,9 @@ def get_review_queue() -> list[dict[str, Any]]:
                   SELECT short_id FROM youtube_upload WHERE status IN ('uploaded', 'published')
               )
               AND s.id NOT IN (
-                  SELECT short_id FROM youtube_schedule WHERE state IN ('scheduled', 'processing', 'retry_wait', 'awaiting_publish', 'published')
+                  SELECT short_id FROM youtube_schedule WHERE state IN
+                    ('scheduled', 'paused', 'processing', 'retry_wait',
+                     'awaiting_publish', 'published')
               )
             ORDER BY s.created_at DESC
             """
@@ -393,30 +401,34 @@ def get_review_queue() -> list[dict[str, Any]]:
         )
         desc = meta.get("description") or ""
         tags = meta.get("tags") or []
-        pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(series_title, hook=hook, payoff=payoff)
+        pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(
+            series_title, hook=hook, payoff=payoff
+        )
 
-        items.append({
-            "id": r["id"],
-            "project_id": r["project_id"],
-            "project_name": r["project_name"] or "Untitled Project",
-            "source_id": r["source_id"],
-            "source_filename": r["source_filename"] or "",
-            "title": title,
-            "description": desc,
-            "tags": tags,
-            "pinned_comment": pinned_comment,
-            "category_id": meta.get("category_id", "24"),
-            "category_name": meta.get("category", "Entertainment"),
-            "hook": hook,
-            "payoff": payoff,
-            "short_type": stype,
-            "language": lang,
-            "output_path": r["output_path"],
-            "video_url": f"/shorts/{r['id']}/media/video",
-            "thumbnail_url": f"/shorts/{r['id']}/media/thumbnail",
-            "review_status": rev_status or "ready_for_review",
-            "created_at": r["created_at"],
-        })
+        items.append(
+            {
+                "id": r["id"],
+                "project_id": r["project_id"],
+                "project_name": r["project_name"] or "Untitled Project",
+                "source_id": r["source_id"],
+                "source_filename": r["source_filename"] or "",
+                "title": title,
+                "description": desc,
+                "tags": tags,
+                "pinned_comment": pinned_comment,
+                "category_id": meta.get("category_id", "24"),
+                "category_name": meta.get("category", "Entertainment"),
+                "hook": hook,
+                "payoff": payoff,
+                "short_type": stype,
+                "language": lang,
+                "output_path": r["output_path"],
+                "video_url": f"/shorts/{r['id']}/media/video",
+                "thumbnail_url": f"/shorts/{r['id']}/media/thumbnail",
+                "review_status": rev_status or "ready_for_review",
+                "created_at": r["created_at"],
+            }
+        )
     return items
 
 
@@ -425,7 +437,7 @@ def approve_and_schedule_short(
     short_id: str,
     payload: ReviewApprovePayload | None = None,
 ) -> dict[str, Any]:
-    """Approve a short and automatically allocate it into the daily 3-per-day publishing schedule."""
+    """Approve a short and allocate the next available publishing slot."""
     db = _get_db()
     short_repo = ShortRepository(db)
     short = short_repo.get(short_id)
@@ -485,7 +497,10 @@ def approve_and_schedule_short(
         if updated_slots:
             slot_info = updated_slots[0].model_dump(mode="json")
     except Exception as exc:
-        log.warning("failed to register youtube schedule slot", extra={"short_id": short_id, "error": str(exc)})
+        log.warning(
+            "failed to register youtube schedule slot",
+            extra={"short_id": short_id, "error": str(exc)},
+        )
         slot_info["scheduled_error"] = str(exc)
 
     return {
@@ -527,7 +542,8 @@ def get_schedule_queue() -> list[dict[str, Any]]:
     with db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT ys.id AS schedule_id, ys.short_id, ys.scheduled_at_utc, ys.fingerprint,
+            SELECT ys.id AS schedule_id, ys.short_id, ys.state AS schedule_state,
+                   ys.scheduled_at_utc, ys.fingerprint,
                    ys.upload_id, ys.youtube_video_id,
                    s.project_id, s.requirements_json, s.meta_json, s.output_path, s.created_at,
                    p.name AS project_name,
@@ -538,8 +554,7 @@ def get_schedule_queue() -> list[dict[str, Any]]:
             LEFT JOIN projects p ON p.id = s.project_id
             LEFT JOIN source_videos sv ON sv.id = s.source_id
             LEFT JOIN youtube_upload yu ON yu.id = ys.upload_id
-            WHERE ys.state IN ('scheduled', 'awaiting_publish')
-               OR (ys.youtube_video_id IS NULL AND (yu.status IS NULL OR yu.status != 'uploaded'))
+            WHERE ys.state IN ('scheduled', 'paused', 'retry_wait', 'awaiting_publish')
             ORDER BY ys.scheduled_at_utc ASC
             """
         ).fetchall()
@@ -555,22 +570,45 @@ def get_schedule_queue() -> list[dict[str, Any]]:
                 short_type=req.get("short_type") or "highlight",
                 language=req.get("language") or "en",
             )
-        items.append({
-            "schedule_id": r["schedule_id"],
-            "short_id": r["short_id"],
-            "project_id": r["project_id"],
-            "project_name": r["project_name"] or "Untitled Project",
-            "source_filename": r["source_filename"] or "",
-            "title": title,
-            "short_type": req.get("short_type") or "highlight",
-            "language": req.get("language") or "en",
-            "scheduled_at_utc": r["scheduled_at_utc"],
-            "upload_status": r["upload_status"] or "scheduled",
-            "video_url": f"/shorts/{r['short_id']}/media/video",
-            "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
-            "created_at": r["created_at"],
-        })
+        items.append(
+            {
+                "schedule_id": r["schedule_id"],
+                "short_id": r["short_id"],
+                "project_id": r["project_id"],
+                "project_name": r["project_name"] or "Untitled Project",
+                "source_filename": r["source_filename"] or "",
+                "title": title,
+                "short_type": req.get("short_type") or "highlight",
+                "language": req.get("language") or "en",
+                "scheduled_at_utc": r["scheduled_at_utc"],
+                "schedule_state": r["schedule_state"] or "scheduled",
+                "upload_status": r["upload_status"] or "scheduled",
+                "video_url": f"/shorts/{r['short_id']}/media/video",
+                "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
+                "created_at": r["created_at"],
+            }
+        )
     return items
+
+
+@_router.post("/schedule-queue/pause-all")
+def pause_all_schedules() -> dict[str, Any]:
+    """Pause all scheduled uploads across all projects so no shorts are uploaded until resumed."""
+    db = _get_db()
+    repo = ScheduleRepository(db)
+    count = repo.pause_all()
+    log.info("paused all %d active youtube upload schedules", count)
+    return {"ok": True, "paused_count": count}
+
+
+@_router.post("/schedule-queue/resume-all")
+def resume_all_schedules() -> dict[str, Any]:
+    """Resume all paused uploads across all projects so they upload when due."""
+    db = _get_db()
+    repo = ScheduleRepository(db)
+    count = repo.resume_all()
+    log.info("resumed all %d paused youtube upload schedules", count)
+    return {"ok": True, "resumed_count": count}
 
 
 @_router.post("/schedule-queue/{short_id}/publish-now")
@@ -605,32 +643,35 @@ def get_uploaded_shorts() -> list[dict[str, Any]]:
             JOIN shorts s ON s.id = yu.short_id
             LEFT JOIN projects p ON p.id = s.project_id
             LEFT JOIN source_videos sv ON sv.id = s.source_id
-            WHERE yu.status = 'uploaded' AND yu.youtube_video_id IS NOT NULL AND yu.youtube_video_id != ''
+            WHERE yu.status = 'uploaded' AND yu.youtube_video_id IS NOT NULL
+                  AND yu.youtube_video_id != ''
             ORDER BY yu.updated_at DESC
             """
         ).fetchall()
 
     items: list[dict[str, Any]] = []
     for r in rows:
-        meta = json.loads(r["meta_json"] or "{}")
+        json.loads(r["meta_json"] or "{}")
         req = json.loads(r["requirements_json"] or "{}")
         yid = r["youtube_video_id"]
-        items.append({
-            "upload_id": r["upload_id"],
-            "short_id": r["short_id"],
-            "youtube_video_id": yid,
-            "youtube_url": f"https://youtube.com/shorts/{yid}",
-            "title": r["title"],
-            "project_id": r["project_id"],
-            "project_name": r["project_name"] or "Untitled Project",
-            "source_filename": r["source_filename"] or "",
-            "short_type": req.get("short_type") or "highlight",
-            "language": req.get("language") or "en",
-            "uploaded_at": r["updated_at"] or r["created_at"],
-            "video_url": f"/shorts/{r['short_id']}/media/video",
-            "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
-            "can_delete": True,
-        })
+        items.append(
+            {
+                "upload_id": r["upload_id"],
+                "short_id": r["short_id"],
+                "youtube_video_id": yid,
+                "youtube_url": f"https://youtube.com/shorts/{yid}",
+                "title": r["title"],
+                "project_id": r["project_id"],
+                "project_name": r["project_name"] or "Untitled Project",
+                "source_filename": r["source_filename"] or "",
+                "short_type": req.get("short_type") or "highlight",
+                "language": req.get("language") or "en",
+                "uploaded_at": r["updated_at"] or r["created_at"],
+                "video_url": f"/shorts/{r['short_id']}/media/video",
+                "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
+                "can_delete": True,
+            }
+        )
     return items
 
 
@@ -647,10 +688,8 @@ def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
     if out_path:
         p = Path(out_path)
         if p.is_file():
-            try:
+            with contextlib.suppress(OSError):
                 p.unlink()
-            except OSError:
-                pass
 
     short_repo.delete(short_id)
     return {"ok": True, "deleted_short_id": short_id}
@@ -733,10 +772,13 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
             ep.status = "registered"
             if queue is not None:
                 from ..pipeline import enqueue_analysis
+
                 enqueue_analysis(queue, src_id, state.project_id or "")
                 ep.status = "analyzing"
         except Exception as exc:
-            log.warning("failed to register episode", extra={"file": ep.filename, "error": str(exc)})
+            log.warning(
+                "failed to register episode", extra={"file": ep.filename, "error": str(exc)}
+            )
 
     types_per_ep = config.short_types.total_shorts_per_episode()
     total_shorts = len(state.episodes) * types_per_ep
@@ -753,7 +795,8 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
         total_episodes=len(state.episodes),
         estimated_shorts_total=total_shorts,
         estimated_publishing_days=days_est,
-        message=f"Autopilot started for {len(state.episodes)} episodes ({total_shorts} Shorts estimated over {days_est} days).",
+        message=(f"Autopilot started for {len(state.episodes)} episodes "
+                 f"({total_shorts} Shorts estimated over {days_est} days)."),
     )
 
 
@@ -814,7 +857,8 @@ def get_autopilot_status(
     if target_project_id:
         with db.connect() as conn:
             j_row = conn.execute(
-                "SELECT COUNT(*) AS c FROM jobs WHERE project_id = ? AND status IN ('PENDING', 'RUNNING')",
+                "SELECT COUNT(*) AS c FROM jobs WHERE project_id = ? "
+                "AND status IN ('PENDING', 'RUNNING')",
                 (target_project_id,),
             ).fetchone()
             active_jobs_count = int(j_row["c"]) if j_row else 0
@@ -904,7 +948,7 @@ def get_autopilot_status(
             curr_ep_idx = idx
             break
 
-    run_id_val = state.run_id if state else f"auto_{target_project_id[:10]}"
+    run_id_val = state.run_id if state else f"auto_{(target_project_id or '')[:10]}"
     folder_path = proj.settings.get("folder_path") if proj and proj.settings else ""
 
     return {
@@ -989,10 +1033,8 @@ def reset_autopilot_data(clear_db: bool = Query(default=True)) -> dict[str, Any]
                 "projects",
                 "vision_analysis",
             ]:
-                try:
+                with contextlib.suppress(Exception):
                     conn.execute(f"DELETE FROM {table}")
-                except Exception:
-                    pass
 
     if clear_db and _storage is not None:
         try:

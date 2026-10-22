@@ -1,19 +1,18 @@
 """Automated Publishing Scheduler & Offline Server Catch-Up Engine (Phase 2).
 
 Provides:
-- PublishingSlotConfig: configuration for daily target (e.g. 3 shorts/day), peak time slots, timezone, and jitter.
+- PublishingSlotConfig: daily target, peak slots, timezone and jitter.
 - ScheduledPublishSlot: model for assigned publishing slots.
-- allocate_publishing_plan: smart distribution of shorts across days with language interleaving and organic jitter.
+- allocate_publishing_plan: distribute shorts with language interleaving and jitter.
 - YouTubeAutoScheduler:
     - schedule_slots: registers YouTube schedules with status.publishAt.
-    - check_and_execute_daily_catchup: verifies today's quota against the daily target upon server startup/poll and triggers missing uploads sequentially.
-    - get_publishing_calendar: generates an aggregated timeline of past uploads and upcoming scheduled slots.
+    - check_and_execute_daily_catchup: verify the daily quota and fill missing slots.
+    - get_publishing_calendar: timeline of past uploads and upcoming slots.
 """
 
 from __future__ import annotations
 
 import datetime
-import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -28,17 +27,13 @@ from .metadata_builder import (
     build_youtube_upload_metadata,
     clean_series_title,
     generate_clean_entertainment_title,
-    get_short_category_label,
     is_placeholder_title,
 )
-from .model import UploadMetadata
 from .schedule import (
     ScheduleRepository,
     normalize_timezone,
-    now_utc,
     parse_utc,
     to_utc_iso,
-    utc_iso,
 )
 from .service import YouTubeUploadService
 
@@ -73,7 +68,8 @@ class PublishingSlotConfig(BaseModel):
         default=7200,
         ge=30,
         le=86400,
-        description="Safe delay gap (seconds) between sequential catch-up uploads (default 2 hours to avoid spam flags)",
+        description=("Safe delay gap (seconds) between sequential catch-up uploads "
+                     "(default 2 hours to avoid spam flags)"),
     )
 
 
@@ -161,9 +157,8 @@ def calculate_slot_times(
         # Organic deterministic jitter
         if config.jitter_minutes > 0:
             jitter_val = (
-                (hash(f"{date_str}:{slot_in_day}:{seed}") % (2 * config.jitter_minutes + 1))
-                - config.jitter_minutes
-            )
+                hash(f"{date_str}:{slot_in_day}:{seed}") % (2 * config.jitter_minutes + 1)
+            ) - config.jitter_minutes
         else:
             jitter_val = 0
 
@@ -233,9 +228,7 @@ def allocate_publishing_plan(
         return []
 
     processed_shorts = (
-        interleave_shorts_by_type_or_lang(shorts)
-        if config.language_interleaving
-        else list(shorts)
+        interleave_shorts_by_type_or_lang(shorts) if config.language_interleaving else list(shorts)
     )
 
     tz_name = normalize_timezone(config.timezone)
@@ -259,7 +252,11 @@ def allocate_publishing_plan(
 
         cand_t = (
             meta.get("title")
-            or (meta.get("metadata", {}).get("title") if isinstance(meta.get("metadata"), dict) else None)
+            or (
+                meta.get("metadata", {}).get("title")
+                if isinstance(meta.get("metadata"), dict)
+                else None
+            )
             or req.get("title")
         )
         if not cand_t or is_placeholder_title(str(cand_t)):
@@ -293,7 +290,8 @@ def allocate_publishing_plan(
 def auto_approve_short_if_needed(db: Database, short: dict[str, Any]) -> dict[str, Any]:
     """Auto-approve completed rendered short for autonomous channel publishing."""
     from ..review.model import CRITICAL_CHECKS, ReviewChecklist
-    from ..review.service import approve as review_approve, get_review, start_review
+    from ..review.service import approve as review_approve
+    from ..review.service import get_review, start_review
 
     short_id = str(short["id"])
     short_repo = ShortRepository(db)
@@ -322,7 +320,10 @@ def auto_approve_short_if_needed(db: Database, short: dict[str, Any]) -> dict[st
             )
             short = short_repo.get(short_id) or short
         except Exception as exc:
-            log.warning("could not auto-approve short for publishing", extra={"short_id": short_id, "error": str(exc)})
+            log.warning(
+                "could not auto-approve short for publishing",
+                extra={"short_id": short_id, "error": str(exc)},
+            )
 
     return short
 
@@ -362,9 +363,7 @@ class YouTubeAutoScheduler:
                 client=make_youtube_client(self.settings),
                 upload_repo=self.upload_repo,
                 conn_repo=YouTubeConnectionRepository(self.db),
-                keystore=TokenKeyStore(
-                    self.settings, secrets_dir
-                ),
+                keystore=TokenKeyStore(self.settings, secrets_dir),
             )
         return self._upload_service
 
@@ -450,7 +449,8 @@ class YouTubeAutoScheduler:
         with self.db.connect() as conn:
             uploaded_rows = conn.execute(
                 """
-                SELECT s.source_id, COALESCE(c.source_sha256, '') AS source_sha256, c.start_s, c.end_s, yu.title
+                SELECT s.source_id, COALESCE(c.source_sha256, '') AS source_sha256,
+                       c.start_s, c.end_s, yu.title
                 FROM youtube_upload yu
                 JOIN shorts s ON s.id = yu.short_id
                 JOIN candidates c ON c.id = s.candidate_id
@@ -481,13 +481,14 @@ class YouTubeAutoScheduler:
             is_dup_scene = False
             if cand_id and source_id and uploaded_scenes:
                 from ..db.repos import CandidateRepository
+
                 cand = CandidateRepository(self.db).get(cand_id)
                 if cand:
                     for prev in uploaded_scenes:
                         matches_source = (
-                            (prev.get("source_sha256") and prev.get("source_sha256") == cand.source_sha256)
-                            or prev.get("source_id") == source_id
-                        )
+                            prev.get("source_sha256")
+                            and prev.get("source_sha256") == cand.source_sha256
+                        ) or prev.get("source_id") == source_id
                         if matches_source:
                             p_start = prev["start_s"]
                             p_end = prev["end_s"]
@@ -495,8 +496,13 @@ class YouTubeAutoScheduler:
                             smaller = min(cand.end_s - cand.start_s, p_end - p_start)
                             if smaller > 0 and (inter / smaller) >= 0.40:
                                 log.info(
-                                    "skipping short %s: covers scene [%.1f-%.1f] overlapping %.1f%% with already uploaded YouTube video '%s'",
-                                    short_id, cand.start_s, cand.end_s, (inter / smaller) * 100, prev.get("title")
+                                    "skipping short %s: covers scene [%.1f-%.1f] overlapping "
+                                    "%.1f%% with already uploaded YouTube video '%s'",
+                                    short_id,
+                                    cand.start_s,
+                                    cand.end_s,
+                                    (inter / smaller) * 100,
+                                    prev.get("title"),
                                 )
                                 is_dup_scene = True
                                 break
@@ -571,7 +577,7 @@ class YouTubeAutoScheduler:
         config: PublishingSlotConfig | None = None,
         playlist_id: str | None = None,
     ) -> DailyCatchupReport:
-        """Check today's target quota on server startup/poll and upload missing Shorts sequentially."""
+        """Check today's quota and upload missing Shorts sequentially."""
         cfg = config or PublishingSlotConfig()
         tz_name = normalize_timezone(cfg.timezone)
         tz = ZoneInfo(tz_name)
@@ -646,7 +652,7 @@ class YouTubeAutoScheduler:
                     title=title,
                     action_type="upload_enqueued",
                     upload_id=upload_res.get("upload_id"),
-                    message=f"Enqueued catchup upload (short {idx+1}/{len(ready_shorts)})",
+                    message=f"Enqueued catchup upload (short {idx + 1}/{len(ready_shorts)})",
                 )
                 report.actions.append(action)
                 report.remaining_deficit = max(0, report.remaining_deficit - 1)
@@ -690,7 +696,8 @@ class YouTubeAutoScheduler:
             # Query all schedule rows for this day
             with self.db.connect() as conn:
                 sched_rows = conn.execute(
-                    "SELECT id, short_id, state, scheduled_at_utc, title, privacy_status FROM youtube_schedule"
+                    "SELECT id, short_id, state, scheduled_at_utc, title, privacy_status "
+                    "FROM youtube_schedule"
                     " ORDER BY scheduled_at_utc ASC",
                 ).fetchall()
 

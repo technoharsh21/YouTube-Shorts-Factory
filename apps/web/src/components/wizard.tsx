@@ -82,6 +82,8 @@ type CandidateRun = {
   status: string;
   error: string | null;
   created_at: string;
+  counts?: { ranked?: number; selected?: number; shortage?: number; duplicates?: number };
+  requirements?: { narration_preference?: 'any' | 'narrated' | 'original_audio' };
 };
 
 type Candidate = {
@@ -349,7 +351,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [source, setSource] = useState<Source | null>(null);
   const [selectedStyleId, setSelectedStyleId] = useState<string>('recap');
   const [mode, setMode] = useState<'highlights' | 'recap' | 'pack' | 'series'>('series');
-  const [recapS, setRecapS] = useState(75);
+  const [recapS, setRecapS] = useState(50);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
   const [timelineCuts, setTimelineCuts] = useState<TimelineCut[]>([]);
@@ -365,7 +367,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
   };
   const [count, setCount] = useState(5);
-  const [minS, setMinS] = useState(15);
+  const [minS, setMinS] = useState(30);
   const [maxS, setMaxS] = useState(60);
 
   // Episodic Series options & studio state
@@ -375,6 +377,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     Record<string, Array<{ angle: string; headline: string; title: string; description_hook?: string }>>
   >({});
   const [loadingHooksFor, setLoadingHooksFor] = useState<Record<string, boolean>>({});
+  const [hookProvenance, setHookProvenance] = useState<Record<string, string>>({});
   const [seriesPreviewCandidateId, setSeriesPreviewCandidateId] = useState<string | null>(null);
   const [seriesBadgeDisabled, setSeriesBadgeDisabled] = useState<boolean>(false);
   const [seriesHookDisabled, setSeriesHookDisabled] = useState<boolean>(false);
@@ -388,11 +391,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const musicFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Production pack options (when mode === 'pack')
-  const [includeHindiMoments, setIncludeHindiMoments] = useState(true);
+  const [includeHindiMoments, setIncludeHindiMoments] = useState(false);
   const [hindiMomentsCount, setHindiMomentsCount] = useState(5);
   const [includeEnglishMoments, setIncludeEnglishMoments] = useState(true);
   const [englishMomentsCount, setEnglishMomentsCount] = useState(5);
-  const [includeHindiRecap, setIncludeHindiRecap] = useState(true);
+  const [includeHindiRecap, setIncludeHindiRecap] = useState(false);
   const [includeEnglishRecap, setIncludeEnglishRecap] = useState(true);
   const [includeDialogues, setIncludeDialogues] = useState(true);
   const [dialoguesCount, setDialoguesCount] = useState(2);
@@ -400,6 +403,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [teasersCount, setTeasersCount] = useState(2);
   const [hindiVoice, setHindiVoice] = useState('');
   const [englishVoice, setEnglishVoice] = useState('');
+  const [packNotice, setPackNotice] = useState('');
 
   const packTotalCount = (includeHindiMoments ? hindiMomentsCount : 0) +
     (includeEnglishMoments ? englishMomentsCount : 0) +
@@ -548,6 +552,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
       const run = runs.length > 0
         ? runs.reduce((a, b) => ((a?.created_at || '') >= (b?.created_at || '') ? a : b))
         : null;
+      if (run?.requirements?.narration_preference === 'narrated'
+        || run?.requirements?.narration_preference === 'original_audio') {
+        setSeriesVoiceMode(run.requirements.narration_preference);
+      }
       if (run && run.status === 'completed') { setPhase('pick'); return; }
       if (run && RUN_DONE.has(run.status)) {
         setPhase('moments');
@@ -857,7 +865,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     try {
       if (mode === 'pack') {
-        const resp = await api<{ batch_id: string; total_shorts_queued: number; shorts: Array<{ short_id: string }> }>(
+        setPackNotice('');
+        const resp = await api<{
+          batch_id: string;
+          total_shorts_queued: number;
+          items: Array<{ short_id: string }>;
+          shortages: Record<string, number>;
+        }>(
           `/sources/${source.id}/production-pack`,
           {
             method: 'POST',
@@ -881,6 +895,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               render_framing: gen.form.render_framing,
               render_encoder: gen.form.render_encoder,
               captions_enabled: gen.form.captions_enabled,
+              config: gen.build({ skipDuration: true, skipScript: true }),
               bg_template_id: gen.form.bg_template_id || undefined,
               bg_window_x: gen.form.bg_window_x,
               bg_window_y: gen.form.bg_window_y,
@@ -889,7 +904,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
             },
           },
         );
-        setShortIds(Array.isArray(resp?.shorts) ? resp.shorts.map((s) => s.short_id) : []);
+        setShortIds(Array.isArray(resp?.items) ? resp.items.map((s) => s.short_id) : []);
+        const shortages = Object.entries(resp.shortages ?? {});
+        setPackNotice(shortages.length
+          ? `Created ${resp.total_shorts_queued} shorts. Not enough distinct scenes for: ${shortages.map(([type, missing]) => `${type.replaceAll('_', ' ')} (${missing} fewer)`).join(', ')}.`
+          : '');
         setShortsMap({});
         autoFlow.current = true;
         setPhase('generate');
@@ -1001,6 +1020,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
       const resp = await api<{
         candidate_id: string;
         transcript_preview: string;
+        source: 'ai' | 'heuristic';
+        provider: string;
+        model: string;
+        fallback_reason: string | null;
         suggestions: Array<{ angle: string; headline: string; title: string; description_hook?: string }>;
       }>(`/candidates/${candId}/suggest-hooks`, {
         method: 'POST',
@@ -1012,6 +1035,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
       });
       if (resp && Array.isArray(resp.suggestions)) {
         setSeriesHookAngles((prev) => ({ ...prev, [candId]: resp.suggestions }));
+        setHookProvenance((prev) => ({
+          ...prev,
+          [candId]: resp.source === 'ai'
+            ? `AI suggestions · ${resp.provider} / ${resp.model}`
+            : `Template suggestions · ${resp.fallback_reason ?? 'AI unavailable'}`,
+        }));
         if (!seriesHookHeadline[candId] && resp.suggestions[0]?.headline) {
           setSeriesHookHeadline((prev) => ({ ...prev, [candId]: resp.suggestions[0].headline }));
         }
@@ -1061,6 +1090,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       const base = gen.build({ skipDuration: true }) ?? {};
       const created: string[] = [];
       const isOriginalVoice = seriesVoiceMode === 'original_audio';
+      const seriesId = crypto.randomUUID();
       for (let i = 0; i < parts.length; i++) {
         const c = parts[i];
         const partNum = i + 1;
@@ -1078,6 +1108,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
           caption_y: gen.form.caption_y ?? 1420,
           captions_enabled: gen.form.captions_enabled ?? true,
           series_badge: seriesBadgeDisabled ? '' : `PART ${partNum}`,
+          series_context: {
+            series_id: seriesId,
+            part: partNum,
+            total_parts: parts.length,
+            previous_excerpt: (parts[i - 1]?.text ?? '').slice(-1200),
+            next_excerpt: (parts[i + 1]?.text ?? '').slice(0, 1200),
+          },
           series_badge_x: gen.form.series_badge_x ?? 65,
           series_badge_y: gen.form.series_badge_y ?? 154,
           production_style: 'viral_hook',
@@ -1347,6 +1384,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       </Card>
 
       <div className="wizard">
+        {packNotice && <div className="banner" role="status">{packNotice}</div>}
         {/* ── 0. Home / overview ────────────────────────────────────────── */}
         {phase === 'home' && (
           <Card title="Your project — pick up anywhere">
@@ -1843,10 +1881,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
                           }}
                           style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
                         />
-                        <span>🛡️ Anti-Copyright Dialogue Shield (Default ON)</span>
+                        <span>🎚️ Dialogue Audio Processing (Default ON)</span>
                       </label>
                       <div className="hint" style={{ marginTop: 3, fontSize: 11, color: 'var(--muted)' }}>
-                        Center vocal bandpass isolation (180Hz–4kHz), micro acoustic tempo shift (1.008x), and dynamic BGM sidechain ducking to protect against YouTube Content ID strikes.
+                        Dialogue bandpass (180Hz–4kHz), synchronized playback-speed adjustment, and background-music ducking.
                       </div>
                     </div>
                   ) : (
@@ -2688,7 +2726,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         fontWeight: 600,
                         color: seriesAntiCopyrightShield ? '#10b981' : 'var(--muted)',
                       }}
-                      title="Isolates vocal frequency band, perturbs micro-tempo (1.008x) and ducks background music to evade Content ID strikes."
+                      title="Applies a dialogue bandpass, synchronized playback-speed adjustment and background-music ducking."
                     >
                       <input
                         type="checkbox"
@@ -2696,7 +2734,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         onChange={(e) => setSeriesAntiCopyrightShield(e.target.checked)}
                         style={{ width: 15, height: 15, cursor: 'pointer', accentColor: '#10b981' }}
                       />
-                      <span>🛡️ Anti-Copyright Dialogue Shield {seriesAntiCopyrightShield ? '(ON)' : '(OFF)'}</span>
+                      <span>🎚️ Dialogue Audio Processing {seriesAntiCopyrightShield ? '(ON)' : '(OFF)'}</span>
                     </label>
                   </div>
 
@@ -2824,10 +2862,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 {/* Body: when no selectable candidates */}
                 {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
                   <>
-                    <EmptyState
-                      title="No candidates found for this video"
-                      hint="Run a moments search to discover candidate moments for the series."
-                    />
+        <EmptyState
+          title="No available moments from this search"
+          hint="This search found no unused ranked moments. Previously generated scenes may be excluded. Run a new moments search or adjust the duration and timeline cuts."
+        />
                     <div className="btn-row" style={{ marginTop: 10 }}>
                       <button onClick={() => void startMoments()} disabled={busy || !source}>
                         Find moments now ({seriesPartsCount} parts, {minS}–{maxS}s)
@@ -2985,6 +3023,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
                                 {/* AI Hook & Title Suggestions */}
                                 <div>
+                                  {hookProvenance[cand.id] && (
+                                    <p className="muted" role="status" style={{ fontSize: 11 }}>
+                                      {hookProvenance[cand.id]}
+                                    </p>
+                                  )}
                                   <div
                                     style={{
                                       display: 'flex',

@@ -10,7 +10,7 @@ import re
 import shutil
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -84,17 +84,11 @@ def _detect_alpha(path: Path, media_info: Any) -> bool:
     video_stream = getattr(media_info, "video", None)
     if video_stream and video_stream.pix_fmt:
         pix = video_stream.pix_fmt.lower()
-        if "alpha" in pix or "rgba" in pix or "yuva" in pix or "pal8" in pix:
+        if any(
+            token in pix
+            for token in ("alpha", "rgba", "bgra", "argb", "abgr", "yuva", "gbrap", "pal8")
+        ):
             return True
-
-    # For PNG/WEBP, check Pillow if available
-    try:
-        from PIL import Image
-        with Image.open(path) as img:
-            if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
-                return True
-    except Exception:
-        pass
     return False
 
 
@@ -103,12 +97,20 @@ def list_templates() -> dict[str, Any]:
     """List all available custom background frame templates."""
     repo, _, _ = _get_services()
     templates = repo.list()
-    return {"templates": [t.to_dict() for t in templates]}
+    return {"templates": [_template_response(t) for t in templates]}
+
+
+def _template_response(template: BackgroundTemplate) -> dict[str, Any]:
+    return {
+        **template.to_dict(),
+        "file_url": f"/templates/{template.id}/file",
+        "thumbnail_url": f"/templates/{template.id}/thumbnail",
+    }
 
 
 @router.post("/upload")
 async def upload_template(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
     name: str | None = Form(None),
     window_x: int = Form(0),
     window_y: int = Form(656),
@@ -131,7 +133,7 @@ async def upload_template(
     clean_name = _sanitize_filename(orig_filename)
     dest_filename = f"{template_id}_{clean_name}"
     dest_path = storage.templates_dir / dest_filename
-    thumb_path = storage.templates_dir / f"{template_id}_thumb.png"
+    thumb_path: Path | None = storage.templates_dir / f"{template_id}_thumb.png"
 
     # Save incoming stream
     try:
@@ -178,22 +180,30 @@ async def upload_template(
                 ffmpeg.ffmpeg_path,
                 [
                     "-y",
-                    "-ss", "0.05",
-                    "-i", str(dest_path),
-                    "-vframes", "1",
-                    "-vf", "scale=270:480:force_original_aspect_ratio=increase,crop=270:480",
+                    "-ss",
+                    "0.05",
+                    "-i",
+                    str(dest_path),
+                    "-vframes",
+                    "1",
+                    "-vf",
+                    "scale=270:480:force_original_aspect_ratio=increase,crop=270:480",
                     str(thumb_path),
                 ],
+                timeout_s=30.0,
             )
         else:
             ffmpeg.run(
                 ffmpeg.ffmpeg_path,
                 [
                     "-y",
-                    "-i", str(dest_path),
-                    "-vf", "scale=270:480:force_original_aspect_ratio=increase,crop=270:480",
+                    "-i",
+                    str(dest_path),
+                    "-vf",
+                    "scale=270:480:force_original_aspect_ratio=increase,crop=270:480",
                     str(thumb_path),
                 ],
+                timeout_s=30.0,
             )
     except Exception as exc:
         log.warning("failed to generate template thumbnail: %s", exc)
@@ -219,8 +229,11 @@ async def upload_template(
         file_size_bytes=file_size,
     )
 
-    log.info("custom background template uploaded", extra={"context": {"template_id": template_id, "media_type": media_type}})
-    return template.to_dict()
+    log.info(
+        "custom background template uploaded",
+        extra={"context": {"template_id": template_id, "media_type": media_type}},
+    )
+    return _template_response(template)
 
 
 @router.get("/{template_id}")
@@ -230,7 +243,7 @@ def get_template(template_id: str) -> dict[str, Any]:
     t = repo.get(template_id)
     if t is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
-    return t.to_dict()
+    return _template_response(t)
 
 
 @router.get("/{template_id}/file")
@@ -242,8 +255,16 @@ def get_template_file(template_id: str) -> FileResponse:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
     path = Path(t.storage_path)
     if not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template file missing on disk")
-    media_type = "image/png" if t.filename.endswith(".png") else "image/gif" if t.media_type == "gif" else "video/mp4"
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Template file missing on disk"
+        )
+    media_type = (
+        "image/png"
+        if t.filename.endswith(".png")
+        else "image/gif"
+        if t.media_type == "gif"
+        else "video/mp4"
+    )
     return FileResponse(path, media_type=media_type, filename=t.filename)
 
 

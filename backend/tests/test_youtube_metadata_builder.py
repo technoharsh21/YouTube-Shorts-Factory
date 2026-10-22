@@ -164,7 +164,7 @@ def test_build_youtube_upload_metadata_integration(
 
 
 def test_enforces_english_metadata_when_hindi_input_provided(db: Database) -> None:
-    """Ensure that if title/description contains Hindi Devanagari text, it is cleanly sanitized into English."""
+    """Sanitize Hindi-script titles/descriptions into English metadata."""
     from shorts_factory.youtube.metadata_builder import build_youtube_upload_metadata
 
     short_payload = {
@@ -199,7 +199,9 @@ def test_enforces_english_metadata_when_hindi_input_provided(db: Database) -> No
 
 
 def test_generate_pinned_comment() -> None:
-    comment = generate_pinned_comment("Avengers Assemble S01E16", hook="Did the Avengers make a mistake?")
+    comment = generate_pinned_comment(
+        "Avengers Assemble S01E16", hook="Did the Avengers make a mistake?"
+    )
     assert "Did the Avengers make a mistake?" in comment
     assert "Drop your thoughts below!" in comment
 

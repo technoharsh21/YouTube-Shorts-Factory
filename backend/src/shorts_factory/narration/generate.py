@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -20,11 +21,11 @@ from typing import Any
 from ..ai.providers import LLMProvider, ProviderError
 from ..ai.registry import (
     ANIME_RECAP_PROMPT_PATH,
+    EPISODIC_SERIES_PROMPT_PATH,
     KARMA_DOWNFALL_PROMPT_PATH,
     NARRATE_PROMPT_PATH,
     SUSPENSE_MYSTERY_PROMPT_PATH,
     VIRAL_HOOK_PROMPT_PATH,
-    EPISODIC_SERIES_PROMPT_PATH,
     PromptSpec,
     load_prompt,
 )
@@ -40,6 +41,41 @@ log = get_logger("narration.generate")
 
 #: Upper bound on transcript text sent to the narration model (chars).
 MAX_PROMPT_CHARS = 24_000
+
+
+def editorial_guidance(requirements: ShortRequirements) -> str:
+    guidance = (
+        " Editorial policy match-scene-v1 takes precedence over style examples: "
+        "match the actual scene's emotional tone. Use humor only for comedic material; "
+        "do not force roasting, absurdity, panic, cliffhangers or replay loops into "
+        "serious scenes. Keep all claims grounded in the transcript. End with a "
+        "complete sentence and a supported payoff. Never invent a future episode."
+        " Open with a scene-specific event or conflict, not a stock 'If you think' intro."
+    )
+    context = requirements.series_context
+    if context:
+        guidance += (
+            f" This is part {context.part} of {context.total_parts}. "
+            "Use previous_excerpt only to reconnect with established context; "
+            "next_excerpt is private planning context, not a spoiler or new event "
+            "that may be narrated as happening in this clip."
+        )
+        if context.part == context.total_parts:
+            guidance += " This is the FINAL PART: deliver closure; do not promise another part."
+        else:
+            guidance += " Bridge to the next part only when its supplied excerpt supports it."
+    return guidance
+
+
+def series_ending_errors(text: str, requirements: ShortRequirements) -> list[str]:
+    context = requirements.series_context
+    if (context and context.part == context.total_parts
+            and requirements.language.startswith("en")
+            and re.search(
+                rf"\b(next part|to be continued|part\s+{context.total_parts + 1})\b",
+                text, re.IGNORECASE)):
+        return ["the final series part must deliver closure, not promise another part"]
+    return []
 
 
 @dataclass
@@ -127,11 +163,13 @@ def _build_payload(
             "target_language_code": requirements.language,
             "subject": requirements.subject or "",
             "topic": requirements.topic or "",
-            "series_badge": getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", ""),
+            "series_badge": getattr(requirements, "series_badge", "")
+            or getattr(candidate, "series_badge", ""),
             "production_style": getattr(requirements, "production_style", ""),
             "custom_instruction": (
                 f"Write all narration text strictly in {language_display(requirements.language)}. "
-                + "If the transcript is in a foreign language (Japanese, French, Spanish, etc.), translate the story into the requested target language. "
+                + "If the transcript is in a foreign language (Japanese, French, Spanish, "
+                "etc.), translate the story into the requested target language. "
                 + (requirements.custom_instruction or "")
             ).strip(),
         },
@@ -163,39 +201,60 @@ def generate_narration(
     if prompt is None:
         tone_lower = (requirements.tone or "").lower()
         gen_method = getattr(candidate, "generation_method", "")
-        series_badge = getattr(requirements, "series_badge", "") or getattr(candidate, "series_badge", "")
+        series_badge = getattr(requirements, "series_badge", "") or getattr(
+            candidate, "series_badge", ""
+        )
         prod_style = getattr(requirements, "production_style", "").lower()
 
-        if (series_badge.upper().startswith("PART")
-                or "part" in series_badge.lower()
-                or tone_lower in ("series", "episodic", "multi_part")
-                or prod_style in ("series", "episodic")
-                or gen_method in ("series", "episodic")):
+        if (
+            requirements.series_context is not None
+            or series_badge.upper().startswith("PART")
+            or "part" in series_badge.lower()
+            or tone_lower in ("series", "episodic", "multi_part")
+            or prod_style in ("series", "episodic")
+            or gen_method in ("series", "episodic")
+        ):
             prompt = load_prompt(EPISODIC_SERIES_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 165.0
                 max_words_per_minute = 195.0
-        elif (gen_method == "viral_hook"
-                or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
-                or prod_style == "viral_hook"):
+        elif (
+            gen_method == "viral_hook"
+            or tone_lower in ("viral_hook", "viral", "high_retention", "hook_optimized")
+            or prod_style == "viral_hook"
+        ):
             prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 165.0
                 max_words_per_minute = 195.0
-        elif (gen_method == "episode_recap"
-                or tone_lower in ("anime_recap", "anime", "recap", "story_explainer")):
+        elif gen_method == "episode_recap" or tone_lower in (
+            "anime_recap",
+            "anime",
+            "recap",
+            "story_explainer",
+        ):
             prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 240.0
                 max_words_per_minute = 300.0
-        elif (gen_method == "karma_downfall"
-                or tone_lower in ("karma_downfall", "karma", "downfall", "greed_karma", "hubris")):
+        elif gen_method == "karma_downfall" or tone_lower in (
+            "karma_downfall",
+            "karma",
+            "downfall",
+            "greed_karma",
+            "hubris",
+        ):
             prompt = load_prompt(KARMA_DOWNFALL_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 175.0
                 max_words_per_minute = 205.0
-        elif (gen_method == "suspense_mystery"
-                or tone_lower in ("suspense_mystery", "suspense", "mystery", "dark_secret", "investigation")):
+        elif gen_method == "suspense_mystery" or tone_lower in (
+            "suspense_mystery",
+            "suspense",
+            "mystery",
+            "dark_secret",
+            "investigation",
+        ):
             prompt = load_prompt(SUSPENSE_MYSTERY_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 165.0
@@ -211,7 +270,7 @@ def generate_narration(
         "You write original voiceover narration for a short-video moment. "
         "Respond ONLY with a JSON object in the exact schema given. "
         "Do not output timestamps. Do not output any field not in the schema."
-    )
+    ) + editorial_guidance(requirements)
     base_user = prompt.render(
         requirements=requirements.model_dump_json(), candidate_json=payload_json
     )
@@ -277,12 +336,17 @@ def generate_narration(
         if collected.segments:
             last_seg = collected.segments[-1]
             last_text = last_seg.text.strip()
+            errors.extend(series_ending_errors(last_text, requirements))
             if last_text.endswith(("...", "…")):
                 errors.append(
                     f"the final segment ({last_seg.segment_id}) must be a complete sentence "
-                    "and must not trail off with ellipses (...) — provide a complete final punchline or closing line"
+                    "and must not trail off with ellipses (...) — provide a complete "
+                    "final punchline or closing line"
                 )
-            elif any(last_text.lower().endswith(w) for w in (" that", " of", " because", " which is why", " and", " with")):
+            elif any(
+                last_text.lower().endswith(w)
+                for w in (" that", " of", " because", " which is why", " and", " with")
+            ):
                 errors.append(
                     f"the final segment ({last_seg.segment_id}) ends on an unfinished half-clause "
                     f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
@@ -354,6 +418,7 @@ def generate_narration(
 
     outcome.script = script
     outcome.metadata = {
+        "editorial_policy": "match-scene-v1",
         "prompt_id": prompt.id,
         "prompt_version": prompt.version,
         "provider": provider.name,

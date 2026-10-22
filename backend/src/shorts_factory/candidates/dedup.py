@@ -16,6 +16,7 @@ The losing candidates are NOT deleted — they get
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -44,10 +45,7 @@ class DedupConfig:
 
 
 def _overlaps(a: Candidate, b: Candidate, cfg: DedupConfig) -> bool:
-    return (
-        temporal_iou(a, b) >= cfg.iou_threshold
-        or containment(a, b) >= cfg.containment_threshold
-    )
+    return temporal_iou(a, b) >= cfg.iou_threshold or containment(a, b) >= cfg.containment_threshold
 
 
 def _deterministic_strength(c: Candidate) -> tuple[float, float, float, float]:
@@ -73,10 +71,12 @@ def suppress_overlapping(
     (post-scoring). Mutates candidates in place; returns dup count.
     """
     if score_key == "final_score":
+
         def key(c: Candidate) -> tuple[float, float]:
             fs = c.final_score if c.final_score is not None else float("-inf")
             return (fs, -c.start_s)
     else:
+
         def key(c: Candidate) -> tuple[float, float, float, float]:  # type: ignore[misc]
             return _deterministic_strength(c)
 
@@ -95,7 +95,8 @@ def suppress_overlapping(
             c.rejection_reason = (
                 f"duplicate_of:{conflict.candidate_id} "
                 f"iou={temporal_iou(c, conflict):.3f} "
-                f"containment={containment(c, conflict):.3f}")
+                f"containment={containment(c, conflict):.3f}"
+            )
             dup_count += 1
     return dup_count
 
@@ -109,31 +110,148 @@ def compute_overlap_ratios(candidates: list[Candidate]) -> None:
         ratios = [
             temporal_iou(c, other)
             for other in live
-            if other.candidate_id != c.candidate_id
-            and other.status != "duplicate"
+            if other.candidate_id != c.candidate_id and other.status != "duplicate"
         ]
         c.signals.overlap_ratio = max(ratios) if ratios else 0.0
 
 
-import re
-from dataclasses import dataclass
-from typing import Any
-
-from .model import Candidate
-
-
 STOP_WORDS = {
-    "a", "about", "above", "after", "again", "against", "all", "am", "an", "and", "any", "are", "aren",
-    "as", "at", "be", "because", "been", "before", "being", "below", "between", "both", "but", "by",
-    "can", "could", "did", "do", "does", "doing", "down", "during", "each", "few", "for", "from",
-    "further", "had", "has", "have", "having", "he", "her", "here", "hers", "herself", "him", "himself",
-    "his", "how", "i", "if", "in", "into", "is", "it", "its", "itself", "just", "me", "more", "most",
-    "my", "myself", "no", "nor", "not", "now", "of", "off", "on", "once", "only", "or", "other", "our",
-    "ours", "ourselves", "out", "over", "own", "same", "she", "should", "so", "some", "such", "than",
-    "that", "the", "their", "theirs", "them", "themselves", "then", "there", "these", "they", "this",
-    "those", "through", "to", "too", "under", "until", "up", "very", "was", "we", "were", "what", "when",
-    "where", "which", "while", "who", "whom", "why", "with", "you", "your", "yours", "yourself",
-    "yourselves", "oh", "boy", "yeah", "hey", "aah", "ahh", "ooh", "uh", "um", "go", "away"
+    "a",
+    "about",
+    "above",
+    "after",
+    "again",
+    "against",
+    "all",
+    "am",
+    "an",
+    "and",
+    "any",
+    "are",
+    "aren",
+    "as",
+    "at",
+    "be",
+    "because",
+    "been",
+    "before",
+    "being",
+    "below",
+    "between",
+    "both",
+    "but",
+    "by",
+    "can",
+    "could",
+    "did",
+    "do",
+    "does",
+    "doing",
+    "down",
+    "during",
+    "each",
+    "few",
+    "for",
+    "from",
+    "further",
+    "had",
+    "has",
+    "have",
+    "having",
+    "he",
+    "her",
+    "here",
+    "hers",
+    "herself",
+    "him",
+    "himself",
+    "his",
+    "how",
+    "i",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "itself",
+    "just",
+    "me",
+    "more",
+    "most",
+    "my",
+    "myself",
+    "no",
+    "nor",
+    "not",
+    "now",
+    "of",
+    "off",
+    "on",
+    "once",
+    "only",
+    "or",
+    "other",
+    "our",
+    "ours",
+    "ourselves",
+    "out",
+    "over",
+    "own",
+    "same",
+    "she",
+    "should",
+    "so",
+    "some",
+    "such",
+    "than",
+    "that",
+    "the",
+    "their",
+    "theirs",
+    "them",
+    "themselves",
+    "then",
+    "there",
+    "these",
+    "they",
+    "this",
+    "those",
+    "through",
+    "to",
+    "too",
+    "under",
+    "until",
+    "up",
+    "very",
+    "was",
+    "we",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "why",
+    "with",
+    "you",
+    "your",
+    "yours",
+    "yourself",
+    "yourselves",
+    "oh",
+    "boy",
+    "yeah",
+    "hey",
+    "aah",
+    "ahh",
+    "ooh",
+    "uh",
+    "um",
+    "go",
+    "away",
 }
 
 
@@ -223,9 +341,12 @@ def get_existing_scene_ranges(
     exclude_short_id: str | None = None,
     current_project_id: str | None = None,
     include_ranked_candidates: bool = False,
+    include_episode_recaps: bool = False,
 ) -> list[ExistingSceneRange]:
     """Query existing created shorts, approved reviews, uploaded YouTube scenes,
     and optionally ranked/selected candidates from other projects for a source.
+    Episode-wide recap candidates are excluded from clip-scene comparisons:
+    their macro window would otherwise overlap every usable moment.
     Matches across projects using source_sha256 (or source_id) so that if the same video
     was imported into multiple projects, previously created/approved/uploaded scenes are detected.
     """
@@ -242,6 +363,8 @@ def get_existing_scene_ranges(
                 resolved_sha256 = str(row["sha256"])
 
         clauses = ["(s.status NOT IN ('failed', 'cancelled') OR yu.status = 'uploaded')"]
+        if not include_episode_recaps:
+            clauses.append("c.generation_method != 'episode_recap'")
         params: list[Any] = []
 
         if resolved_sha256 and source_id:
@@ -359,6 +482,31 @@ def get_existing_scene_ranges(
     return result
 
 
+def existing_episode_recap(
+    db: Any, *, source_id: str, source_sha256: str | None, language: str,
+) -> str | None:
+    """Return an existing active/published recap for this source and language."""
+    source_clause = "(s.source_id = ? OR sv.sha256 = ?)" if source_sha256 else "s.source_id = ?"
+    params: tuple[str, ...] = (
+        (source_id, source_sha256, language[:2].lower())
+        if source_sha256 else (source_id, language[:2].lower())
+    )
+    with db.connect() as conn:
+        row = conn.execute(
+            f"SELECT s.id FROM shorts s "
+            "JOIN candidates c ON c.id = s.candidate_id "
+            "JOIN source_videos sv ON sv.id = s.source_id "
+            "LEFT JOIN youtube_upload yu ON yu.short_id = s.id AND yu.status = 'uploaded' "
+            f"WHERE {source_clause} AND c.generation_method = 'episode_recap' "
+            "AND (s.status NOT IN ('failed', 'cancelled') OR yu.status = 'uploaded') "
+            "AND lower(substr(COALESCE(json_extract(s.requirements_json, '$.output_language'), "
+            "json_extract(s.requirements_json, '$.language'), 'en'), 1, 2)) = ? "
+            "LIMIT 1",
+            params,
+        ).fetchone()
+    return str(row["id"]) if row else None
+
+
 def check_candidate_scene_overlap(
     cand_start_s: float,
     cand_end_s: float,
@@ -367,7 +515,7 @@ def check_candidate_scene_overlap(
     cand_text: str = "",
     text_threshold: float = 0.50,
 ) -> tuple[bool, ExistingSceneRange | None, float]:
-    """Check if [cand_start_s, cand_end_s] overlaps >= threshold OR dialogue text matches >= text_threshold with any existing scene."""
+    """Check temporal overlap or dialogue similarity against existing scenes."""
     for scene in existing_scenes:
         overlaps, metric = candidate_overlaps_scene(
             cand_start_s,
@@ -391,7 +539,8 @@ def suppress_previously_created_candidates(
     text_threshold: float = 0.50,
 ) -> int:
     """Marks any candidate overlapping >= threshold temporally or >= text_threshold in dialogue text
-    with an existing scene as status='duplicate' with a clear rejection_reason. Mutates candidates in place.
+    with an existing scene as status='duplicate' with a clear rejection_reason.
+    Mutates candidates in place.
     """
     if not existing_scenes:
         return 0

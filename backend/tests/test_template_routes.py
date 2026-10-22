@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -63,8 +62,10 @@ def test_upload_and_manage_template(mock_alpha, env):
         audio=None,
     )
 
-    with patch("shorts_factory.media.ffmpeg.FFmpegService.probe", return_value=mock_info), \
-         patch("shorts_factory.media.ffmpeg.FFmpegService.run") as mock_run:
+    with (
+        patch("shorts_factory.media.ffmpeg.FFmpegService.probe", return_value=mock_info),
+        patch("shorts_factory.media.ffmpeg.FFmpegService.run"),
+    ):
         # 1. Upload
         file_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
         files = {"file": ("my_frame.png", file_bytes, "image/png")}
@@ -152,3 +153,41 @@ def test_pipeline_template_resolution(tmp_path: Path) -> None:
     assert loaded.name == "Test Frame"
     assert loaded.has_alpha is True
 
+
+@pytest.mark.parametrize("extension", ["png", "mp4"])
+def test_real_template_upload_generates_playable_thumbnail(env, tmp_path, extension):
+    import shutil
+
+    from shorts_factory.media.ffmpeg import FFmpegService
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg/ffprobe required")
+    client, settings = env
+    source = tmp_path / f"frame.{extension}"
+    ffmpeg = FFmpegService.from_settings(settings)
+    ending = ["-frames:v", "1"] if extension == "png" else ["-t", "0.2"]
+    ffmpeg.run(
+        ffmpeg.ffmpeg_path,
+        [
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=1080x1920",
+            *ending,
+            "-threads",
+            "1",
+            str(source),
+        ],
+        timeout_s=30.0,
+    )
+    with source.open("rb") as video:
+        res = client.post("/templates/upload", files={"file": (source.name, video)})
+    assert res.status_code == 200, res.text
+    thumbnail = client.get(res.json()["thumbnail_url"])
+    assert thumbnail.status_code == 200
+    output = tmp_path / "downloaded.png"
+    output.write_bytes(thumbnail.content)
+    info = ffmpeg.probe(output)
+    assert info.video.width == 270
+    assert info.video.height == 480

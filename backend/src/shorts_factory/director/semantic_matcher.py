@@ -10,6 +10,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from ..candidates.requirements import normalize_timeline_cuts
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument
 from ..narration.model import NarrationScript
@@ -24,19 +25,110 @@ from .model import (
 if TYPE_CHECKING:
     from ..candidates.model import Candidate
 
-_STOP_WORDS = frozenset({
-    "a", "an", "the", "and", "or", "but", "if", "then", "so", "as", "at", "by",
-    "for", "in", "of", "on", "to", "with", "is", "was", "were", "are", "be",
-    "been", "being", "have", "has", "had", "do", "does", "did", "this", "that",
-    "these", "those", "he", "she", "it", "they", "him", "her", "his", "its",
-    "their", "them", "what", "which", "who", "when", "where", "why", "how",
-    "just", "all", "each", "every", "both", "few", "more", "most", "some",
-    "such", "no", "nor", "not", "only", "own", "same", "than", "too", "very",
-    "can", "will", "would", "should", "could",
-    # Hindi common stop words
-    "के", "है", "हैं", "था", "थी", "थे", "का", "की", "को", "में", "पर", "से",
-    "और", "भी", "तो", "ने", "एक", "यह", "वह", "जो", "कर", "दिया", "लिया",
-})
+_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "but",
+        "if",
+        "then",
+        "so",
+        "as",
+        "at",
+        "by",
+        "for",
+        "in",
+        "of",
+        "on",
+        "to",
+        "with",
+        "is",
+        "was",
+        "were",
+        "are",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "this",
+        "that",
+        "these",
+        "those",
+        "he",
+        "she",
+        "it",
+        "they",
+        "him",
+        "her",
+        "his",
+        "its",
+        "their",
+        "them",
+        "what",
+        "which",
+        "who",
+        "when",
+        "where",
+        "why",
+        "how",
+        "just",
+        "all",
+        "each",
+        "every",
+        "both",
+        "few",
+        "more",
+        "most",
+        "some",
+        "such",
+        "no",
+        "nor",
+        "not",
+        "only",
+        "own",
+        "same",
+        "than",
+        "too",
+        "very",
+        "can",
+        "will",
+        "would",
+        "should",
+        "could",
+        # Hindi common stop words
+        "के",
+        "है",
+        "हैं",
+        "था",
+        "थी",
+        "थे",
+        "का",
+        "की",
+        "को",
+        "में",
+        "पर",
+        "से",
+        "और",
+        "भी",
+        "तो",
+        "ने",
+        "एक",
+        "यह",
+        "वह",
+        "जो",
+        "कर",
+        "दिया",
+        "लिया",
+    }
+)
 
 _WORD_RE = re.compile(r"\b[\w\u0900-\u097F]+\b")
 
@@ -87,15 +179,38 @@ def build_semantic_recap_director_plan(
     if not segments:
         raise ValueError("Narration script has no segments to match")
 
+    cuts = normalize_timeline_cuts(candidate.generation_config.get("timeline_cuts", []))
+    allowed_ranges = [(candidate.start_s, candidate.end_s)]
+    for cut in cuts:
+        remaining = []
+        for left, right in allowed_ranges:
+            if cut.end_s <= left or cut.start_s >= right:
+                remaining.append((left, right))
+            else:
+                if left < cut.start_s:
+                    remaining.append((left, cut.start_s))
+                if cut.end_s < right:
+                    remaining.append((cut.end_s, right))
+        allowed_ranges = remaining
+
     total_duration_s = sum(
-        max(1.0, (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0)) - (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0)))
-        if (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0)) > (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0))
+        max(
+            1.0,
+            (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0))
+            - (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0)),
+        )
+        if (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0))
+        > (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0))
         else 5.0
         for seg in segments
     )
 
     t_segs = (
-        [s for s in transcript.segments if s.end >= candidate.start_s and s.start <= candidate.end_s]
+        [
+            s
+            for s in transcript.segments
+            if s.end >= candidate.start_s and s.start <= candidate.end_s
+        ]
         if transcript and transcript.segments
         else []
     )
@@ -114,11 +229,13 @@ def build_semantic_recap_director_plan(
         st_s = getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0)
         en_s = getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0)
         shot_dur = (
-            round(en_s - st_s, 3)
-            if en_s > st_s
-            else round(candidate.duration_s / num_segs, 3)
+            round(en_s - st_s, 3) if en_s > st_s else round(candidate.duration_s / num_segs, 3)
         )
         shot_dur = max(2.0, shot_dur)
+        eligible = [(left, right) for left, right in allowed_ranges
+                    if right - left >= shot_dur]
+        if not eligible:
+            raise ValueError("no unexcluded source interval can fit a narration shot")
 
         # 1. Fallback time: proportional chronological slice across the episode
         prop_ratio = i / max(1, num_segs - 1)
@@ -151,7 +268,7 @@ def build_semantic_recap_director_plan(
                     best_score = score
                     best_t_start = ts.start
 
-        # 2b. Match against VLM Visual Scene Summaries (enables visual action matching without dialogue)
+        # Match visual scene summaries, including action without dialogue.
         if seg_tokens and vlm_scenes:
             for vsc in vlm_scenes:
                 visual_text = f"{vsc.visual_summary} {' '.join(vsc.characters)} {vsc.visual_mood}"
@@ -164,7 +281,9 @@ def build_semantic_recap_director_plan(
 
                 v_jaccard = v_intersection / len(seg_tokens | v_tokens)
                 v_chrono_bonus = 1.30 if vsc.start_s >= cursor_source_s - 5.0 else 0.70
-                v_dist_penalty = max(0.25, 1.0 - (abs(vsc.start_s - fallback_target_s) / total_window))
+                v_dist_penalty = max(
+                    0.25, 1.0 - (abs(vsc.start_s - fallback_target_s) / total_window)
+                )
                 # Visual hook bonus for hook segment
                 hook_bonus = 1.20 if (seg.role == "hook" and vsc.is_visual_hook) else 1.0
                 v_score = v_jaccard * v_chrono_bonus * v_dist_penalty * hook_bonus * 1.15
@@ -174,14 +293,18 @@ def build_semantic_recap_director_plan(
                     best_t_start = vsc.start_s
 
         # Select target start timestamp (semantic match if score > 0.05 else proportional fallback)
-        raw_start_s = best_t_start if (best_t_start is not None and best_score >= 0.05) else fallback_target_s
+        raw_start_s = (
+            best_t_start if (best_t_start is not None and best_score >= 0.05) else fallback_target_s
+        )
 
         # 3. Snap to nearest camera scene cut
+        left, right = min(eligible, key=lambda interval: abs(
+            max(interval[0], min(raw_start_s, interval[1] - shot_dur)) - raw_start_s))
         snapped_start_s = _snap_to_nearest_scene(
             raw_start_s,
             scenes,
-            min_s=candidate.start_s,
-            max_s=max(candidate.start_s, candidate.end_s - shot_dur),
+            min_s=left,
+            max_s=right - shot_dur,
         )
 
         snapped_end_s = round(min(candidate.end_s, snapped_start_s + shot_dur), 3)
@@ -204,7 +327,7 @@ def build_semantic_recap_director_plan(
 
         shots.append(
             ShotPlan(
-                shot_id=f"shot_{i+1}",
+                shot_id=f"shot_{i + 1}",
                 source_start_s=snapped_start_s,
                 source_end_s=round(snapped_start_s + shot_dur, 3),
                 purpose=purpose,
@@ -212,10 +335,14 @@ def build_semantic_recap_director_plan(
                 emphasis="keyword" if purpose in (ShotPurpose.HOOK, ShotPurpose.PAYOFF) else "none",
                 transition_out="dissolve" if i == num_segs - 2 else "",
                 punch_in_scale=(
-                    1.25 if purpose is ShotPurpose.HOOK
-                    else 1.25 if purpose is ShotPurpose.PAYOFF
-                    else 1.15 if i % 2 == 1
-                    else 1.05 if purpose is ShotPurpose.ENDING
+                    1.25
+                    if purpose is ShotPurpose.HOOK
+                    else 1.25
+                    if purpose is ShotPurpose.PAYOFF
+                    else 1.15
+                    if i % 2 == 1
+                    else 1.05
+                    if purpose is ShotPurpose.ENDING
                     else 1.0
                 ),
                 rationale=f"Semantic recap visual for {seg.segment_id} ({seg.role})",

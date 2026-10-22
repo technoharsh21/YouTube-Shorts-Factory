@@ -44,7 +44,7 @@ export type GenerationConfig = {
   outro_skip_s?: number;
   timeline_cuts?: TimelineCut[];
   render_profile?: string;
-  render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background' | 'custom_template';
+  render_framing?: 'centered' | 'smart' | 'full_bleed' | 'presentation' | 'top_bottom' | 'blurred_background' | 'custom_template' | 'window_60';
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
   captions_enabled?: boolean;
   narration_voice?: string;
@@ -78,6 +78,9 @@ export type GenerationConfig = {
   bgm_track?: string;
   bgm_volume?: number;
   anti_copyright_shield?: boolean;
+  zoom_scale?: number;
+  zoom_effect?: boolean;
+  color_grade_enabled?: boolean;
 };
 
 type ProfileOption = {
@@ -139,6 +142,7 @@ const STORY_TONES: { id: string; label: string; desc: string }[] = [
 
 const FRAMING_LABELS: Record<string, string> = {
   centered: 'Centered (Fit 16:9, Blurred Background Fill)',
+  window_60: '60% Window (Cropped 60% Height, Blurred Fill)',
   smart: 'Smart (Subject-Tracked Dynamic Reframing)',
   full_bleed: 'Full Bleed (9:16 Vertical Crop / Fill)',
   presentation: 'Presentation Card (Inset Video + Deep Blur)',
@@ -157,7 +161,7 @@ const ENCODER_LABELS: Record<string, string> = {
 type FormState = ConfigOptions['defaults'];
 
 const DEFAULT_FORM: FormState = {
-  min_duration_s: 15,
+  min_duration_s: 30,
   max_duration_s: 60,
   intro_skip_s: 0,
   outro_skip_s: 0,
@@ -197,6 +201,9 @@ const DEFAULT_FORM: FormState = {
   bgm_track: '',
   bgm_volume: 0.12,
   anti_copyright_shield: true,
+  zoom_scale: 1,
+  zoom_effect: false,
+  color_grade_enabled: false,
 };
 
 export function useGenerationOptions() {
@@ -282,6 +289,12 @@ export function buildConfig(
     cfg.bgm_volume = form.bgm_volume;
   if (form.anti_copyright_shield !== d.anti_copyright_shield)
     cfg.anti_copyright_shield = form.anti_copyright_shield;
+  if (form.zoom_scale !== d.zoom_scale)
+    cfg.zoom_scale = form.zoom_scale;
+  if (form.zoom_effect !== d.zoom_effect)
+    cfg.zoom_effect = form.zoom_effect;
+  if (form.color_grade_enabled !== d.color_grade_enabled)
+    cfg.color_grade_enabled = form.color_grade_enabled;
   // Drop undefined keys (e.g. preset cleared back to "server default").
   for (const k of Object.keys(cfg) as (keyof GenerationConfig)[]) {
     if (cfg[k] === undefined) delete cfg[k];
@@ -338,6 +351,7 @@ export function FramingPreview({
   templateThumbnail?: string;
 }) {
   const isCentered = framing === 'centered' || framing === 'blurred_background';
+  const isWindow60 = framing === 'window_60';
   const isSmart = framing === 'smart';
   const isFullBleed = framing === 'full_bleed';
   const isPresentation = framing === 'presentation' || framing === 'card';
@@ -412,7 +426,7 @@ export function FramingPreview({
           padding: '1px 2px',
         }}
       >
-        {isFullBleed ? '9:16 Full Bleed' : isTopBottom ? 'Blurred Bottom' : isPresentation ? 'Blurred Canvas' : isCustomTemplate ? 'Custom Template' : 'Blurred Fill'}
+        {isFullBleed ? '9:16 Full Bleed' : isWindow60 ? '60% Cropped Window' : isTopBottom ? 'Blurred Bottom' : isPresentation ? 'Blurred Canvas' : isCustomTemplate ? 'Custom Template' : 'Blurred Fill'}
       </div>
 
       {/* Center Video Content */}
@@ -520,6 +534,32 @@ export function FramingPreview({
         >
           <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff' }}>Inset Card</span>
           <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>94% Width</span>
+        </div>
+      )}
+
+      {isWindow60 && (
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: 117, // 60% of 195 height
+            background: 'linear-gradient(135deg, #0284c7 0%, #2563eb 100%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 3,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.6)',
+            borderTop: '1.5px solid rgba(255,255,255,0.4)',
+            borderBottom: '1.5px solid rgba(255,255,255,0.4)',
+          }}
+        >
+          <span style={{ fontSize: 8.5, fontWeight: 800, color: '#ffffff', textShadow: '0 1px 2px #000' }}>
+            60% Video Window
+          </span>
+          <span style={{ fontSize: 7, color: 'rgba(255,255,255,0.9)' }}>
+            Cropped & Centered
+          </span>
         </div>
       )}
 
@@ -1235,6 +1275,8 @@ export function GenerateConfigFields({
                   >
                     {k === 'centered'
                       ? 'Centered Blur'
+                      : k === 'window_60'
+                      ? '🖼️ 60% Window'
                       : k === 'smart'
                       ? 'Smart Reframe'
                       : k === 'full_bleed'
@@ -1249,6 +1291,7 @@ export function GenerateConfigFields({
               </div>
               <div className="hint" style={{ marginTop: 2 }}>
                 {form.render_framing === 'centered' && 'Original 16:9 widescreen video centered with gaussian-blurred background fill (same layout as episode recap).'}
+                {form.render_framing === 'window_60' && 'Video covers 60% of canvas height (1152px cropped to fill), with blurred background fill in top and bottom safe zones.'}
                 {form.render_framing === 'smart' && 'AI/Vision subject-tracking dynamic framing.'}
                 {form.render_framing === 'full_bleed' && '9:16 full-bleed crop filling the entire canvas without letterboxing.'}
                 {form.render_framing === 'presentation' && 'Presentation card layout with 94% width inset video and deep background blur.'}
@@ -1679,21 +1722,52 @@ export function GenerateConfigFields({
             </div>
           </div>
 
-          {/* Anti-Copyright Dialogue Shield */}
+          {/* Anti-Copyright Dialogue Shield & Video Signature Mitigation */}
           {showShield && (
-            <div className="field" style={{ marginTop: 10, padding: '10px 12px', background: 'var(--panel-2)', borderRadius: 6, border: '1px solid var(--border)' }}>
+            <div className="field" style={{ marginTop: 10, padding: '12px 14px', background: 'var(--panel-2)', borderRadius: 6, border: '1px solid var(--border)' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontWeight: 600 }}>
                 <input
                   type="checkbox"
                   checked={form.anti_copyright_shield ?? true}
                   onChange={(e) => set('anti_copyright_shield', e.target.checked)}
                 />
-                🛡️ Anti-Copyright Dialogue Shield (Default ON)
+                🎚️ Dialogue Audio Processing (Default ON)
               </label>
               <div className="hint" style={{ marginTop: 4 }}>
                 {form.anti_copyright_shield ?? true
-                  ? 'ACTIVE: Isolates character dialogue frequency band, suppresses original soundtrack/OST, and shifts acoustic fingerprint to prevent YouTube Content ID claims.'
-                  : 'DISABLED: Raw original source audio is passed through without voice bandpass or acoustic fingerprint shifting.'}
+                  ? form.narration_preference === 'original_audio'
+                    ? 'ACTIVE: Applies a 180Hz–4kHz dialogue bandpass and a slight synchronized playback-speed adjustment.'
+                    : 'ACTIVE: Applies a dialogue bandpass and a slight tempo adjustment to the source-audio bed.'
+                  : 'DISABLED: Source audio is mixed without the dialogue bandpass or tempo processing.'}
+              </div>
+
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.9rem', fontWeight: 500 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.zoom_effect || (form.zoom_scale && form.zoom_scale > 1.0))}
+                    onChange={(e) => {
+                      set('zoom_effect', e.target.checked);
+                      set('zoom_scale', e.target.checked ? 1.06 : 1.0);
+                    }}
+                  />
+                  🔍 Center Zoom Effect (106% micro-crop)
+                </label>
+                <div className="hint" style={{ fontSize: '0.8rem', marginLeft: 24, marginTop: -2 }}>
+                  Punches in by 106% on centered and framed footage for a closer composition.
+                </div>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.9rem', fontWeight: 500 }}>
+                  <input
+                    type="checkbox"
+                    checked={form.color_grade_enabled ?? false}
+                    onChange={(e) => set('color_grade_enabled', e.target.checked)}
+                  />
+                  🎨 Vibrant Color Grade (+5% Contrast & Saturation)
+                </label>
+                <div className="hint" style={{ fontSize: '0.8rem', marginLeft: 24, marginTop: -2 }}>
+                  Boosts contrast (+5%) and saturation (+5%) for crisp, punchy mobile visuals.
+                </div>
               </div>
             </div>
           )}

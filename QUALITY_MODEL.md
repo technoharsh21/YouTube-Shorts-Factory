@@ -1,5 +1,15 @@
 # Quality Model
 
+## Generation correctness gates (2026-10-21)
+
+Separate editorial quality from verified mechanics. Require schema-validated hook
+options with provenance, nonduplicate pack allocation with explicit shortages,
+atomic pack/queue writes, cut-safe montage windows, speed-scaled caption timing,
+isolated artifact versions and ordered grounded series context. `match-scene-v1`
+avoids mandatory roasting/loop endings. Passing tests does not establish voice
+naturalness, perfect semantic shot matching or retention performance; review
+representative output separately. See `docs/AUDIT_FIX_PROGRESS.md` for evidence.
+
 Quality must not be represented by one unexplained LLM score.
 
 ## Signals
@@ -223,4 +233,3 @@ approved version.
 - **Infinite Loop Continuity Gate**: The final segment (`ending`) must conclude on an open grammatical bridge that connects into the opening Hook upon video replay, driving Average Percentage Viewed (APV) > 100%.
 - **Staggered Multi-Tier Punch-In Gate**: Semantic shots must stagger punch-ins (`1.25x` on Hook and Payoff beats, `1.15x` on alternating action shots, `1.05x` on ending replay loop) to reset viewer visual adaptation every 2.0–2.8 seconds.
 - **Dynamic Sidechain Ducking Gate**: When dramatic audio is active, sidechain ducking must maintain a `6.0:1` compression ratio with `12ms` attack time, ensuring crisp voiceover clarity over intense orchestral/cinematic BGM beds.
-

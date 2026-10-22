@@ -36,13 +36,16 @@ def test_render_config_watermark_defaults_and_fingerprint() -> None:
 
     # Fingerprint must be different and deterministic
     assert fp_wm != fp_base
-    assert fp_wm == RenderConfig(
-        watermark_path="storage/branding/logo.png",
-        watermark_opacity=0.5,
-        watermark_x=60,
-        watermark_y=130,
-        watermark_w=140,
-    ).fingerprint()
+    assert (
+        fp_wm
+        == RenderConfig(
+            watermark_path="storage/branding/logo.png",
+            watermark_opacity=0.5,
+            watermark_x=60,
+            watermark_y=130,
+            watermark_w=140,
+        ).fingerprint()
+    )
 
 
 def test_filter_graph_without_watermark_is_byte_identical() -> None:
@@ -79,10 +82,14 @@ def test_filter_graph_with_watermark_and_subtitles() -> None:
     )
     sub_filter = "ass=filename='subtitles.ass'"
     graph = build_filter_graph(
-        cfg, LayoutName.CENTERED, subtitle_filter=sub_filter, watermark_idx=2)
+        cfg, LayoutName.CENTERED, subtitle_filter=sub_filter, watermark_idx=2
+    )
     assert "[2:v]scale=140:-2,format=rgba,colorchannelmixer=aa=0.75[wm]" in graph
     # Watermark overlay must be applied and then piped into subtitle filter before yuv420p
-    assert "[v_base][wm]overlay=60:130:repeatlast=1:format=auto,ass=filename='subtitles.ass',format=yuv420p[v]" in graph
+    assert (
+        "[v_base][wm]overlay=60:130:repeatlast=1:format=auto,ass=filename='subtitles.ass',format=yuv420p[v]"
+        in graph
+    )
 
 
 def test_generation_config_watermark_apply_to_settings() -> None:
@@ -156,15 +163,29 @@ def test_branding_logo_api_endpoints(tmp_path: Path) -> None:
 
         # Upload a JPG — verify FFmpeg converts it cleanly to PNG format on disk
         from shorts_factory.media.ffmpeg import FFmpegService
+
         jpg_tmp = tmp_path / "test_upload.jpg"
         ffmpeg_inst = FFmpegService()
-        ffmpeg_inst.run(ffmpeg_inst.ffmpeg_path, [
-            "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64",
-            "-frames:v", "1", "-update", "1",
-            str(jpg_tmp),
-        ], 10.0)
+        ffmpeg_inst.run(
+            ffmpeg_inst.ffmpeg_path,
+            [
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=64x64",
+                "-frames:v",
+                "1",
+                "-update",
+                "1",
+                str(jpg_tmp),
+            ],
+            10.0,
+        )
         with open(jpg_tmp, "rb") as f:
-            res_jpg = client.post("/branding/logo", files={"file": ("test_upload.jpg", f, "image/jpeg")})
+            res_jpg = client.post(
+                "/branding/logo", files={"file": ("test_upload.jpg", f, "image/jpeg")}
+            )
         assert res_jpg.status_code == 200
         assert test_logo.is_file()
         # Header must be PNG magic bytes
@@ -179,20 +200,45 @@ def test_render_vertical_with_watermark_executes_successfully(tmp_path: Path) ->
 
     # 1. Create a dummy source video (16:9, 1280x720, 1 sec)
     src_video = tmp_path / "src.mp4"
-    ffmpeg.run(ffmpeg.ffmpeg_path, [
-        "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=30",
-        "-t", "1.0", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        str(src_video),
-    ], 30.0)
+    ffmpeg.run(
+        ffmpeg.ffmpeg_path,
+        [
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=1280x720:rate=30",
+            "-t",
+            "1.0",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(src_video),
+        ],
+        30.0,
+    )
 
     # 2. Create a test logo image (300x100)
     logo_img = tmp_path / "test_logo.png"
-    ffmpeg.run(ffmpeg.ffmpeg_path, [
-        "-y", "-f", "lavfi", "-i", "color=c=black@0.0:s=300x100,format=rgba",
-        "-vf", "drawtext=text='HARSH GAMING':fontcolor=white:fontsize=28:x=10:y=10",
-        "-frames:v", "1", "-update", "1",
-        str(logo_img),
-    ], 30.0)
+    ffmpeg.run(
+        ffmpeg.ffmpeg_path,
+        [
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black@0.0:s=300x100,format=rgba",
+            "-vf",
+            "drawtext=text='HARSH GAMING':fontcolor=white:fontsize=28:x=10:y=10",
+            "-frames:v",
+            "1",
+            "-update",
+            "1",
+            str(logo_img),
+        ],
+        30.0,
+    )
 
     out_mp4 = tmp_path / "out_watermarked.mp4"
     cfg = RenderConfig(
@@ -279,6 +325,7 @@ def test_branding_logo_position_persistence(tmp_path: Path) -> None:
         cfg_file = branding_dir / "branding.json"
         assert cfg_file.is_file()
         import json
+
         saved = json.loads(cfg_file.read_text())
         assert saved["x"] == 880
         assert saved["y"] == 200
@@ -325,6 +372,3 @@ def test_generation_config_watermark_in_pipeline() -> None:
     cfg2 = _generation_config(short_with_meta_gen)
     assert cfg2.get("watermark_x") == 450
     assert cfg2.get("watermark_y") == 800
-
-
-

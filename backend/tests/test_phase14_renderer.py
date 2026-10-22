@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 from shorts_factory.config import Settings
-from shorts_factory.media.ffmpeg import FFmpegService
+from shorts_factory.media.ffmpeg import FFmpegError, FFmpegService
 from shorts_factory.render.layouts import build_filter_graph, layout_requires_plan
 from shorts_factory.render.preview import (
     PREVIEW_CRF,
@@ -56,14 +56,17 @@ from shorts_factory.render.vertical import (
 class _FakeFFmpeg(FFmpegService):
     """FFmpegService whose encoder listing is canned; `probed` records calls."""
 
-    def __init__(self, *, has_nvenc: bool) -> None:
+    def __init__(self, *, has_nvenc: bool, has_cuda: bool = True) -> None:
         super().__init__(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe")
         self._has_nvenc = has_nvenc
+        self._has_cuda = has_cuda
         self.probed = False
 
     def run(self, exe: str, args: list[str],
             timeout_s: float) -> subprocess.CompletedProcess[str]:
         self.probed = True
+        if "-encoders" not in args and not self._has_cuda:
+            raise FFmpegError("Cannot load libcuda.so.1")
         lines = ["Encoders:", " V....D libx264                (libx264)"]
         if self._has_nvenc:
             lines.append(" V....D h264_nvenc              NVIDIA NVENC H.264")
@@ -241,6 +244,29 @@ def test_auto_falls_back_to_cpu_with_recorded_note() -> None:
 def test_auto_uses_nvenc_when_available() -> None:
     fake = _FakeFFmpeg(has_nvenc=True)
     assert resolve_encoder(EncoderPolicy.AUTO, fake) == ("nvenc", None)
+
+
+def test_encoder_listed_but_cuda_missing_falls_back_only_in_auto() -> None:
+    fake = _FakeFFmpeg(has_nvenc=True, has_cuda=False)
+    assert fake.encoder_available("h264_nvenc")
+    encoder, note = resolve_encoder(EncoderPolicy.AUTO, fake)
+    assert encoder == "cpu"
+    assert note is not None and "gpu_unavailable" in note
+    with pytest.raises(RenderProfileError, match="CUDA/NVENC cannot initialize"):
+        resolve_encoder(EncoderPolicy.NVENC, fake)
+
+
+def test_real_encoder_probe_runs_without_creating_media() -> None:
+    import shutil
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    service = FFmpegService()
+    # Builds that list NVENC without an NVIDIA driver must not select it.
+    encoder, note = resolve_encoder(EncoderPolicy.AUTO, service)
+    if not service.nvenc_usable():
+        assert encoder == "cpu"
+        assert note is not None
 
 
 def test_encoder_available_parses_listing_by_field() -> None:
@@ -423,3 +449,16 @@ def test_pipeline_fingerprint_includes_profile_only_for_named_presets(
                                    enabled=False))
     assert PRESETS["default_shorts"].identity_payload() != \
         same_knobs.identity_payload()
+
+
+def test_window_60_filter_graph() -> None:
+    from shorts_factory.render.layouts import build_filter_graph
+    from shorts_factory.render.vertical import RenderConfig
+
+    cfg = RenderConfig(width=1080, height=1920, fps=30)
+    graph = build_filter_graph(cfg, LayoutName.WINDOW_60, None, None)
+    # Check that it scales to cover 1152 height (60% of 1920) and overlays at y=384
+    assert "scale=1080:1152:force_original_aspect_ratio=increase" in graph
+    assert "crop=1080:1152" in graph
+    assert "overlay=0:384" in graph
+    assert "gblur=sigma=20.0" in graph

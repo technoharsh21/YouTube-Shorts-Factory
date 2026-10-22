@@ -99,41 +99,41 @@ class YouTubeClient(Protocol):
     Google. ``access_token`` is an explicit argument on every call — the
     client holds no credentials between calls."""
 
-    def exchange_code(self, code: str, redirect_uri: str) -> TokenSet:
-        ...
+    def exchange_code(self, code: str, redirect_uri: str) -> TokenSet: ...
 
-    def refresh(self, refresh_token: str) -> TokenSet:
-        ...
+    def refresh(self, refresh_token: str) -> TokenSet: ...
 
-    def revoke(self, token: str) -> None:
-        ...
+    def revoke(self, token: str) -> None: ...
 
-    def list_my_channel(self, access_token: str) -> ChannelInfo:
-        ...
+    def list_my_channel(self, access_token: str) -> ChannelInfo: ...
 
     def start_resumable_upload(
         self, access_token: str, body: dict[str, Any], total_bytes: int
-    ) -> str:
-        ...
+    ) -> str: ...
 
     def upload_chunk(
-        self, access_token: str, session_uri: str, data: bytes,
-        start: int, total: int,
-    ) -> ChunkResult:
-        ...
+        self,
+        access_token: str,
+        session_uri: str,
+        data: bytes,
+        start: int,
+        total: int,
+    ) -> ChunkResult: ...
 
     def query_resumable(
         self, access_token: str, session_uri: str, total_bytes: int
-    ) -> ResumableStatus:
-        ...
+    ) -> ResumableStatus: ...
 
     def set_thumbnail(
         self, access_token: str, video_id: str, image_bytes: bytes
-    ) -> ThumbnailResult:
-        ...
+    ) -> ThumbnailResult: ...
 
     def update_status(
-        self, access_token: str, video_id: str, *, privacy_status: str,
+        self,
+        access_token: str,
+        video_id: str,
+        *,
+        privacy_status: str,
         publish_at: str | None = None,
     ) -> VideoStatus:
         """``videos.update`` with ``part=status`` (50 quota units).
@@ -147,16 +147,12 @@ class YouTubeClient(Protocol):
         """
         ...
 
-    def get_video_status(
-        self, access_token: str, video_id: str
-    ) -> VideoStatus:
+    def get_video_status(self, access_token: str, video_id: str) -> VideoStatus:
         """``videos.list part=status&id=…`` (1 quota unit) — used to VERIFY
         that YouTube itself published a scheduled video."""
         ...
 
-    def list_my_playlists(
-        self, access_token: str
-    ) -> list[dict[str, Any]]:
+    def list_my_playlists(self, access_token: str) -> list[dict[str, Any]]:
         """List authenticated user's YouTube playlists."""
         ...
 
@@ -166,12 +162,9 @@ class YouTubeClient(Protocol):
         """Add a video to a specific playlist."""
         ...
 
-    def post_comment_thread(
-        self, access_token: str, video_id: str, text: str
-    ) -> dict[str, Any]:
-        """Insert a top-level comment thread on a video via commentThreads.insert (50 quota units)."""
+    def post_comment_thread(self, access_token: str, video_id: str, text: str) -> dict[str, Any]:
+        """Insert a top-level comment via commentThreads.insert (50 quota units)."""
         ...
-
 
 
 def _redact_url(url: str) -> str:
@@ -269,8 +262,7 @@ class GoogleYouTubeClient:
         it as HTTPError, so we catch and return it as a normal status.
         ``ok_extra`` adds per-endpoint acceptable codes.
         """
-        req = urllib.request.Request(
-            url, data=body, method=method, headers=headers)
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
                 return resp.status, resp.headers, resp.read()
@@ -279,14 +271,15 @@ class GoogleYouTubeClient:
                 return exc.code, exc.headers, exc.read()
             kind, detail = _classify_http_error(exc)
             raise YouTubeApiError(
-                f"YouTube API {exc.code} {_redact_url(exc.url)}: {detail}",
-                kind=kind) from exc
+                f"YouTube API {exc.code} {_redact_url(exc.url)}: {detail}", kind=kind
+            ) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise YouTubeApiError(
                 f"network error calling {_redact_url(url)}:"
                 f" {type(exc).__name__}:"
                 f" {sanitize_error_message(str(exc))}",
-                kind="network") from exc
+                kind="network",
+            ) from exc
 
     @staticmethod
     def _auth_headers(access_token: str) -> dict[str, str]:
@@ -301,14 +294,16 @@ class GoogleYouTubeClient:
     def list_my_channel(self, access_token: str) -> ChannelInfo:
         headers = self._auth_headers(access_token)
         status, _, payload = self._raw(
-            f"{API_BASE}/channels?part=snippet&mine=true",
-            method="GET", headers=headers)
+            f"{API_BASE}/channels?part=snippet&mine=true", method="GET", headers=headers
+        )
         data = json.loads(payload.decode("utf-8")) if payload else {}
         items = data.get("items") or []
         if not items:
             raise YouTubeApiError(
-                "No YouTube channel found for this Google account. Please open youtube.com and create a channel first, then reconnect.",
-                kind="permission")
+                "No YouTube channel found for this Google account. Please open youtube.com "
+                "and create a channel first, then reconnect.",
+                kind="permission",
+            )
         first = items[0]
         snippet = first.get("snippet", {})
         thumbs = snippet.get("thumbnails") or {}
@@ -329,13 +324,16 @@ class GoogleYouTubeClient:
         payload = json.dumps(body).encode("utf-8")
         status, resp_headers, _ = self._raw(
             f"{UPLOAD_BASE}/videos?uploadType=resumable&part=snippet,status",
-            method="POST", headers=headers, body=payload,
-            ok_extra=frozenset({200}))
+            method="POST",
+            headers=headers,
+            body=payload,
+            ok_extra=frozenset({200}),
+        )
         location = resp_headers.get("Location")
         if status != 200 or not location:
             raise YouTubeApiError(
-                "resumable session start returned no Location header",
-                kind="youtube_server")
+                "resumable session start returned no Location header", kind="youtube_server"
+            )
         return str(location)
 
     def upload_chunk(
@@ -351,20 +349,23 @@ class GoogleYouTubeClient:
         end = start + len(data) - 1
         headers["Content-Range"] = f"bytes {start}-{end}/{total}"
         status, resp_headers, payload = self._raw(
-            session_uri, method="PUT", headers=headers, body=data,
-            ok_extra=frozenset({200, 201, 308}))
+            session_uri,
+            method="PUT",
+            headers=headers,
+            body=data,
+            ok_extra=frozenset({200, 201, 308}),
+        )
         if status in (200, 201):
             video = json.loads(payload.decode("utf-8")) if payload else {}
             return ChunkResult(done=True, bytes_received=total, video=video)
         if status == 308:
             return ChunkResult(
-                done=False,
-                bytes_received=_range_end(resp_headers.get("Range")),
-                video=None)
+                done=False, bytes_received=_range_end(resp_headers.get("Range")), video=None
+            )
         # Unreachable via _raw, but keep the shape honest.
         raise YouTubeApiError(
-            f"unexpected status {status} on chunk upload",
-            kind="upload_interrupted")
+            f"unexpected status {status} on chunk upload", kind="upload_interrupted"
+        )
 
     def query_resumable(
         self, access_token: str, session_uri: str, total_bytes: int
@@ -374,20 +375,22 @@ class GoogleYouTubeClient:
         headers = self._auth_headers(access_token)
         headers["Content-Range"] = f"bytes */{total_bytes}"
         status, resp_headers, payload = self._raw(
-            session_uri, method="PUT", headers=headers, body=b"",
-            ok_extra=frozenset({200, 201, 304, 308}))
+            session_uri,
+            method="PUT",
+            headers=headers,
+            body=b"",
+            ok_extra=frozenset({200, 201, 304, 308}),
+        )
         if status in (200, 201):
             video = json.loads(payload.decode("utf-8")) if payload else {}
-            return ResumableStatus(
-                state="done", bytes_received=total_bytes, video=video)
+            return ResumableStatus(state="done", bytes_received=total_bytes, video=video)
         if status in (304, 308):
             return ResumableStatus(
-                state="uploading",
-                bytes_received=_range_end(resp_headers.get("Range")),
-                video=None)
+                state="uploading", bytes_received=_range_end(resp_headers.get("Range")), video=None
+            )
         raise YouTubeApiError(
-            f"unexpected status {status} on resumable status query",
-            kind="upload_interrupted")
+            f"unexpected status {status} on resumable status query", kind="upload_interrupted"
+        )
 
     def set_thumbnail(
         self, access_token: str, video_id: str, image_bytes: bytes
@@ -397,8 +400,11 @@ class GoogleYouTubeClient:
         headers["Content-Length"] = str(len(image_bytes))
         status, _, payload = self._raw(
             f"{UPLOAD_BASE}/thumbnails/set?videoId={urllib.parse.quote(video_id)}&uploadType=media",
-            method="POST", headers=headers, body=image_bytes,
-            ok_extra=frozenset({200}))
+            method="POST",
+            headers=headers,
+            body=image_bytes,
+            ok_extra=frozenset({200}),
+        )
         data = json.loads(payload.decode("utf-8")) if payload else {}
         items = data.get("items") or []
         thumb_url: str | None = None
@@ -410,14 +416,17 @@ class GoogleYouTubeClient:
                     thumb_url = str(entry["url"])
                     break
         if status != 200:
-            raise YouTubeApiError(
-                f"thumbnails.set unexpected status {status}", kind="thumbnail")
+            raise YouTubeApiError(f"thumbnails.set unexpected status {status}", kind="thumbnail")
         return ThumbnailResult(video_id=video_id, thumbnail_url=thumb_url)
 
     # ---- scheduling (Phase 9) ----
 
     def update_status(
-        self, access_token: str, video_id: str, *, privacy_status: str,
+        self,
+        access_token: str,
+        video_id: str,
+        *,
+        privacy_status: str,
         publish_at: str | None = None,
     ) -> VideoStatus:
         headers = self._auth_headers(access_token)
@@ -428,46 +437,52 @@ class GoogleYouTubeClient:
         body = {"id": video_id, "status": status_body}
         code, _, payload = self._raw(
             f"{API_BASE}/videos?part=status",
-            method="PUT", headers=headers,
+            method="PUT",
+            headers=headers,
             body=json.dumps(body).encode("utf-8"),
-            ok_extra=frozenset({200}))
+            ok_extra=frozenset({200}),
+        )
         data = json.loads(payload.decode("utf-8")) if payload else {}
-        return _video_status_from_resource(data, video_id=video_id,
-                                           code=code)
+        return _video_status_from_resource(data, video_id=video_id, code=code)
 
-    def get_video_status(
-        self, access_token: str, video_id: str
-    ) -> VideoStatus:
+    def get_video_status(self, access_token: str, video_id: str) -> VideoStatus:
         headers = self._auth_headers(access_token)
         code, _, payload = self._raw(
             f"{API_BASE}/videos?part=status&id={urllib.parse.quote(video_id)}",
-            method="GET", headers=headers, ok_extra=frozenset({200}))
+            method="GET",
+            headers=headers,
+            ok_extra=frozenset({200}),
+        )
         data = json.loads(payload.decode("utf-8")) if payload else {}
         items = data.get("items") or []
         if code == 200 and not items:
             raise YouTubeApiError(
-                f"videos.list returned no resource for {video_id}",
-                kind="invalid_metadata")
-        return _video_status_from_resource(items[0], video_id=video_id,
-                                           code=code)
+                f"videos.list returned no resource for {video_id}", kind="invalid_metadata"
+            )
+        return _video_status_from_resource(items[0], video_id=video_id, code=code)
 
     def list_my_playlists(self, access_token: str) -> list[dict[str, Any]]:
         headers = self._auth_headers(access_token)
         code, _, payload = self._raw(
             f"{API_BASE}/playlists?part=snippet,contentDetails&mine=true&maxResults=50",
-            method="GET", headers=headers, ok_extra=frozenset({200}))
+            method="GET",
+            headers=headers,
+            ok_extra=frozenset({200}),
+        )
         data = json.loads(payload.decode("utf-8")) if payload else {}
         items = data.get("items") or []
         results = []
         for it in items:
             snip = it.get("snippet", {})
             cd = it.get("contentDetails", {})
-            results.append({
-                "id": str(it.get("id", "")),
-                "title": str(snip.get("title", "")),
-                "description": str(snip.get("description", "")),
-                "item_count": int(cd.get("itemCount", 0)),
-            })
+            results.append(
+                {
+                    "id": str(it.get("id", "")),
+                    "title": str(snip.get("title", "")),
+                    "description": str(snip.get("description", "")),
+                    "item_count": int(cd.get("itemCount", 0)),
+                }
+            )
         return results
 
     def add_video_to_playlist(
@@ -475,58 +490,63 @@ class GoogleYouTubeClient:
     ) -> dict[str, Any]:
         headers = self._auth_headers(access_token)
         headers["Content-Type"] = "application/json"
-        body = json.dumps({
-            "snippet": {
-                "playlistId": playlist_id,
-                "resourceId": {
-                    "kind": "youtube#video",
-                    "videoId": video_id,
-                },
+        body = json.dumps(
+            {
+                "snippet": {
+                    "playlistId": playlist_id,
+                    "resourceId": {
+                        "kind": "youtube#video",
+                        "videoId": video_id,
+                    },
+                }
             }
-        }).encode("utf-8")
+        ).encode("utf-8")
         code, _, payload = self._raw(
             f"{API_BASE}/playlistItems?part=snippet",
-            method="POST", headers=headers, body=body,
-            ok_extra=frozenset({200, 201}))
+            method="POST",
+            headers=headers,
+            body=body,
+            ok_extra=frozenset({200, 201}),
+        )
         return json.loads(payload.decode("utf-8")) if payload else {}
 
-    def post_comment_thread(
-        self, access_token: str, video_id: str, text: str
-    ) -> dict[str, Any]:
+    def post_comment_thread(self, access_token: str, video_id: str, text: str) -> dict[str, Any]:
         """Post a top-level comment thread on a video via commentThreads.insert (50 quota units)."""
         headers = self._auth_headers(access_token)
         headers["Content-Type"] = "application/json"
-        body = json.dumps({
-            "snippet": {
-                "videoId": video_id,
-                "topLevelComment": {
-                    "snippet": {
-                        "textOriginal": text,
-                    }
-                },
+        body = json.dumps(
+            {
+                "snippet": {
+                    "videoId": video_id,
+                    "topLevelComment": {
+                        "snippet": {
+                            "textOriginal": text,
+                        }
+                    },
+                }
             }
-        }).encode("utf-8")
+        ).encode("utf-8")
         code, _, payload = self._raw(
             f"{API_BASE}/commentThreads?part=snippet",
-            method="POST", headers=headers, body=body,
-            ok_extra=frozenset({200, 201}))
+            method="POST",
+            headers=headers,
+            body=body,
+            ok_extra=frozenset({200, 201}),
+        )
         return json.loads(payload.decode("utf-8")) if payload else {}
-
 
 
 def _video_status_from_resource(
     resource: dict[str, Any], *, video_id: str, code: int
 ) -> VideoStatus:
     if code != 200:
-        raise YouTubeApiError(
-            f"videos status call unexpected status {code}",
-            kind="youtube_server")
+        raise YouTubeApiError(f"videos status call unexpected status {code}", kind="youtube_server")
     status = resource.get("status") or {}
     privacy = str(status.get("privacyStatus") or "")
     if not privacy:
         raise YouTubeApiError(
-            f"videos status for {video_id} missing privacyStatus",
-            kind="youtube_server")
+            f"videos status for {video_id} missing privacyStatus", kind="youtube_server"
+        )
     publish_at = status.get("publishAt")
     return VideoStatus(
         privacy_status=privacy,

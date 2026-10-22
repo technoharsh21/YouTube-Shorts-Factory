@@ -35,7 +35,10 @@ def infer_mood(
     if candidate_data:
         ai_eval = candidate_data.get("ai_evaluation") or {}
         reasoning = (ai_eval.get("editorial_notes") or ai_eval.get("hook_rationale") or "").lower()
-        if any(k in reasoning for k in ("tension", "danger", "secret", "threat", "suspense", "cliffhanger")):
+        if any(
+            k in reasoning
+            for k in ("tension", "danger", "secret", "threat", "suspense", "cliffhanger")
+        ):
             return "suspense"
         if any(k in reasoning for k in ("punch", "fight", "speed", "action", "chase")):
             return "action"

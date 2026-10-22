@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from shorts_factory.generation import GenerationConfig
 from shorts_factory.subtitles.ass import write_ass
@@ -196,7 +199,11 @@ def test_write_ass_custom_hook_y_and_caption_y() -> None:
         # HookBanner top_mv should be 220
         assert ",220,-1" in content
         # SeriesBadge top_mv should be 220
-        assert "Style: SeriesBadge,DejaVu Sans,38,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,-1,0,0,0,0,0,3,3,1,7,48,48,220,-1" in content
+        assert (
+            "Style: SeriesBadge,DejaVu Sans,38,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,"
+            "&H80000000&,-1,0,0,0,0,0,3,3,1,7,48,48,220,-1"
+            in content
+        )
 
 
 def test_write_ass_free_independent_hook_and_series_badge_coords() -> None:
@@ -258,9 +265,13 @@ def test_write_ass_free_independent_hook_and_series_badge_coords() -> None:
         assert r"{\an8\pos(450,300)}INDEPENDENT HOOK" in content
 
 
-
-def test_suggest_candidate_hooks_endpoint(db, settings, storage) -> None:
+@pytest.mark.parametrize("outcome", ["disabled", "valid", "invalid", "failure"])
+def test_suggest_candidate_hooks_endpoint(db, settings, storage, monkeypatch, outcome) -> None:
     from fastapi.testclient import TestClient
+
+    from shorts_factory.ai.providers import ProviderError
+    from shorts_factory.ai.router import AIRouter
+    from shorts_factory.ai.routing import AICapability, ModelProfile
     from shorts_factory.api.main import create_app
     from shorts_factory.api.routes import set_state
     from shorts_factory.candidates.model import Candidate, CandidateSignals
@@ -272,12 +283,59 @@ def test_suggest_candidate_hooks_endpoint(db, settings, storage) -> None:
     )
     from shorts_factory.jobs.queue import JobQueue
 
+    calls = []
+
+    class HookProvider:
+        name = "hook-test"
+
+        def complete(self, system, user):
+            calls.append(user)
+            if outcome == "failure":
+                raise ProviderError("invalid api key secret-do-not-return")
+            if outcome == "invalid":
+                return '{"suggestions": [{"headline": " "}]}'
+            return json.dumps(
+                {
+                    "suggestions": [
+                        {
+                            "angle": angle,
+                            "headline": f"THE SEEDS: {i}",
+                            "title": f"[PART 1] Seeds at customs {i}",
+                            "description_hook": "Morty faces interdimensional customs.",
+                        }
+                        for i, angle in enumerate(
+                            ["Curiosity Gap", "Shock & Drama", "Comedic Punchline"]
+                        )
+                    ]
+                }
+            )
+
+    settings = settings.model_copy(
+        update={
+            "ai_provider": "none" if outcome == "disabled" else "hook-test",
+            "ai_max_retries": 1,
+        }
+    )
+    router = AIRouter(
+        llm_providers={"hook-test": HookProvider()},
+        profiles={
+            "hook-test": ModelProfile(
+                provider="hook-test",
+                model="hook-model",
+                capabilities=(AICapability.TEXT, AICapability.STRUCTURED_JSON),
+            )
+        },
+    )
+    monkeypatch.setattr(type(settings), "build_router", lambda self: router)
+
     queue = JobQueue(db, settings)
     set_state(db, queue, storage, settings=settings, ffmpeg_available=True)
     app = create_app(settings=settings)
     client = TestClient(app)
 
-    proj = ProjectRepository(db).create("Rick & Morty Project", storage_path=str(storage.media_root / "p1"))
+    proj = ProjectRepository(db).create(
+        "Rick & Morty Project", storage_path=str(storage.media_root / "p1")
+    )
     sha = "deadbeef" * 8
     src = SourceVideoRepository(db).register(
         project_id=proj.id,
@@ -291,8 +349,11 @@ def test_suggest_candidate_hooks_endpoint(db, settings, storage) -> None:
         storage_path=str(storage.media_root / "s1.mp4"),
     )
     run = CandidateRunRepository(db).create(
-        project_id=proj.id, source_id=src.id, source_sha256=sha,
-        requirements={}, requirements_fingerprint="reqfp",
+        project_id=proj.id,
+        source_id=src.id,
+        source_sha256=sha,
+        requirements={},
+        requirements_fingerprint="reqfp",
     )
 
     cand = Candidate(
@@ -306,7 +367,8 @@ def test_suggest_candidate_hooks_endpoint(db, settings, storage) -> None:
         duration_s=30.0,
         transcript_segment_ids=["seg1"],
         scene_ids=[],
-        text="Rick told Morty to take the mega seeds through interdimensional customs. It was totally insane.",
+        text=("Rick told Morty to take the mega seeds through interdimensional customs. "
+              "It was totally insane."),
         generation_method="transcript_window",
         signals=CandidateSignals(),
         created_at=datetime.now(UTC),
@@ -321,6 +383,22 @@ def test_suggest_candidate_hooks_endpoint(db, settings, storage) -> None:
     data = res.json()
     assert data["candidate_id"] == "cand_test_viral_123"
     assert len(data["suggestions"]) == 3
+    assert data["source"] == ("ai" if outcome == "valid" else "heuristic")
+    assert data["provider"] == ("hook-test" if outcome == "valid" else "")
+    assert data["model"] == ("hook-model" if outcome == "valid" else "")
+    assert "secret-do-not-return" not in res.text
+    if outcome == "valid":
+        assert data["fallback_reason"] is None
+        assert len(calls) == 1
+        assert "mega seeds" in calls[0]
+    elif outcome == "disabled":
+        assert not calls
+        assert data["fallback_reason"] == "ai_not_configured"
+    else:
+        assert data["fallback_reason"] == (
+            "invalid_response" if outcome == "invalid" else "provider_failed"
+        )
+        assert len(calls) <= 2
     # Check that angles and headlines are populated
     angles = [s["angle"] for s in data["suggestions"]]
     assert "Curiosity Gap" in angles
@@ -353,15 +431,22 @@ def test_evaluate_prompt_spec_editorial_rubrics() -> None:
 
 def test_episodic_series_routing_by_badge() -> None:
     from shorts_factory.ai.providers import LLMProvider
-    from shorts_factory.ai.registry import EPISODIC_SERIES_PROMPT_PATH
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.candidates.requirements import ShortRequirements
     from shorts_factory.narration.generate import generate_narration
 
     class DummyProvider(LLMProvider):
         name = "dummy"
+
         def complete(self, system: str, user: str) -> str:
-            return '{"candidate_id":"c1","segments":[{"segment_id":"s1","role":"hook","text":"Whatever you do do not look away from this screen right now because what Rick is holding in his hands will change everything forever."},{"segment_id":"s2","role":"context","text":"Morty thought this was an ordinary day until the countdown reached zero and the portal opened into the void."},{"segment_id":"s3","role":"ending","text":"Wait until you see how Morty tries to escape this trap in Part two."}],"notes":""}'
+            return (
+                '{"candidate_id":"c1","segments":[{"segment_id":"s1","role":"hook",'
+                '"text":"Whatever you do do not look away from this screen right now '
+                'because what Rick is holding in his hands will change everything forever."},'
+                '{"segment_id":"s2","role":"context","text":"Morty thought this was an '
+                'ordinary day until the countdown reached zero and the portal opened '
+                'into the void."},{"segment_id":"s3","role":"ending","text":"Wait until '
+                'you see how Morty tries to escape this trap in Part two."}],"notes":""}')
 
     cand = Candidate(
         candidate_id="c1",
@@ -381,5 +466,3 @@ def test_episodic_series_routing_by_badge() -> None:
     outcome = generate_narration(cand, reqs, DummyProvider(), words_per_minute=150.0)
     assert outcome.script is not None
     assert outcome.script.prompt_id == "moment-narration/episodic-series"
-
-

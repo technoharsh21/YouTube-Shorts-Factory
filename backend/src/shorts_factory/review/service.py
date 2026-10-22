@@ -58,7 +58,8 @@ def require_review(short: dict[str, Any]) -> ShortReview:
     if review is None:
         raise ReviewError(
             f"short {short.get('id', '?')} has no review record yet "
-            "(pipeline may not have reached completed)")
+            "(pipeline may not have reached completed)"
+        )
     return review
 
 
@@ -67,9 +68,7 @@ def require_review(short: dict[str, Any]) -> ShortReview:
 # ---------------------------------------------------------------------------
 
 
-def _save_review(
-    short_id: str, review: ShortReview, set_meta: MetaWriter
-) -> ShortReview:
+def _save_review(short_id: str, review: ShortReview, set_meta: MetaWriter) -> ShortReview:
     """Persist the updated review record into ``short.meta_json.review``."""
     set_meta(short_id, meta={"review": review.to_mapping()})
     return review
@@ -100,7 +99,8 @@ def _build_review(  # noqa: C901 - the action switch is intentionally explicit
         if action != "start":
             raise ReviewError(
                 "short has no review record; action "
-                f"{action!r} illegal before review begins — use 'start' first")
+                f"{action!r} illegal before review begins — use 'start' first"
+            )
         return ShortReview(
             status="reviewing",
             reviewer=reviewer,
@@ -123,8 +123,7 @@ def _build_review(  # noqa: C901 - the action switch is intentionally explicit
     if action == "approve":
         missing = chk.missing_critical()
         if missing:
-            raise ReviewError(
-                f"approval requires all critical checks; missing: {missing}")
+            raise ReviewError(f"approval requires all critical checks; missing: {missing}")
 
     approved_at: str | None = now if action == "approve" else current.approved_at
 
@@ -137,8 +136,8 @@ def _build_review(  # noqa: C901 - the action switch is intentionally explicit
         reviewed_at=now if action in ("approve", "reject") else current.reviewed_at,
         reason=reason if action == "reject" else current.reason,
         requested_changes=(
-            requested_changes if action == "request_changes"
-            else current.requested_changes),
+            requested_changes if action == "request_changes" else current.requested_changes
+        ),
         notes=notes if notes else current.notes,
         note_items=note_items if note_items is not None else current.note_items,
         checklist=chk,
@@ -174,9 +173,14 @@ def approve(
     is not a direct approve source)."""
     current = require_review(short)
     review = _build_review(
-        current, "approve",
-        reviewer=reviewer, notes=notes, note_items=note_items,
-        checklist=checklist, rating=rating)
+        current,
+        "approve",
+        reviewer=reviewer,
+        notes=notes,
+        note_items=note_items,
+        checklist=checklist,
+        rating=rating,
+    )
     return _save_review(short["id"], review, set_meta)
 
 
@@ -193,9 +197,14 @@ def reject(
     """reviewing → rejected. Gate: reason required."""
     current = require_review(short)
     review = _build_review(
-        current, "reject",
-        reviewer=reviewer, reason=reason,
-        notes=notes, note_items=note_items, rating=rating)
+        current,
+        "reject",
+        reviewer=reviewer,
+        reason=reason,
+        notes=notes,
+        note_items=note_items,
+        rating=rating,
+    )
     return _save_review(short["id"], review, set_meta)
 
 
@@ -211,9 +220,13 @@ def request_changes(
     """reviewing → needs_changes. Gate: requested_changes required."""
     current = require_review(short)
     review = _build_review(
-        current, "request_changes",
-        reviewer=reviewer, requested_changes=requested_changes,
-        notes=notes, note_items=note_items)
+        current,
+        "request_changes",
+        reviewer=reviewer,
+        requested_changes=requested_changes,
+        notes=notes,
+        note_items=note_items,
+    )
     return _save_review(short["id"], review, set_meta)
 
 
@@ -280,16 +293,22 @@ def is_publishable(
         cat = req.get("category")
         lang = req.get("output_language") or req.get("language")
         same_kind = [
-            s for s in all_candidate_shorts
+            s
+            for s in all_candidate_shorts
             if (s.get("requirements") or {}).get("category") == cat
-            and ((s.get("requirements") or {}).get("output_language") or (s.get("requirements") or {}).get("language")) == lang
+            and (
+                (s.get("requirements") or {}).get("output_language")
+                or (s.get("requirements") or {}).get("language")
+            )
+            == lang
         ]
         if same_kind:
             newest = max(same_kind, key=lambda s: s.get("created_at", ""))
             if newest["id"] != short["id"]:
                 reasons.append(
                     f"a newer version exists ({newest['id']}); approval applies "
-                    f"only to the latest version")
+                    f"only to the latest version"
+                )
 
     review = get_review(short)
     if review is None:

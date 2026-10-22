@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument
@@ -70,14 +71,11 @@ def generate_episode_recap_candidate(
     # Filter transcript segments and scenes strictly omitting cuts
     filtered_segments = []
     if transcript and transcript.segments:
-        filtered_segments = [
-            s for s in transcript.segments
-            if not _is_in_cut(s.start, s.end)
-        ]
+        filtered_segments = [s for s in transcript.segments if not _is_in_cut(s.start, s.end)]
         if not filtered_segments:
             filtered_segments = transcript.segments
 
-    # Boundary bounds: if an intro cut covers start, eff_start is its end; if an outro cut covers end, eff_end is its start
+    # Move outer boundaries past intro/outro cuts that cover them.
     start_cut = next((c for c in cuts if c.start_s <= 0.001), None)
     eff_start_s = start_cut.end_s if start_cut else 0.0
 
@@ -89,11 +87,11 @@ def generate_episode_recap_candidate(
 
     seg_ids = [s.id for s in filtered_segments]
     if not seg_ids:
-        seg_ids = [f"vlm_{sc.id}" for sc in scenes.scenes] if scenes and scenes.scenes else ["vlm_seg_0"]
+        seg_ids = (
+            [f"vlm_{sc.id}" for sc in scenes.scenes] if scenes and scenes.scenes else ["vlm_seg_0"]
+        )
     scene_ids = (
-        [sc.id for sc in scenes.scenes if not _is_in_cut(sc.start, sc.end)]
-        if scenes
-        else []
+        [sc.id for sc in scenes.scenes if not _is_in_cut(sc.start, sc.end)] if scenes else []
     )
 
     # Calculate active kept story duration

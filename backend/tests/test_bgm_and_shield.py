@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-import pytest
 
-from shorts_factory.audio.bgm_library import BGMLibrary, BGMTrackInfo, CURATED_TRACKS
+from shorts_factory.audio.bgm_library import BGMLibrary
 from shorts_factory.audio.bgm_selector import infer_mood, resolve_bgm_track
 from shorts_factory.audio.mix import MixConfig
 from shorts_factory.generation import GenerationConfig
@@ -40,7 +39,9 @@ def test_bgm_library_procedural_fallback(tmp_path: Path):
 def test_bgm_library_custom_upload(tmp_path: Path):
     lib = BGMLibrary(storage_dir=tmp_path / "music")
     fake_audio = b"FAKE_AUDIO_BYTES_TEST_STREAM"
-    track = lib.add_custom_track(file_bytes=fake_audio, original_filename="my_epic_beat.mp3", title="My Epic Beat")
+    track = lib.add_custom_track(
+        file_bytes=fake_audio, original_filename="my_epic_beat.mp3", title="My Epic Beat"
+    )
     assert track.is_custom is True
     assert track.title == "My Epic Beat"
     resolved_path = lib.ensure_track_available(track.id)
@@ -57,8 +58,20 @@ def test_bgm_selector_infer_mood():
     assert infer_mood(tone="suspense_mystery") == "suspense"
     assert infer_mood(tone="action_pulse") == "action"
     assert infer_mood(tone="story_drama") == "drama"
-    assert infer_mood(tone="viral_hook", candidate_data={"ai_evaluation": {"hook_rationale": "Cliffhanger and tension"}}) == "suspense"
-    assert infer_mood(tone="viral_hook", candidate_data={"ai_evaluation": {"editorial_notes": "Fast fight sequence"}}) == "action"
+    assert (
+        infer_mood(
+            tone="viral_hook",
+            candidate_data={"ai_evaluation": {"hook_rationale": "Cliffhanger and tension"}},
+        )
+        == "suspense"
+    )
+    assert (
+        infer_mood(
+            tone="viral_hook",
+            candidate_data={"ai_evaluation": {"editorial_notes": "Fast fight sequence"}},
+        )
+        == "action"
+    )
 
 
 def test_bgm_selector_resolve_track(tmp_path: Path):

@@ -106,11 +106,20 @@ def test_unknown_preset_rejected_known_accepted() -> None:
 
 
 def test_merged_requirements_overwrites_and_stores() -> None:
-    base = {"min_duration_s": 15.0, "max_duration_s": 60.0, "tone": "calm",
-            "custom_instruction": "", "language": "en"}
-    cfg = GenerationConfig(min_duration_s=20, max_duration_s=45,
-                           tone="hype", render_profile="clean_shorts",
-                           source_audio_volume=0.0)
+    base = {
+        "min_duration_s": 15.0,
+        "max_duration_s": 60.0,
+        "tone": "calm",
+        "custom_instruction": "",
+        "language": "en",
+    }
+    cfg = GenerationConfig(
+        min_duration_s=20,
+        max_duration_s=45,
+        tone="hype",
+        render_profile="clean_shorts",
+        source_audio_volume=0.0,
+    )
     merged = cfg.merged_requirements(base)
     assert merged["min_duration_s"] == 20
     assert merged["max_duration_s"] == 45
@@ -158,6 +167,18 @@ def test_apply_to_empty_is_identity(tmp_path: Path) -> None:
     assert GenerationConfig().apply_to(s) is s
 
 
+def test_language_uses_installed_default_instead_of_hardcoded_voice(tmp_path: Path) -> None:
+    s = make_settings(tmp_path)
+    out = GenerationConfig(output_language="en").apply_to(s)
+    assert out.piper_model == s.piper_model.resolve()
+    with pytest.raises(GenerationConfigError, match="no installed narration voice"):
+        GenerationConfig(output_language="ja").apply_to(s)
+    original = GenerationConfig(
+        output_language="ja", narration_preference="original_audio"
+    ).apply_to(s)
+    assert original.piper_model == s.piper_model
+
+
 def test_apply_to_maps_every_field(tmp_path: Path) -> None:
     s = make_settings(tmp_path)
     cfg = GenerationConfig(
@@ -181,8 +202,7 @@ def test_apply_to_maps_every_field(tmp_path: Path) -> None:
     # A selected voice must re-derive its own sidecar config.
     assert out.piper_config is None
     assert out.piper_length_scale == round(1 / 1.5, 4)
-    assert out.narration_words_per_minute == round(
-        s.narration_words_per_minute * 1.5, 2)
+    assert out.narration_words_per_minute == round(s.narration_words_per_minute * 1.5, 2)
     assert out.source_audio_volume == 0.4
     assert out.narration_audio_volume == 1.75
     assert out.ai_director_enabled is False
@@ -202,6 +222,15 @@ def test_caption_override_flips_the_preset(tmp_path: Path) -> None:
     s_plain = make_settings(tmp_path, captions_enabled=False)
     s_on = GenerationConfig(captions_enabled=True).apply_to(s_plain)
     assert profile_from_settings(s_on).caption_profile.enabled is True
+
+
+def test_preset_audio_override_preserves_ducking(tmp_path: Path) -> None:
+    from shorts_factory.render.profile import profile_from_settings
+
+    settings = make_settings(tmp_path, render_profile="story_drama")
+    profile = profile_from_settings(GenerationConfig(source_audio_volume=0.25).apply_to(settings))
+    assert profile.audio_mix.source_volume == 0.25
+    assert profile.audio_mix.ducking is True
 
 
 def test_custom_template_config_mapping(tmp_path: Path) -> None:
@@ -225,7 +254,6 @@ def test_custom_template_config_mapping(tmp_path: Path) -> None:
 
     prof = profile_from_settings(applied)
     assert prof.layout == LayoutName.CUSTOM_TEMPLATE
-
 
 
 # ── 1. Unit: voice discovery / resolution ────────────────────────────────────
@@ -260,8 +288,7 @@ def test_effective_deps_swaps_settings_per_short(tmp_path: Path) -> None:
     plain = {"requirements": {}}
     assert _effective_deps(plain, deps) is deps
 
-    cfg = GenerationConfig(source_audio_volume=0.9,
-                           render_profile="clean_shorts")
+    cfg = GenerationConfig(source_audio_volume=0.9, render_profile="clean_shorts")
     configured = {"requirements": cfg.merged_requirements({})}
     out = _effective_deps(configured, deps)
     assert out is not deps
@@ -299,31 +326,49 @@ def _seed(client: TestClient) -> dict:
     assert _db is not None
     project = ProjectRepository(_db).create("gen-config api", storage_path="")
     src = SourceVideoRepository(_db).register(
-        project_id=project.id, filename="src.mp4",
-        storage_path="/nonexistent/src.mp4")
+        project_id=project.id, filename="src.mp4", storage_path="/nonexistent/src.mp4"
+    )
     sha = "a" * 64
     with _db.connect() as conn:
-        conn.execute("UPDATE source_videos SET sha256 = ? WHERE id = ?",
-                     (sha, src.id))
-    reqs = {"count": 3, "min_duration_s": 5.0, "max_duration_s": 60.0,
-            "language": "en", "tone": ""}
+        conn.execute("UPDATE source_videos SET sha256 = ? WHERE id = ?", (sha, src.id))
+    reqs = {"count": 3, "min_duration_s": 5.0, "max_duration_s": 60.0, "language": "en", "tone": ""}
     from shorts_factory.media.hashing import stable_fingerprint
 
     runs = CandidateRunRepository(_db)
     run = runs.create(
-        project_id=project.id, source_id=src.id, source_sha256=sha,
-        requirements=reqs, requirements_fingerprint=stable_fingerprint(reqs))
+        project_id=project.id,
+        source_id=src.id,
+        source_sha256=sha,
+        requirements=reqs,
+        requirements_fingerprint=stable_fingerprint(reqs),
+    )
     runs.set_status(run["id"], "completed")
-    CandidateRepository(_db).insert_many([Candidate(
-        candidate_id="cand-1", run_id=run["id"], project_id=project.id,
-        source_id=src.id, source_sha256=sha,
-        start_s=10.0, end_s=40.0, duration_s=30.0,
-        transcript_segment_ids=["seg1"], text="hello",
-        created_at=datetime.now(UTC), status="ranked", final_score=0.8,
-        rank=1,
-    )])
-    return {"project_id": project.id, "source_id": src.id,
-            "run_id": run["id"], "candidate_id": "cand-1"}
+    CandidateRepository(_db).insert_many(
+        [
+            Candidate(
+                candidate_id="cand-1",
+                run_id=run["id"],
+                project_id=project.id,
+                source_id=src.id,
+                source_sha256=sha,
+                start_s=10.0,
+                end_s=40.0,
+                duration_s=30.0,
+                transcript_segment_ids=["seg1"],
+                text="hello",
+                created_at=datetime.now(UTC),
+                status="ranked",
+                final_score=0.8,
+                rank=1,
+            )
+        ]
+    )
+    return {
+        "project_id": project.id,
+        "source_id": src.id,
+        "run_id": run["id"],
+        "candidate_id": "cand-1",
+    }
 
 
 def test_config_options_endpoint(client: TestClient) -> None:
@@ -336,17 +381,25 @@ def test_config_options_endpoint(client: TestClient) -> None:
     assert ids == {VOICE_A, VOICE_B}
     assert body["defaults"]["narration_voice"] == VOICE_A
     assert body["defaults"]["speech_rate"] == pytest.approx(
-        1.0 / Settings(_env_file=None).piper_length_scale, abs=0.01)
+        1.0 / Settings(_env_file=None).piper_length_scale, abs=0.01
+    )
     assert "render_profile" in body["defaults"]
 
 
 def test_create_short_persists_config(client: TestClient) -> None:
     ids = _seed(client)
-    res = client.post("/shorts/", json={
-        "candidate_id": ids["candidate_id"],
-        "config": {"tone": "hype", "render_profile": "reference_matched",
-                   "speech_rate": 1.2, "source_audio_volume": 0.5},
-    })
+    res = client.post(
+        "/shorts/",
+        json={
+            "candidate_id": ids["candidate_id"],
+            "config": {
+                "tone": "hype",
+                "render_profile": "reference_matched",
+                "speech_rate": 1.2,
+                "source_audio_volume": 0.5,
+            },
+        },
+    )
     assert res.status_code == 202, res.text
     req = res.json()["short"]["requirements"]
     assert req["tone"] == "hype"
@@ -360,18 +413,15 @@ def test_create_short_rejects_bad_choices(client: TestClient) -> None:
     ids = _seed(client)
     base = {"candidate_id": ids["candidate_id"]}
 
-    r = client.post("/shorts/", json={**base, "config":
-                                      {"narration_voice": "ghost-voice"}})
+    r = client.post("/shorts/", json={**base, "config": {"narration_voice": "ghost-voice"}})
     assert r.status_code == 422
     assert "ghost-voice" in r.text
 
-    r = client.post("/shorts/", json={**base, "config":
-                                      {"render_profile": "not_a_style"}})
+    r = client.post("/shorts/", json={**base, "config": {"render_profile": "not_a_style"}})
     assert r.status_code == 422
 
     # candidate window (30s) outside the requested range
-    r = client.post("/shorts/", json={**base, "config":
-                                      {"min_duration_s": 45.0}})
+    r = client.post("/shorts/", json={**base, "config": {"min_duration_s": 45.0}})
     assert r.status_code == 422
     assert "outside" in r.text
 
@@ -382,35 +432,37 @@ def test_create_short_rejects_bad_choices(client: TestClient) -> None:
 
 def test_regenerate_preserves_generation_config(client: TestClient) -> None:
     ids = _seed(client)
-    r = client.post("/shorts/", json={
-        "candidate_id": ids["candidate_id"],
-        "config": {"render_profile": "clean_shorts",
-                   "narration_audio_volume": 1.5},
-    })
+    r = client.post(
+        "/shorts/",
+        json={
+            "candidate_id": ids["candidate_id"],
+            "config": {"render_profile": "clean_shorts", "narration_audio_volume": 1.5},
+        },
+    )
     assert r.status_code == 202
     short_id = r.json()["short"]["id"]
 
-    r2 = client.post(f"/shorts/{short_id}/regenerate",
-                     json={"requested_changes": "punchier hook"})
+    r2 = client.post(f"/shorts/{short_id}/regenerate", json={"requested_changes": "punchier hook"})
     assert r2.status_code == 202, r2.text
     gen = r2.json()["short"]["requirements"][GENERATION_KEY]
     assert gen["render_profile"] == "clean_shorts"
     assert gen["narration_audio_volume"] == 1.5
 
 
-def test_batch_persists_config_and_fingerprint_identity(
-        client: TestClient) -> None:
+def test_batch_persists_config_and_fingerprint_identity(client: TestClient) -> None:
     ids = _seed(client)
-    body = {"source_id": ids["source_id"], "run_id": ids["run_id"],
-            "count": 2, "requirements": {},
-            "config": {"render_profile": "captioned_shorts",
-                       "speech_rate": 1.1}}
+    body = {
+        "source_id": ids["source_id"],
+        "run_id": ids["run_id"],
+        "count": 2,
+        "requirements": {},
+        "config": {"render_profile": "captioned_shorts", "speech_rate": 1.1},
+    }
 
     r1 = client.post("/batches/", json=body)
     assert r1.status_code == 201, r1.text
     batch = r1.json()["batch"]
-    assert batch["requirements"][GENERATION_KEY]["render_profile"] == \
-        "captioned_shorts"
+    assert batch["requirements"][GENERATION_KEY]["render_profile"] == "captioned_shorts"
     assert batch["requirements"]["generation"]["speech_rate"] == 1.1
 
     # Exact repeat → same batch (idempotent).
@@ -419,15 +471,13 @@ def test_batch_persists_config_and_fingerprint_identity(
     assert r2.json()["batch"]["id"] == batch["id"]
 
     # Same content, DIFFERENT style → must NOT fold onto the old batch.
-    body2 = {**body, "config": {"render_profile": "clean_shorts",
-                                "speech_rate": 1.1}}
+    body2 = {**body, "config": {"render_profile": "clean_shorts", "speech_rate": 1.1}}
     r3 = client.post("/batches/", json=body2)
     assert r3.status_code == 201
     assert r3.json()["batch"]["id"] != batch["id"]
 
 
-def test_episode_recap_config_lands_without_duration(
-        client: TestClient, tmp_path: Path) -> None:
+def test_episode_recap_config_lands_without_duration(client: TestClient, tmp_path: Path) -> None:
     """Recap duration is owned by duration_s; the rest of the form applies."""
     from shorts_factory.api.routes import _db
     from shorts_factory.db.repos import (
@@ -438,47 +488,65 @@ def test_episode_recap_config_lands_without_duration(
     assert _db is not None
     project = ProjectRepository(_db).create("recap cfg", storage_path="")
     src = SourceVideoRepository(_db).register(
-        project_id=project.id, filename="ep.mp4",
-        storage_path="/nonexistent/ep.mp4")
+        project_id=project.id, filename="ep.mp4", storage_path="/nonexistent/ep.mp4"
+    )
     with _db.connect() as conn:
-        conn.execute("UPDATE source_videos SET sha256 = ?, duration_s = ?"
-                     " WHERE id = ?", ("b" * 64, 1200.0, src.id))
+        conn.execute(
+            "UPDATE source_videos SET sha256 = ?, duration_s = ? WHERE id = ?",
+            ("b" * 64, 1200.0, src.id),
+        )
     from shorts_factory.media.transcript import (
         TranscriptDocument,
         TranscriptSegment,
     )
 
     doc = TranscriptDocument(
-        source_sha256="b" * 64, source_duration_s=1200.0, language="en",
-        language_probability=0.99, created_at=datetime.now(UTC),
-        segments=[TranscriptSegment(id="s1", start=5.0, end=15.0,
-                                    text="Something happens early.")])
-    trans_path = (tmp_path / "media" / "projects" / project.id
-                  / "analysis" / f"{src.id}.transcript.json")
+        source_sha256="b" * 64,
+        source_duration_s=1200.0,
+        language="en",
+        language_probability=0.99,
+        created_at=datetime.now(UTC),
+        segments=[TranscriptSegment(id="s1", start=5.0, end=15.0, text="Something happens early.")],
+    )
+    trans_path = (
+        tmp_path / "media" / "projects" / project.id / "analysis" / f"{src.id}.transcript.json"
+    )
     trans_path.parent.mkdir(parents=True, exist_ok=True)
     trans_path.write_text(doc.model_dump_json(), encoding="utf-8")
     from shorts_factory.api.routes import _db as db2
     from shorts_factory.db.repos import ArtifactRepository
 
     ArtifactRepository(db2).record(
-        kind="transcript", storage_path=str(trans_path),
-        project_id=project.id, source_id=src.id, checksum_sha256="c" * 64,
-        size_bytes=len(trans_path.read_bytes()), meta={"stage": "transcribe"})
+        kind="transcript",
+        storage_path=str(trans_path),
+        project_id=project.id,
+        source_id=src.id,
+        checksum_sha256="c" * 64,
+        size_bytes=len(trans_path.read_bytes()),
+        meta={"stage": "transcribe"},
+    )
 
-    r = client.post(f"/sources/{src.id}/episode-recap", json={
-        "duration_s": 80.0,
-        "config": {"render_profile": "episode_recap",
-                   "narration_voice": VOICE_B,
-                   "min_duration_s": 999},  # ignored (duration owned by s)
-    })
+    r = client.post(
+        f"/sources/{src.id}/episode-recap",
+        json={
+            "duration_s": 80.0,
+            "config": {
+                "render_profile": "episode_recap",
+                "narration_voice": VOICE_B,
+                "min_duration_s": 999,
+            },  # ignored (duration owned by s)
+        },
+    )
     # min_duration_s=999 fails the ≤180 cap → 422 from pydantic.
     assert r.status_code == 422
 
-    r = client.post(f"/sources/{src.id}/episode-recap", json={
-        "duration_s": 80.0,
-        "config": {"render_profile": "episode_recap",
-                   "narration_voice": VOICE_B},
-    })
+    r = client.post(
+        f"/sources/{src.id}/episode-recap",
+        json={
+            "duration_s": 80.0,
+            "config": {"render_profile": "episode_recap", "narration_voice": VOICE_B},
+        },
+    )
     assert r.status_code == 202, r.text
     req = r.json()["short"]["requirements"]
     gen = req[GENERATION_KEY]
@@ -491,7 +559,9 @@ def test_episode_recap_config_lands_without_duration(
 
 
 def test_different_configs_produce_different_mp4s(
-    tmp_path: Path, source6s: Path, fake_whisper: None,  # noqa: F811 — fixtures
+    tmp_path: Path,
+    source6s: Path,  # noqa: F811 — pytest fixture argument
+    fake_whisper: None,  # noqa: F811 — fixtures
 ) -> None:
     """Same candidate, two configs → different render fingerprints AND
     different MP4 bytes. Real piper + real FFmpeg through the real pipeline.
@@ -508,17 +578,19 @@ def test_different_configs_produce_different_mp4s(
     base_req = run["requirements"]
 
     def configured_short(volume: float) -> str:
-        req = GenerationConfig(source_audio_volume=volume) \
-            .merged_requirements(base_req)
+        req = GenerationConfig(source_audio_volume=volume).merged_requirements(base_req)
         row = shorts_repo.create(
-            project_id=ctx.project_id, source_id=ctx.source_id,
-            candidate_id=first["candidate_id"], run_id=first["run_id"],
-            requirements=req)
+            project_id=ctx.project_id,
+            source_id=ctx.source_id,
+            candidate_id=first["candidate_id"],
+            run_id=first["run_id"],
+            requirements=req,
+        )
         enqueue_short(ctx.queue, row)
         return row["id"]
 
-    id_a = configured_short(0.0)   # source audio fully muted
-    id_b = configured_short(1.0)   # source audio at full level
+    id_a = configured_short(0.0)  # source audio fully muted
+    id_b = configured_short(1.0)  # source audio at full level
     _drain(ctx)
 
     a = shorts_repo.get(id_a)
@@ -540,7 +612,9 @@ def test_different_configs_produce_different_mp4s(
 
 
 def test_no_config_flow_still_default(
-    tmp_path: Path, source6s: Path, fake_whisper: None,  # noqa: F811 — fixtures
+    tmp_path: Path,
+    source6s: Path,  # noqa: F811 — pytest fixture argument
+    fake_whisper: None,  # noqa: F811 — fixtures
 ) -> None:
     """Sanity guard: with no config anywhere the flow completes exactly as
     before (defaults untouched)."""
@@ -580,13 +654,17 @@ def test_voice_language_and_quality(tmp_path: Path) -> None:
     root.mkdir()
     (root / "hi_IN-priya-medium.onnx").write_bytes(b"\x00" * 2048)
     (root / "hi_IN-priya-medium.onnx.json").write_text(
-        _json.dumps({"language": "hi_IN",
-                     "audio": {"speaker": {"name": "priya"}}}))
+        _json.dumps({"language": "hi_IN", "audio": {"speaker": {"name": "priya"}}})
+    )
     (root / "und_SID-nameless-low.onnx").write_bytes(b"\x00" * 2048)
-    s = Settings(_env_file=None, app_env="test",
-                 db_path=tmp_path / "db" / "t.db",
-                 media_root=tmp_path / "media", temp_dir=tmp_path / "tmp",
-                 piper_voices_dir=root)
+    s = Settings(
+        _env_file=None,
+        app_env="test",
+        db_path=tmp_path / "db" / "t.db",
+        media_root=tmp_path / "media",
+        temp_dir=tmp_path / "tmp",
+        piper_voices_dir=root,
+    )
     voices = {v.id: v for v in available_voices(s)}
     assert voices["hi_IN-priya-medium"].language == "hi"
     assert voices["hi_IN-priya-medium"].quality == "medium"
@@ -596,15 +674,20 @@ def test_voice_language_and_quality(tmp_path: Path) -> None:
     assert voices["und_SID-nameless-low"].quality == "low"
 
 
-def _upload_voice(client: TestClient, vid: str = "hi_IN-up-medium",
-                  *, sidecar: bool = True, bad_name: bool = False,
-                  params: dict | None = None):
+def _upload_voice(
+    client: TestClient,
+    vid: str = "hi_IN-up-medium",
+    *,
+    sidecar: bool = True,
+    bad_name: bool = False,
+    params: dict | None = None,
+):
     onnx = b"\x00" * 4096
     files = {"model_file": (f"{vid}.onnx", onnx, "application/octet-stream")}
     if sidecar:
         import json as _json
-        cfg = _json.dumps({"language": "hi_IN",
-                           "audio": {"speaker": {"name": vid}}})
+
+        cfg = _json.dumps({"language": "hi_IN", "audio": {"speaker": {"name": vid}}})
         cfg_name = "mismatch.onnx.json" if bad_name else f"{vid}.onnx.json"
         files["config_file"] = (cfg_name, cfg.encode(), "application/json")
     return client.post("/render/voices", files=files, params=params or {})
@@ -618,43 +701,37 @@ def test_voice_upload_endpoint(client: TestClient) -> None:
     assert body["language"] == "hi" and body["quality"] == "medium"
     ids = {v["id"] for v in client.get("/render/voices").json()}
     assert "hi_IN-up-medium" in ids
-    langs = {lang["code"] for lang in
-             client.get("/generation/config-options").json()["languages"]}
+    langs = {lang["code"] for lang in client.get("/generation/config-options").json()["languages"]}
     assert {"en", "hi"} <= langs
     # Collision without replace is rejected; with replace it works.
     assert _upload_voice(client).status_code == 422
-    assert _upload_voice(client,
-                         params={"replace": "true"}).status_code == 201
+    assert _upload_voice(client, params={"replace": "true"}).status_code == 201
     # Wrong extension → 422 and nothing installed.
-    bad = client.post("/render/voices",
-                      files={"model_file": ("evil.txt", b"x" * 4096,
-                                            "text/plain")})
+    bad = client.post(
+        "/render/voices", files={"model_file": ("evil.txt", b"x" * 4096, "text/plain")}
+    )
     assert bad.status_code == 422
     assert "evil" not in {v["id"] for v in client.get("/render/voices").json()}
     # Mismatched sidecar name → 422, model not left behind.
-    mismatch = _upload_voice(client, vid="hi_IN-mismatch-medium",
-                             bad_name=True)
+    mismatch = _upload_voice(client, vid="hi_IN-mismatch-medium", bad_name=True)
     assert mismatch.status_code == 422
-    assert ("hi_IN-mismatch-medium" not in
-            {v["id"] for v in client.get("/render/voices").json()})
+    assert "hi_IN-mismatch-medium" not in {v["id"] for v in client.get("/render/voices").json()}
     # Traversal in the filename is sanitised to the basename, never written
     # outside the voices dir.
-    trav = client.post("/render/voices",
-                       files={"model_file": ("../../../evil2.onnx",
-                                             b"\x00" * 4096,
-                                             "application/octet-stream")})
+    trav = client.post(
+        "/render/voices",
+        files={"model_file": ("../../../evil2.onnx", b"\x00" * 4096, "application/octet-stream")},
+    )
     assert trav.status_code == 201
     assert trav.json()["id"] == "evil2"
     # Empty/truncated model → 422.
-    tiny = client.post("/render/voices",
-                       files={"model_file": ("tiny.onnx", b"x", "x")})
+    tiny = client.post("/render/voices", files={"model_file": ("tiny.onnx", b"x", "x")})
     assert tiny.status_code == 422
 
 
 def test_config_options_lists_languages(client: TestClient) -> None:
     body = client.get("/generation/config-options").json()
-    assert any(lang["code"] == "en" and lang["label"] == "English"
-               for lang in body["languages"])
+    assert any(lang["code"] == "en" and lang["label"] == "English" for lang in body["languages"])
     assert body["defaults"]["output_language"] == "en"
 
 
@@ -704,14 +781,17 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
 
     class FakeArtifact:
         storage_path = str(wav_file)
+
         def is_file(self):
             return True
+
         def __str__(self):
             return str(wav_file)
 
     class FakeArtifactRepo:
         def list_for_source(self, sid):
             return []
+
         def latest_for_source(self, sid, kind):
             return None
 
@@ -735,7 +815,7 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
         created_at=datetime.now(UTC),
     )
 
-    # Short with candidate duration 31.0s, generation_method = "transcript_window" (scene clip/moment)
+    # Transcript-window scene clip with a 31-second candidate duration.
     moment_cand = Candidate(
         candidate_id="cand_moment",
         run_id="run_1",
@@ -758,10 +838,11 @@ def test_effective_short_duration_adapts_for_all_narrated_shorts(tmp_path: Path)
 
     # Monkeypatch _artifact_for to return fake TTS WAV
     from shorts_factory.pipeline import shorts as smod
+
     orig_artifact_for = smod._artifact_for
     try:
         smod._artifact_for = lambda src_id, kind, d, fingerprint=None: FakeArtifact()
-        # Narrated Short: trims video tail to 20.0s + 0.4s = 20.4s (no dead background video running!)
+        # Narration trims the video tail to 20.0s + 0.4s = 20.4s.
         eff_dur_recap = _get_effective_recap_duration(short, recap_cand, deps)
         assert abs(eff_dur_recap - 20.4) < 0.05
 
@@ -814,15 +895,18 @@ def test_original_audio_generation_config(client: TestClient) -> None:
 
     # 2. Endpoint accepts narration_preference
     ids = _seed(client)
-    r = client.post("/shorts/", json={
-        "candidate_id": ids["candidate_id"],
-        "config": {
-            "narration_preference": "original_audio",
-            "source_audio_volume": 1.0,
-            "narration_audio_volume": 0.0,
-            "bgm_volume": 0.08,
+    r = client.post(
+        "/shorts/",
+        json={
+            "candidate_id": ids["candidate_id"],
+            "config": {
+                "narration_preference": "original_audio",
+                "source_audio_volume": 1.0,
+                "narration_audio_volume": 0.0,
+                "bgm_volume": 0.08,
+            },
         },
-    })
+    )
     assert r.status_code == 202
     short_reqs = r.json()["short"]["requirements"]
     assert short_reqs["narration_preference"] == "original_audio"
@@ -830,5 +914,3 @@ def test_original_audio_generation_config(client: TestClient) -> None:
     assert short_reqs["generation"]["source_audio_volume"] == 1.0
     assert short_reqs["generation"]["narration_audio_volume"] == 0.0
     assert short_reqs["generation"]["bgm_volume"] == 0.08
-
-

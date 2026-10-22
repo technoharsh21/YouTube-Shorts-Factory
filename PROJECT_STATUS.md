@@ -1,27 +1,115 @@
 # Project Status
 
-## Current Phase
-Elimination of Dead Video Tails & Narration Pacing Synchronization — COMPLETE
+## Current Follow-up — Duplicate Protection & NVENC Runtime Check (2026-10-22)
 
-## Current Task
-Elimination of Dead Video Tails & Narration Pacing Synchronization — COMPLETE:
-1. **Elimination of Dead Video Tails After Narration Completes (`pipeline/shorts.py`)**:
-   - `_get_effective_recap_duration` now accurately adapts video length to `min(max_avail_s, round(tts_dur_s + 0.4, 3))` whenever AI voiceover narration exists (`tts_dur_s > 0`).
-   - Removed `max(candidate.duration_s, needed_narration_s)` which previously forced videos to play out full candidate lengths (32s–41s) even after voiceover narration had completed 4–11 seconds earlier.
-   - For un-narrated shorts (`narration_preference == 'original_audio'` or no TTS), preserves full `candidate.duration_s` for original scene dialogue.
-2. **Narration Word Budget & Pacing Synchronization (`narration/generate.py`, `pipeline/shorts.py`)**:
-   - Natural duration word budgeting: `round((candidate.duration_s - 0.6) * (wpm / 60.0))` ensures the AI writes enough words to cover the candidate moment without finishing prematurely.
-   - Piper length scale for viral hooks adjusted to `0.95` (with `sentence_silence = 0.10s`), producing crisp energetic speech without rushing at 1.14x speed.
-3. **Clean Database & Workspace**:
-   - Deleted 8 shorts with dead video tails from Project `75093f538af5443e9f0578d64a064c17` and reset candidate moments to clean `ranked` state, ready for fresh generation.
-4. **Verification**:
-   - 6/6 tests in `test_speech_cutoff_fixes.py` passed.
-   - 31/31 tests in `test_generation_config.py` passed.
-   - Frontend `pnpm web:typecheck` passed with 0 errors.
-   - Dev services running healthy via `scripts/status.sh` (API: PID 162605, Worker: PID 162606, Web: PID 162607).
+- Repeated moment searches keep deterministic transcript windows and may
+  re-rank AI scores; only clips already created from the same source hash
+  suppress overlapping suggestions. The clip duplicate guard remains 40%
+  temporal overlap/50% transcript similarity, plus intra-run deduplication.
+- Fixed: macro episode-recap candidates no longer suppress every short clip;
+  a second active recap for the same source/language is rejected (also across
+  re-imported projects). Mixed packs skip existing same-language recaps.
+- Standard Short creation now checks for overlap and enqueues under one
+  transaction, so concurrent requests cannot create the same scene twice.
+- `render_encoder=auto` probes actual NVENC initialization before choosing it;
+  machines with FFmpeg's encoder but no `libcuda.so.1` use CPU with a recorded
+  fallback. Explicit `nvenc` reports a clear driver error instead.
+- Tests: 1353 passed, 5 skipped; Ruff, mypy strict (156 source files), web
+  typecheck/build passed. Waited for active jobs to finish, then restarted API,
+  worker and web (all healthy). Retried three failed Auto/NVENC Shorts in place:
+  `2522927a`, `32b4194e`, `bace6d88`; all three completed and passed render
+  validation with CPU and recorded `gpu_fallback`.
+
+## Latest Fix — 60% Framing Preview & Episodic Moment Discovery (2026-10-22)
+
+- The interactive 9:16 `WatermarkPositioner` now renders the `window_60` layout
+  as a centered 60%-height video window with blurred top/bottom areas, matching
+  the already-supported renderer and the small framing preview.
+- Series AI-narration discovery was returning no moments for a re-imported
+  source: 31 candidate windows were all marked duplicate because another project
+  had merely ranked the same SHA-256 video. Candidate discovery and ranking now
+  suppress only actual created/uploaded shorts, not unproduced suggestions.
+- On returning to a project, the wizard restores narrated/original-audio series
+  mode from the most recent candidate run; empty results have a clearer retry hint.
+- Verified: 132 targeted backend tests passed, 1 skipped; web type-check/build,
+  targeted Ruff and strict mypy (156 source files) passed. The existing completed
+  empty runs remain historical; start a new moments search to see fresh results.
+
+## Current Phase
+Dev Services Running & Clean Slate Readiness — COMPLETE
+
+## Latest Action
+- Updated [`scripts/dev.sh`](file:///home/web-lp-044/Documents/youtube-shorts-factory/scripts/dev.sh) for automatic NVM environment sourcing.
+- Restarted all local development services (`ssf-api`, `ssf-worker`, and Next.js frontend). Both API (port 8750) and Web UI (port 3000) are healthy.
+- Cleaned up 30 legacy phase report and audit documentation files across root, `backend/`, and `docs/`.
+- Preserved all required persistent project memory files, architecture decisions (`docs/adr/`), and active guides.
+
+
+
+
+## Latest Completed Fix
+- **Issue**: Short in Project 3 failed validation: `duration 46.366667 outside 44.987±1.25s`.
+- **Cause**: Multi-shot render in `render/vertical.py` applied speed filter on individual shot filters resulting in filter label collisions, freeze-frame tail padding per shot, and clamped output duration with unscaled `total_s` instead of `total_s / video_speed`.
+- **Resolution**:
+  - `_render_multi_shot` builds per-shot branches at `1.0x` speed and scales PTS on the concatenated `[joined]` stream before watermark and subtitle burns.
+  - Duration clamping `-t {out_total_s:.3f}` uses `total_s / video_speed`.
+  - Added failed-render cleanup in `pipeline/shorts.py` `_h_validate` to delete invalid output files and artifact entries on failure.
+  - Cleaned stale worker processes and retried shorts `40871945f7d940ce923e8b18ebf56325` and `d9eb66225e4843c38d7776f5194442fe`; both passed validation and completed successfully.
+
+
+## Latest Completed Follow-up
+
+User requested audit improvements sequentially. Details:
+`docs/AUDIT_FIX_PROGRESS.md`. Fixed hook routing/provenance, pack atomicity/diversity,
+recap/template artifacts, speed-aware caption versioning, teaser boundaries,
+optional-path parsing, overlay deletion/zero coordinates, series continuity and
+scene-matched narration. Inspected three existing episode renders in project `1`.
+Full suite: **1345 passed, 5 skipped**. Ruff, strict mypy (156 files), web
+type-check/build and diff checks pass. Services restarted and healthy; live API
+reports English, 30–60s, captions on, CPU encoding. No new episode batch/publish.
+
+## Latest Session — 2026-10-21
+
+- Creator confirmed English-dubbed cartoons/anime, all implemented types,
+  30–60s main shorts, shorter teasers allowed, existing Gemini retained.
+- Fixed wizard/pack defaults, pack response tracking, shared pack configuration,
+  duration-bound failures, installed-language voice resolution, and missing names.
+- Local `.env`: 45s candidate target, 30–60s range, Whisper word timestamps on.
+- Verification: 1326 backend tests passed, 5 skipped; frontend type-check/build
+  passed. Ruff has 398 remaining findings; strict mypy has 51 errors in 9 files.
+- Full findings and ordered next phases: `docs/SHORTS_GENERATION_AUDIT_2026-10-21.md`.
+- API/worker restart and source reanalysis are needed to apply runtime/transcript
+  changes. No real-provider episode batch was generated in this session.
+
+## Previous Completed Task
+YouTube Scheduled Upload Pause & Resume Controls — COMPLETE:
+1. **Database Schema Migration 16 (`db/database.py`)**:
+   - Rebuilt `youtube_schedule` with `'paused'` added to `state` `CHECK` constraint and `ux_youtube_schedules_active_version` unique index.
+   - Migrated local SQLite database to schema version 16.
+2. **State Machine & Service (`youtube/schedule.py`, `youtube/service.py`)**:
+   - Added `"paused"` state to `ScheduleState`, `ACTIVE_SCHEDULE_STATES`, and `PRE_UPLOAD_CANCEL_STATES`.
+   - Implemented `pause` and `resume` methods in `ScheduleRepository` and `YouTubeUploadService`.
+   - Prevented paused schedules from being queried by `due_for_upload`.
+3. **API Endpoints (`api/youtube_routes.py`)**:
+   - Exposed `POST /youtube/schedules/{schedule_id}/pause` and `POST /youtube/schedules/{schedule_id}/resume`.
+4. **Web UI Controls (`youtube/page.tsx`, `shorts/[id]/client.tsx`, `autopilot/client.tsx`)**:
+   - Added `⏸️ Pause` and `▶️ Resume` buttons in the YouTube Schedules list.
+   - Added `⏸️ Pause Schedule` and `▶️ Resume Schedule` buttons on the Short details page.
+   - Added Master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button in the Autopilot Release Hub (`/autopilot`) header actions and Publishing Schedule toolbar.
+   - Added individual `⏸️ Pause Upload` / `▶️ Resume Upload` buttons on each scheduled card in the daily 3/day release queue.
+   - Added queue paused status banner and `PAUSED` chips.
+5. **Verification**:
+   - Unit tests in `test_schedule_pause_resume.py` passed (transitions, repo methods, service conflicts).
+   - API tests in `test_phase9_api.py` passed (pause, resume, idempotent calls, 404/409 error handling).
+   - All 215 YouTube test suite tests passed (`test_youtube*.py`, `test_phase8*.py`, `test_phase9*.py`).
+   - Frontend `pnpm --filter @ssf/web typecheck` passed with 0 errors.
+   - All services running healthy via `./scripts/status.sh`.
 
 ## Previous Completed Phase
-Interactive 9:16 Canvas Overlay Selection, 1-Button Delete & Quick Restore — COMPLETE
+Centered Video Zoom, Original-Audio Speed Shift & Color Grading — COMPLETE
+
+## Previous Completed Phase
+Elimination of Dead Video Tails & Narration Pacing Synchronization — COMPLETE
 1. **Interactive Selection & 1-Button Deletion on 9:16 Canvas (`watermark-positioner.tsx`)**:
    - Implemented click-to-select for all 4 draggable overlay elements:
      - Logo Watermark (`logo`)

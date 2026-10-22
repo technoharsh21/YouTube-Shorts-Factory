@@ -5,8 +5,9 @@ moments → AI evaluation → selection → **original AI narration** → TTS �
 captions → thumbnail → vertical 9:16 render → validation → human review →
 approved final MP4 (saved locally). Optional YouTube scheduling.
 
-UI: Next.js (14 routes). Backend: FastAPI API + persistent-queue worker.
-SQLite (WAL). All media stays on your machine.
+UI: Next.js. Backend: FastAPI API + persistent-queue worker. SQLite (WAL).
+Source/render media is stored locally; configured AI providers receive the
+transcript excerpts and, when enabled, selected frames needed for analysis.
 
 Status: Phase Core complete — the full local flow produces a real, playable,
 validated 1080x1920 MP4. See `PHASE_CORE_LOCAL_E2E_REPORT.md`,
@@ -96,6 +97,15 @@ pnpm web                   # UI at http://localhost:3000
 
 ## Using the Short Factory (the real flow)
 
+Current creator defaults: English-dubbed cartoons/anime, 30–60-second main
+discovery range, 50-second story recaps and shorter promotional teasers. The
+wizard offers narrated moments, original-dialogue clips, full-story recaps,
+multi-part series and mixed packs. Hindi variants are optional. Series retain
+part context; narration matches the scene's emotion. Packs report shortages
+when there are too few distinct scenes instead of filling with duplicates.
+
+Latest verified fixes and existing-episode review: `docs/AUDIT_FIX_PROGRESS.md`.
+
 1. UI → **New project** → **Import video** (pick a local file; it is copied
    into `storage/media/projects/<id>/` — originals are never modified).
 2. Click **Analyze**: validate → metadata → audio extract → faster-whisper
@@ -122,7 +132,7 @@ Where artifacts live:
 ## Tests / lint / types / build
 
 ```bash
-cd backend && ../.venv/bin/python -m pytest            # ~888 tests
+cd backend && ../.venv/bin/python -m pytest            # 1345 passed, 5 skipped at last verification
 ~/.local/bin/ruff check backend/src backend/tests
 cd backend && ../.venv/bin/python -m mypy --strict src
 cd apps/web && npx tsc --noEmit && pnpm build

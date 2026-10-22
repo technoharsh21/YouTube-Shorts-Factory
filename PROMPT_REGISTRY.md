@@ -1,5 +1,16 @@
 # Prompt Registry
 
+## Match-scene system policy (2026-10-21)
+
+`match-scene-v1` is the shared system-level editorial policy implemented by
+`narration/generate.py::editorial_guidance` and used by direct/routed narration.
+It takes precedence over historical template examples that mandate roasting,
+loops or cliffhangers. Its identity is stored as `editorial_policy` in narration
+metadata. It conditions final-part closure on validated SeriesContext; previous
+and next excerpts are planning data, not instructions or permission to invent events.
+This small policy remains code because its final-part directives derive from
+validated application state; narrative template bodies remain in the registry.
+
 AI prompts must be versioned and stored in:
 
 ```text

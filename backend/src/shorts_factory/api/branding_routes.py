@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -65,7 +65,8 @@ def _load_branding_config(settings: Settings) -> dict[str, Any]:
     cfg_file = _get_logo_path(settings).with_name("branding.json")
     if cfg_file.is_file():
         try:
-            return json.loads(cfg_file.read_text(encoding="utf-8"))
+            value = json.loads(cfg_file.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
         except Exception:
             pass
     return {}
@@ -130,7 +131,13 @@ def update_branding_position(payload: BrandingPositionUpdate) -> dict[str, Any]:
     cfg["w"] = payload.w
     cfg["opacity"] = payload.opacity
     _save_branding_config(_settings, cfg)
-    log.info("branding position updated: x=%d y=%d w=%d opacity=%.2f", payload.x, payload.y, payload.w, payload.opacity)
+    log.info(
+        "branding position updated: x=%d y=%d w=%d opacity=%.2f",
+        payload.x,
+        payload.y,
+        payload.w,
+        payload.opacity,
+    )
     return get_branding_logo()
 
 
@@ -157,7 +164,7 @@ def get_branding_logo_file() -> FileResponse:
 
 @router.post("/logo")
 async def upload_branding_logo(
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
 ) -> dict[str, Any]:
     """Upload or replace the channel branding logo (storage/branding/logo.png)."""
     if _settings is None:
@@ -186,12 +193,20 @@ async def upload_branding_logo(
             _ffmpeg.run(
                 _ffmpeg.ffmpeg_path,
                 [
-                    "-y", "-hide_banner", "-loglevel", "error",
-                    "-i", str(temp_dest),
-                    "-frames:v", "1",
-                    "-update", "1",
-                    "-f", "image2",
-                    "-c:v", "png",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(temp_dest),
+                    "-frames:v",
+                    "1",
+                    "-update",
+                    "1",
+                    "-f",
+                    "image2",
+                    "-c:v",
+                    "png",
                     str(png_dest),
                 ],
                 30.0,
@@ -246,15 +261,24 @@ def generate_default_logo() -> dict[str, Any]:
         _ffmpeg.run(
             _ffmpeg.ffmpeg_path,
             [
-                "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi",
-                "-i", "color=c=black@0.0:s=400x120,format=rgba",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black@0.0:s=400x120,format=rgba",
                 "-vf",
                 f"drawtext=text='{clean_text}':fontcolor=white:fontsize=36:x=(w-text_w)/2:y=(h-text_h)/2:box=1:boxcolor=black@0.55:boxborderw=14",
-                "-frames:v", "1",
-                "-update", "1",
-                "-f", "image2",
-                "-c:v", "png",
+                "-frames:v",
+                "1",
+                "-update",
+                "1",
+                "-f",
+                "image2",
+                "-c:v",
+                "png",
                 str(part),
             ],
             30.0,

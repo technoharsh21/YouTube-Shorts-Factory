@@ -351,6 +351,64 @@ def test_cancel_flow(
     assert r.status_code == 409
 
 
+def test_pause_and_resume_flow(
+    client: TestClient, connected: None, publishable_short: str,
+) -> None:
+    d, t = _future()
+    r = client.post(f"/shorts/{publishable_short}/youtube/schedule",
+                    json={"date": d, "time": t, "timezone": "UTC"})
+    sid = r.json()["schedule"]["id"]
+
+    # Pause schedule
+    r_pause = client.post(f"/youtube/schedules/{sid}/pause")
+    assert r_pause.status_code == 200
+    assert r_pause.json()["state"] == "paused"
+
+    # Verify schedule detail reflects paused state
+    r_get = client.get(f"/youtube/schedules/{sid}")
+    assert r_get.status_code == 200
+    assert r_get.json()["state"] == "paused"
+
+    # Idempotent pause
+    r_pause2 = client.post(f"/youtube/schedules/{sid}/pause")
+    assert r_pause2.status_code == 200
+    assert r_pause2.json()["state"] == "paused"
+
+    # Resume schedule
+    r_resume = client.post(f"/youtube/schedules/{sid}/resume")
+    assert r_resume.status_code == 200
+    assert r_resume.json()["state"] == "scheduled"
+
+    # Idempotent resume
+    r_resume2 = client.post(f"/youtube/schedules/{sid}/resume")
+    assert r_resume2.status_code == 200
+    assert r_resume2.json()["state"] == "scheduled"
+
+    # Pause and then cancel
+    client.post(f"/youtube/schedules/{sid}/pause")
+    r_cancel = client.post(f"/youtube/schedules/{sid}/cancel")
+    assert r_cancel.status_code == 200
+    assert r_cancel.json()["state"] == "cancelled"
+
+    # Cannot pause a cancelled schedule
+    r_bad_pause = client.post(f"/youtube/schedules/{sid}/pause")
+    assert r_bad_pause.status_code == 409
+
+    # Cannot resume a cancelled schedule
+    r_bad_resume = client.post(f"/youtube/schedules/{sid}/resume")
+    assert r_bad_resume.status_code == 409
+
+
+def test_pause_unknown_404(client: TestClient) -> None:
+    r = client.post("/youtube/schedules/does-not-exist/pause")
+    assert r.status_code == 404
+
+
+def test_resume_unknown_404(client: TestClient) -> None:
+    r = client.post("/youtube/schedules/does-not-exist/resume")
+    assert r.status_code == 404
+
+
 def test_cancel_unknown_404(client: TestClient) -> None:
     r = client.post("/youtube/schedules/does-not-exist/cancel")
     assert r.status_code == 404

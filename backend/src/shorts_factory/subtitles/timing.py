@@ -45,8 +45,9 @@ def split_words(text: str) -> list[str]:
     return _WORD_RE.findall(text)
 
 
-def _even_split(text: str, start: float, end: float,
-                segment_id: str, origin: CaptionTimingOrigin) -> list[TimedWord]:
+def _even_split(
+    text: str, start: float, end: float, segment_id: str, origin: CaptionTimingOrigin
+) -> list[TimedWord]:
     """Deterministic word-slot allocation inside a segment window."""
     words = split_words(text)
     if not words:
@@ -82,10 +83,17 @@ def narration_words(script: NarrationScript) -> list[TimedWord]:
             raise ValueError(
                 f"narration segment {seg.segment_id} is untimed "
                 f"({seg.relative_start_s}–{seg.relative_end_s}); run the "
-                "timing stage before captions")
-        out.extend(_even_split(
-            seg.text, seg.relative_start_s, seg.relative_end_s,
-            seg.segment_id, "narration-segment-word-split"))
+                "timing stage before captions"
+            )
+        out.extend(
+            _even_split(
+                seg.text,
+                seg.relative_start_s,
+                seg.relative_end_s,
+                seg.segment_id,
+                "narration-segment-word-split",
+            )
+        )
     return out
 
 
@@ -107,11 +115,12 @@ def narration_words_from_audio(
         return narration_words(script)
     p = str(audio_path)
     import os
+
     if not os.path.isfile(p):
         return narration_words(script)
 
     script_words: list[tuple[str, str]] = []
-    for seg in (script.segments or []):
+    for seg in script.segments or []:
         for w in split_words(seg.text):
             script_words.append((seg.segment_id, w))
 
@@ -132,7 +141,7 @@ def narration_words_from_audio(
         seg_list = script.segments or []
 
         for seg in segments_gen:
-            for w in (seg.words or []):
+            for w in seg.words or []:
                 if not w.word.strip():
                     continue
                 w_start = max(0.0, round(float(w.start), 3))
@@ -164,7 +173,7 @@ def narration_words_from_audio(
                 w_start, w_end, matched_seg = raw_intervals[idx]
                 whisper_words.append(
                     TimedWord(
-                        text=word_text,  # ALWAYS the authoritative script word (Devanagari Hindi / English)
+                        text=word_text,  # Authoritative script word in the target language.
                         start_s=w_start,
                         end_s=w_end,
                         segment_id=seg_id or matched_seg,
@@ -176,7 +185,6 @@ def narration_words_from_audio(
         pass
 
     return narration_words(script)
-
 
 
 def transcript_words(
@@ -203,10 +211,9 @@ def transcript_words(
         if rel_end <= rel_start:
             continue
         real_words = [
-            w for w in (seg.words or [])
-            if w.word.strip()
-            and w.end > candidate_start_s
-            and w.start < candidate_end_s
+            w
+            for w in (seg.words or [])
+            if w.word.strip() and w.end > candidate_start_s and w.start < candidate_end_s
         ]
         if real_words:
             for w in real_words:
@@ -214,14 +221,17 @@ def transcript_words(
                 w_end = min(duration, w.end - candidate_start_s)
                 if w_end <= w_start:
                     continue
-                out.append(TimedWord(
-                    text=w.word.strip(),
-                    start_s=round(w_start, 3),
-                    end_s=round(w_end, 3),
-                    segment_id=seg.id,
-                    origin="transcript-word-timestamps"))
+                out.append(
+                    TimedWord(
+                        text=w.word.strip(),
+                        start_s=round(w_start, 3),
+                        end_s=round(w_end, 3),
+                        segment_id=seg.id,
+                        origin="transcript-word-timestamps",
+                    )
+                )
         else:
-            out.extend(_even_split(
-                seg.text, rel_start, rel_end, seg.id,
-                "transcript-segment-word-split"))
+            out.extend(
+                _even_split(seg.text, rel_start, rel_end, seg.id, "transcript-segment-word-split")
+            )
     return out

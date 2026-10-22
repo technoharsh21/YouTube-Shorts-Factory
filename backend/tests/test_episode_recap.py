@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+
 from shorts_factory.candidates.recap import generate_episode_recap_candidate
 from shorts_factory.media.scenes import SceneItem, ScenesDocument
 from shorts_factory.media.transcript import TranscriptDocument, TranscriptSegment
@@ -16,9 +18,7 @@ def _sample_transcript() -> TranscriptDocument:
         language_probability=0.98,
         created_at=datetime.now(UTC),
         segments=[
-            TranscriptSegment(
-                id="s1", start=10.0, end=20.0, text="Nobita finds an odd hammer."
-            ),
+            TranscriptSegment(id="s1", start=10.0, end=20.0, text="Nobita finds an odd hammer."),
             TranscriptSegment(
                 id="s2", start=250.0, end=270.0, text="Doraemon warns not to abuse it."
             ),
@@ -46,6 +46,38 @@ def _sample_scenes() -> ScenesDocument:
             SceneItem(id="sc4", start=700.0, end=1200.0, duration=500.0),
         ],
     )
+
+
+def test_recap_shots_never_cross_excluded_timeline_ranges():
+    from shorts_factory.director.semantic_matcher import build_semantic_recap_director_plan
+    from shorts_factory.narration.model import NarrationScript, NarrationSegment
+
+    candidate = generate_episode_recap_candidate(
+        transcript=_sample_transcript(), scenes=_sample_scenes(),
+        source_id="s", project_id="p", source_sha256="a" * 64,
+        target_duration_s=30,
+        timeline_cuts=[{"start_s": 40, "end_s": 800}],
+    )
+    script = NarrationScript(
+        script_id="n", candidate_id=candidate.candidate_id,
+        project_id="p", source_id="s", language="en",
+        candidate_duration_s=30, estimated_duration_s=30,
+        full_text="A hammer. Back to normal.", segments=[
+            NarrationSegment(segment_id="n1", role="hook", text="A hammer.",
+                             relative_start_s=0, relative_end_s=15),
+            NarrationSegment(segment_id="n2", role="ending", text="Back to normal.",
+                             relative_start_s=15, relative_end_s=30),
+        ],
+    )
+    kwargs = dict(candidate=candidate, script=script, transcript=_sample_transcript(),
+                  scenes=_sample_scenes(), project_id="p", source_id="s")
+    plan = build_semantic_recap_director_plan(**kwargs)
+    assert plan.shots
+    for shot in plan.shots:
+        assert shot.source_end_s <= 40 or shot.source_start_s >= 800
+    candidate.generation_config["timeline_cuts"] = [{"start_s": 0, "end_s": 1200}]
+    with pytest.raises(ValueError, match="no unexcluded source interval"):
+        build_semantic_recap_director_plan(**kwargs)
 
 
 def test_generate_episode_recap_candidate_bounds() -> None:
@@ -132,12 +164,38 @@ def test_build_semantic_recap_director_plan() -> None:
         candidate_duration_s=60.0,
         words_per_minute=180.0,
         estimated_duration_s=60.0,
-        full_text="Nobita finds an odd hammer. Doraemon warns him not to abuse the strange tool. Giant takes the hammer and wishes big with chaos. Everything shrinks back to normal in the end.",
+        full_text=("Nobita finds an odd hammer. Doraemon warns him not to abuse the strange tool. "
+                   "Giant takes the hammer and wishes big with chaos. "
+                   "Everything shrinks back to normal in the end."),
         segments=[
-            NarrationSegment(segment_id="seg1", role="hook", text="Nobita finds an odd hammer.", relative_start_s=0.0, relative_end_s=15.0),
-            NarrationSegment(segment_id="seg2", role="context", text="Doraemon warns him not to abuse the strange tool.", relative_start_s=15.0, relative_end_s=30.0),
-            NarrationSegment(segment_id="seg3", role="payoff", text="Giant takes the hammer and wishes big with chaos.", relative_start_s=30.0, relative_end_s=45.0),
-            NarrationSegment(segment_id="seg4", role="ending", text="Everything shrinks back to normal in the end.", relative_start_s=45.0, relative_end_s=60.0),
+            NarrationSegment(
+                segment_id="seg1",
+                role="hook",
+                text="Nobita finds an odd hammer.",
+                relative_start_s=0.0,
+                relative_end_s=15.0,
+            ),
+            NarrationSegment(
+                segment_id="seg2",
+                role="context",
+                text="Doraemon warns him not to abuse the strange tool.",
+                relative_start_s=15.0,
+                relative_end_s=30.0,
+            ),
+            NarrationSegment(
+                segment_id="seg3",
+                role="payoff",
+                text="Giant takes the hammer and wishes big with chaos.",
+                relative_start_s=30.0,
+                relative_end_s=45.0,
+            ),
+            NarrationSegment(
+                segment_id="seg4",
+                role="ending",
+                text="Everything shrinks back to normal in the end.",
+                relative_start_s=45.0,
+                relative_end_s=60.0,
+            ),
         ],
     )
 
@@ -163,4 +221,3 @@ def test_build_semantic_recap_director_plan() -> None:
     # Verify shot durations match narration segments (15s each)
     for shot in plan.shots:
         assert abs((shot.source_end_s - shot.source_start_s) - 15.0) < 0.1
-

@@ -6,11 +6,28 @@ never leaves this package except through the keystore's encrypted blob.
 
 from __future__ import annotations
 
+from .auto_scheduler import (
+    CatchupUploadAction,
+    DailyCatchupReport,
+    PublishingSlotConfig,
+    ScheduledPublishSlot,
+    YouTubeAutoScheduler,
+    allocate_publishing_plan,
+    calculate_slot_times,
+    interleave_shorts_by_type_or_lang,
+)
 from .errors import (
     RETRYABLE_KINDS,
     ErrorKind,
     YouTubeApiError,
     sanitize_error_message,
+)
+from .metadata_builder import (
+    build_youtube_upload_metadata,
+    clean_series_title,
+    generate_youtube_description,
+    generate_youtube_tags,
+    get_short_category_label,
 )
 from .model import UploadMetadata, upload_fingerprint
 from .runner import UploadDeps, UploadRunner
@@ -30,25 +47,6 @@ from .service import (
     UploadNotAllowed,
     UploadPreconditionError,
     YouTubeUploadService,
-)
-
-from .auto_scheduler import (
-    CatchupUploadAction,
-    DailyCatchupReport,
-    PublishingSlotConfig,
-    ScheduledPublishSlot,
-    YouTubeAutoScheduler,
-    allocate_publishing_plan,
-    calculate_slot_times,
-    interleave_shorts_by_type_or_lang,
-)
-
-from .metadata_builder import (
-    build_youtube_upload_metadata,
-    clean_series_title,
-    generate_youtube_description,
-    generate_youtube_tags,
-    get_short_category_label,
 )
 
 #: Job types owned by :class:`UploadRunner` (worker dispatch table).

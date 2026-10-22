@@ -1,12 +1,12 @@
-"""Unit and integration tests for Automated YouTube Pinned Comment API Posting (commentThreads.insert)."""
+"""Unit/integration tests for YouTube commentThreads.insert posting."""
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,7 +17,10 @@ from shorts_factory.db.repos import (
     CandidateRepository,
     CandidateRunRepository,
     ShortRepository,
+    YouTubeConnectionRepository,
+    YouTubeUploadRepository,
 )
+from shorts_factory.jobs.queue import JobQueue
 from shorts_factory.media.hashing import sha256_file
 from shorts_factory.youtube.client import GoogleYouTubeClient
 from shorts_factory.youtube.errors import YouTubeApiError
@@ -26,13 +29,12 @@ from shorts_factory.youtube.fake import (
     FakeYouTubeClient,
     reset_fake_youtube,
 )
+from shorts_factory.youtube.keystore import TokenKeyStore
 from shorts_factory.youtube.metadata_builder import (
     UploadMetadata,
     build_youtube_upload_metadata,
-    generate_pinned_comment,
 )
 from shorts_factory.youtube.service import YouTubeUploadService
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -82,7 +84,12 @@ def project_id(db: Database, storage) -> str:
 
 
 PIPELINE_STAGES = [
-    "narrating", "timing", "tts", "composing", "rendering", "validating",
+    "narrating",
+    "timing",
+    "tts",
+    "composing",
+    "rendering",
+    "validating",
     "completed",
 ]
 
@@ -95,34 +102,46 @@ def source_id(db: Database, project_id: str, storage, small_video: Path) -> str:
     copied = storage.media_root / "sources" / small_video.name
     copied.parent.mkdir(parents=True, exist_ok=True)
     copied.write_bytes(small_video.read_bytes())
-    s = sv.register(project_id, small_video.name, storage_path=str(copied),
-                    media_info={"has_audio": True})
+    s = sv.register(
+        project_id, small_video.name, storage_path=str(copied), media_info={"has_audio": True}
+    )
     return sv.finalize_import(
-        s.id, sha256=sha256_file(copied),
+        s.id,
+        sha256=sha256_file(copied),
         size_bytes=int(copied.stat().st_size),
-        storage_path=str(copied)).id
+        storage_path=str(copied),
+    ).id
 
 
 @pytest.fixture
 def candidate_id(db: Database, project_id: str, source_id: str) -> str:
-    from datetime import UTC, datetime
     from shorts_factory.candidates.model import Candidate
 
     run = CandidateRunRepository(db).create(
-        project_id=project_id, source_id=source_id,
+        project_id=project_id,
+        source_id=source_id,
         source_sha256="b" * 64,
         requirements={"count": 1},
         requirements_fingerprint="p8_fp",
     )
     cand = Candidate(
-        candidate_id="cand-pin", run_id=run["id"],
-        project_id=project_id, source_id=source_id, source_sha256="b" * 64,
-        start_s=0.0, end_s=2.0, duration_s=2.0,
-        transcript_segment_ids=["s1"], text="Test.",
-        generation_method="transcript_window", generation_config={},
+        candidate_id="cand-pin",
+        run_id=run["id"],
+        project_id=project_id,
+        source_id=source_id,
+        source_sha256="b" * 64,
+        start_s=0.0,
+        end_s=2.0,
+        duration_s=2.0,
+        transcript_segment_ids=["s1"],
+        text="Test.",
+        generation_method="transcript_window",
+        generation_config={},
         source_analysis_version={},
         created_at=datetime(2024, 1, 1, tzinfo=UTC),
-        status="selected", final_score=0.8, rank=1,
+        status="selected",
+        final_score=0.8,
+        rank=1,
     )
     CandidateRepository(db).insert_many([cand])
     return cand.candidate_id
@@ -134,8 +153,10 @@ def ready_short(
 ) -> dict:
     run = CandidateRunRepository(db).list_for_source(source_id)[0]
     short = ShortRepository(db).create(
-        project_id=project_id, source_id=source_id,
-        candidate_id=candidate_id, run_id=run["id"],
+        project_id=project_id,
+        source_id=source_id,
+        candidate_id=candidate_id,
+        run_id=run["id"],
         requirements={"count": 1, "language": "en", "short_type": "hindi_recap"},
     )
     for stage in PIPELINE_STAGES:
@@ -143,15 +164,19 @@ def ready_short(
 
     video = tmp_path / "short.mp4"
     video.write_bytes(b"\x00\x00\x00 \x66typeisom" + b"\x00" * 2048)
-    ShortRepository(db).set_stage_output(short["id"], meta={
-        "review": {
-            "status": "approved",
-            "reviewer": "alice",
-            "created_at": "2024-01-01T00:00:00+00:00",
-            "updated_at": "2024-01-01T00:00:00+00:00",
-            "approved_at": "2024-01-01T00:00:00+00:00",
-        }
-    }, output_path=str(video))
+    ShortRepository(db).set_stage_output(
+        short["id"],
+        meta={
+            "review": {
+                "status": "approved",
+                "reviewer": "alice",
+                "created_at": "2024-01-01T00:00:00+00:00",
+                "updated_at": "2024-01-01T00:00:00+00:00",
+                "approved_at": "2024-01-01T00:00:00+00:00",
+            }
+        },
+        output_path=str(video),
+    )
     return ShortRepository(db).get(short["id"])
 
 
@@ -163,8 +188,8 @@ def ready_short(
 def test_google_youtube_client_post_comment_thread() -> None:
     client = GoogleYouTubeClient(client_id="cid", client_secret="sec")
     mock_response_payload = (
-        b'{"id": "comment_thread_123", "snippet": {"videoId": "video_abc", "topLevelComment": {"snippet": {"textOriginal": "What do you think?"}}}}'
-    )
+        b'{"id": "comment_thread_123", "snippet": {"videoId": "video_abc", '
+        b'"topLevelComment": {"snippet": {"textOriginal": "What do you think?"}}}}')
 
     with patch.object(
         client, "_raw", return_value=(200, MagicMock(), mock_response_payload)
@@ -245,16 +270,6 @@ def test_metadata_builder_pinned_comment_overrides(db: Database) -> None:
     assert meta2.pinned_comment == "Explicit user override comment"
 
 
-from datetime import UTC, datetime
-
-from shorts_factory.jobs.queue import JobQueue
-from shorts_factory.youtube.keystore import TokenKeyStore
-from shorts_factory.db.repos import (
-    YouTubeConnectionRepository,
-    YouTubeUploadRepository,
-)
-
-
 def _keystore(settings: Settings, tmp_path: Path) -> TokenKeyStore:
     tmp_path.mkdir(parents=True, exist_ok=True)
     return TokenKeyStore(settings, tmp_path)
@@ -274,9 +289,7 @@ def _svc(
         client=client or FakeYouTubeClient(),
         upload_repo=YouTubeUploadRepository(db),
         conn_repo=YouTubeConnectionRepository(db),
-        keystore=_keystore(
-            settings, tmp_path=settings.resolved_db_path().parent / "secrets"
-        ),
+        keystore=_keystore(settings, tmp_path=settings.resolved_db_path().parent / "secrets"),
     )
 
 
@@ -433,9 +446,7 @@ def test_api_manual_post_comment_endpoint(
     )
 
 
-def test_metadata_put_updates_pinned_comment(
-    client: TestClient, ready_short: dict
-) -> None:
+def test_metadata_put_updates_pinned_comment(client: TestClient, ready_short: dict) -> None:
     # Update metadata including pinned_comment
     r_put = client.put(
         f"/shorts/{ready_short['id']}/metadata",

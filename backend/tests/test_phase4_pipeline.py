@@ -57,6 +57,62 @@ def make_deps(db, storage, settings) -> ShortDeps:
     )
 
 
+def test_recap_scene_index_is_persisted_and_reused(
+    db, storage, settings, short_row, tmp_path, monkeypatch,
+):
+    from shorts_factory.media.scenes import SceneItem, ScenesDocument
+    from shorts_factory.vlm import scene_indexer
+
+    source = SourceVideoRepository(db).get(short_row["source_id"])
+    scenes = ScenesDocument(
+        source_sha256=source.sha256, source_duration_s=6.0,
+        threshold=27.0, min_scene_len=15, created_at=datetime.now(UTC),
+        scenes=[SceneItem(id="scene1", start=0.0, end=6.0, duration=6.0)],
+    )
+    path = tmp_path / "scenes.json"
+    path.write_text(scenes.model_dump_json(), encoding="utf-8")
+    artifacts = ArtifactRepository(db)
+    artifacts.record("scene-list", str(path), source_id=source.id)
+    with db.connect() as conn:
+        conn.execute("UPDATE candidates SET generation_method='episode_recap' WHERE id=?",
+                     (short_row["candidate_id"],))
+    deps = make_deps(db, storage, settings.model_copy(update={"vlm_enabled": False}))
+    original_indexer = scene_indexer.index_source_scenes_with_vlm
+    calls = 0
+
+    def counted_indexer(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_indexer(*args, **kwargs)
+
+    monkeypatch.setattr(scene_indexer, "index_source_scenes_with_vlm", counted_indexer)
+    shorts = ShortRepository(db)
+    second = shorts.create(
+        project_id=source.project_id, source_id=source.id,
+        candidate_id=short_row["candidate_id"], run_id=short_row["run_id"], requirements={},
+    )
+    for short in (short_row, second):
+        script = NarrationScript(
+            script_id=f"script_{short['id']}", candidate_id=short["candidate_id"],
+            source_id=source.id, project_id=source.project_id,
+            language="en",
+            candidate_duration_s=6.0, estimated_duration_s=1.0,
+            full_text="Look closely.", segments=[
+                NarrationSegment(segment_id="n1", role="hook", text="Look closely.")],
+        )
+        shorts.set_stage_output(short["id"], narration=script.model_dump(mode="json"))
+        _advance(db, short["id"], "narrating")
+        _h_time(make_job(short["id"], real_job_id(db, settings, short["id"], "time")),
+                mock_queue(), deps)
+        assert shorts.get(short["id"])["status"] == "timing"
+    artifact = artifacts.latest_for_source(source.id, "vlm-scene-index")
+    assert artifact is not None
+    assert Path(artifact.storage_path).is_file()
+    assert artifact.checksum_sha256 == sha256_file(Path(artifact.storage_path))
+    assert artifact.meta["model"] == "fallback"
+    assert calls == 1
+
+
 def make_job(short_id: str, job_id: str = "job-001") -> MagicMock:
     j = MagicMock()
     j.id = job_id

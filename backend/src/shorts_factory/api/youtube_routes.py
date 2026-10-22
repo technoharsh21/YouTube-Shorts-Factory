@@ -24,7 +24,7 @@ from ..youtube import (
 )
 from ..youtube.keystore import TokenKeyStore
 from ..youtube.metadata_builder import build_youtube_upload_metadata
-from ..youtube.model import PrivacyStatus, UploadMetadata
+from ..youtube.model import PrivacyStatus
 from .schemas import (
     YouTubeAddToPlaylistRequest,
     YouTubeCommentCreate,
@@ -41,7 +41,8 @@ def _yt_service() -> YouTubeUploadService:
     if _youtube is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="YouTube service not initialised")
+            detail="YouTube service not initialised",
+        )
     return _youtube
 
 
@@ -62,8 +63,7 @@ def init_youtube_service(
         client=make_youtube_client(settings),
         upload_repo=YouTubeUploadRepository(db),
         conn_repo=YouTubeConnectionRepository(db),
-        keystore=TokenKeyStore(
-            settings, settings.resolved_db_path().parent / "secrets"),
+        keystore=TokenKeyStore(settings, settings.resolved_db_path().parent / "secrets"),
     )
 
 
@@ -111,26 +111,26 @@ def youtube_callback(
     if error:
         return RedirectResponse(
             f"{web_url}/youtube?youtube=error&reason={_safe_reason(error)}",
-            status_code=status.HTTP_302_FOUND)
+            status_code=status.HTTP_302_FOUND,
+        )
     if not code or not state:
         return RedirectResponse(
             f"{web_url}/youtube?youtube=error&reason=missing_code_or_state",
-            status_code=status.HTTP_302_FOUND)
+            status_code=status.HTTP_302_FOUND,
+        )
     try:
         svc.complete_connect(code, state)
-        return RedirectResponse(
-            f"{web_url}/youtube?youtube=ok",
-            status_code=status.HTTP_302_FOUND)
+        return RedirectResponse(f"{web_url}/youtube?youtube=ok", status_code=status.HTTP_302_FOUND)
     except YouTubeApiError as exc:
         return RedirectResponse(
-            f"{web_url}/youtube?youtube=error&reason="
-            f"{_safe_reason(str(exc))}",
-            status_code=status.HTTP_302_FOUND)
+            f"{web_url}/youtube?youtube=error&reason={_safe_reason(str(exc))}",
+            status_code=status.HTTP_302_FOUND,
+        )
     except Exception as exc:
         return RedirectResponse(
-            f"{web_url}/youtube?youtube=error&reason="
-            f"{_safe_reason(str(exc))}",
-            status_code=status.HTTP_302_FOUND)
+            f"{web_url}/youtube?youtube=error&reason={_safe_reason(str(exc))}",
+            status_code=status.HTTP_302_FOUND,
+        )
 
 
 @_yt_conn.post("/disconnect")
@@ -147,9 +147,7 @@ def youtube_channel() -> dict[str, Any]:
     svc = _yt_service()
     conn = svc.get_connection()
     if not conn:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="not connected")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="not connected")
     return {
         "channel_id": conn.get("channel_id"),
         "channel_title": conn.get("channel_title"),
@@ -165,9 +163,7 @@ def youtube_playlists() -> list[dict[str, Any]]:
     try:
         return svc.list_playlists()
     except YouTubeApiError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -188,21 +184,27 @@ def youtube_add_to_playlist(
     target_playlist_id = (body.playlist_id if body else None) or playlist_id
     if not target_playlist_id:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="playlist_id is required")
+            status_code=status.HTTP_400_BAD_REQUEST, detail="playlist_id is required"
+        )
     uploads = svc.upload_repo.list_for_short(short_id)
-    uploaded = next((u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None)
+    uploaded = next(
+        (u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None
+    )
     if not uploaded:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Short has not been uploaded to YouTube yet (upload first).")
+            detail="Short has not been uploaded to YouTube yet (upload first).",
+        )
     try:
         res = svc.add_to_playlist(uploaded["youtube_video_id"], target_playlist_id)
-        return {"status": "added", "video_id": uploaded["youtube_video_id"], "playlist_id": target_playlist_id, "result": res}
+        return {
+            "status": "added",
+            "video_id": uploaded["youtube_video_id"],
+            "playlist_id": target_playlist_id,
+            "result": res,
+        }
     except YouTubeApiError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_short_yt.post("/upload")
@@ -231,21 +233,25 @@ def youtube_upload(
     short = short_repo.get(short_id)
     if not short:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"short {short_id} not found")
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"short {short_id} not found"
+        )
 
-    meta = (short.get("meta") or {})
-    requirements = (short.get("requirements") or {})
+    short.get("meta") or {}
+    short.get("requirements") or {}
 
     # Extract inputs from JSON body or query params
-    in_title = (body.title if body and body.title is not None else title)
-    in_description = (body.description if body and body.description is not None else description)
-    in_tags = (body.tags if body and body.tags is not None else tags)
-    in_cat = (body.category_id if body and body.category_id is not None else category_id)
-    in_privacy = (body.privacy_status if body and body.privacy_status is not None else privacy_status)
-    in_mfk = (body.self_declared_made_for_kids if body and body.self_declared_made_for_kids is not None else self_declared_made_for_kids)
-    in_pinned = (body.pinned_comment if body and body.pinned_comment is not None else None)
-    in_force = (body.force if body and body.force is not None else force)
+    in_title = body.title if body and body.title is not None else title
+    in_description = body.description if body and body.description is not None else description
+    in_tags = body.tags if body and body.tags is not None else tags
+    in_cat = body.category_id if body and body.category_id is not None else category_id
+    in_privacy = body.privacy_status if body and body.privacy_status is not None else privacy_status
+    in_mfk = (
+        body.self_declared_made_for_kids
+        if body and body.self_declared_made_for_kids is not None
+        else self_declared_made_for_kids
+    )
+    in_pinned = body.pinned_comment if body and body.pinned_comment is not None else None
+    in_force = body.force if body and body.force is not None else force
 
     try:
         metadata = build_youtube_upload_metadata(
@@ -260,11 +266,9 @@ def youtube_upload(
             override_pinned_comment=in_pinned,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    in_playlist = (body.playlist_id if body and body.playlist_id is not None else None)
+    in_playlist = body.playlist_id if body and body.playlist_id is not None else None
 
     try:
         return svc.request_upload(
@@ -277,11 +281,10 @@ def youtube_upload(
     except UploadNotAllowed as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "not_publishable", "reasons": exc.reasons}) from exc
+            detail={"code": "not_publishable", "reasons": exc.reasons},
+        ) from exc
     except UploadPreconditionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @_short_yt.get("/uploads")
@@ -291,36 +294,38 @@ def list_uploads(short_id: str) -> list[dict[str, Any]]:
     short_repo = ShortRepository(svc.db)
     if not short_repo.get(short_id):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"short {short_id} not found")
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"short {short_id} not found"
+        )
     records = svc.upload_repo.list_for_short(short_id)
     return [_serialize_upload(r) for r in records]
 
 
 @_short_yt.post("/comment")
-def post_youtube_comment(
-    short_id: str, body: YouTubeCommentCreate
-) -> dict[str, Any]:
+def post_youtube_comment(short_id: str, body: YouTubeCommentCreate) -> dict[str, Any]:
     """Post a discussion / pinned comment thread on this short's active YouTube video."""
     svc = _yt_service()
     uploads = svc.upload_repo.list_for_short(short_id)
-    uploaded = next((u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None)
+    uploaded = next(
+        (u for u in uploads if u.get("status") == "uploaded" and u.get("youtube_video_id")), None
+    )
     if not uploaded or not uploaded.get("youtube_video_id"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Short has not been uploaded to YouTube yet")
+            detail="Short has not been uploaded to YouTube yet",
+        )
     try:
         res = svc.post_pinned_comment(str(uploaded["youtube_video_id"]), body.text)
         return {"ok": True, "comment": res}
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to post comment to YouTube: {exc}") from exc
+            detail=f"Failed to post comment to YouTube: {exc}",
+        ) from exc
 
 
 @_short_yt.post("/sync")
 def sync_short_youtube(short_id: str) -> list[dict[str, Any]]:
-    """Verify live YouTube status for all uploads of this short. If deleted on YouTube, update local DB."""
+    """Verify live YouTube uploads and record remotely deleted videos locally."""
     svc = _yt_service()
     uploads = svc.upload_repo.list_for_short(short_id)
     synced = []
@@ -331,7 +336,6 @@ def sync_short_youtube(short_id: str) -> list[dict[str, Any]]:
         except Exception:
             synced.append(_serialize_upload(u))
     return synced
-
 
 
 # ---------------------------------------------------------------------------
@@ -348,8 +352,8 @@ def get_upload(upload_id: str) -> dict[str, Any]:
     record = svc.upload_repo.get(upload_id)
     if not record:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"upload {upload_id} not found")
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"upload {upload_id} not found"
+        )
     return _serialize_upload(record)
 
 
@@ -360,9 +364,7 @@ def retry_thumbnail(upload_id: str) -> dict[str, Any]:
     try:
         svc.retry_thumbnail(upload_id)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {"status": "enqueued"}
 
 
@@ -374,13 +376,11 @@ def sync_upload(upload_id: str) -> dict[str, Any]:
         updated = svc.sync_upload_status(upload_id)
         return _serialize_upload(updated)
     except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to check YouTube status: {exc}") from exc
+            status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Failed to check YouTube status: {exc}"
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -389,9 +389,7 @@ def sync_upload(upload_id: str) -> dict[str, Any]:
 
 
 @_short_yt.post("/schedule", response_model=YouTubeScheduleCreateResponse)
-def youtube_schedule(
-    short_id: str, body: YouTubeScheduleCreate
-) -> YouTubeScheduleCreateResponse:
+def youtube_schedule(short_id: str, body: YouTubeScheduleCreate) -> YouTubeScheduleCreateResponse:
     """Schedule a future public release of the CURRENT approved version.
 
     The exact approved version is validated SERVER-SIDE (``is_publishable``
@@ -404,8 +402,8 @@ def youtube_schedule(
     short = short_repo.get(short_id)
     if not short:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"short {short_id} not found")
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"short {short_id} not found"
+        )
 
     try:
         metadata = build_youtube_upload_metadata(
@@ -420,33 +418,24 @@ def youtube_schedule(
             override_pinned_comment=body.pinned_comment,
         )
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     try:
         result = svc.request_schedule(
-            short_id, metadata,
-            date_str=body.date, time_str=body.time,
-            timezone=body.timezone)
+            short_id, metadata, date_str=body.date, time_str=body.time, timezone=body.timezone
+        )
     except UploadNotAllowed as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "not_publishable",
-                    "reasons": exc.reasons}) from exc
+            detail={"code": "not_publishable", "reasons": exc.reasons},
+        ) from exc
     except ScheduleConflictError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except UploadPreconditionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except ValueError as exc:
         # Bad timezone / bad wall-clock / not-far-enough-future input.
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return YouTubeScheduleCreateResponse.model_validate(result)
 
 
@@ -457,10 +446,12 @@ def list_schedules(short_id: str) -> list[YouTubeScheduleResponse]:
     short_repo = ShortRepository(svc.db)
     if not short_repo.get(short_id):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"short {short_id} not found")
-    return [YouTubeScheduleResponse.model_validate(s)
-            for s in svc.schedule_repo.list_for_short(short_id)]
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"short {short_id} not found"
+        )
+    return [
+        YouTubeScheduleResponse.model_validate(s)
+        for s in svc.schedule_repo.list_for_short(short_id)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -476,13 +467,12 @@ def get_schedule(schedule_id: str) -> YouTubeScheduleResponse:
     schedule = svc.schedule_repo.get(schedule_id)
     if schedule is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"schedule {schedule_id} not found")
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"schedule {schedule_id} not found"
+        )
     return YouTubeScheduleResponse.model_validate(schedule)
 
 
-@_yt_schedules.post(
-    "/{schedule_id}/cancel", response_model=YouTubeScheduleResponse)
+@_yt_schedules.post("/{schedule_id}/cancel", response_model=YouTubeScheduleResponse)
 def cancel_schedule(schedule_id: str) -> YouTubeScheduleResponse:
     """Cancel locally AND revoke the scheduled time on YouTube when the
     video is already waiting there. Never deletes local records."""
@@ -490,19 +480,42 @@ def cancel_schedule(schedule_id: str) -> YouTubeScheduleResponse:
     try:
         result = svc.cancel_schedule(schedule_id)
     except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ScheduleConflictError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return YouTubeScheduleResponse.model_validate(result)
+
+
+@_yt_schedules.post("/{schedule_id}/pause", response_model=YouTubeScheduleResponse)
+def pause_schedule(schedule_id: str) -> YouTubeScheduleResponse:
+    """Pause a scheduled upload locally so it is not processed while paused."""
+    svc = _yt_service()
+    try:
+        result = svc.pause_schedule(schedule_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ScheduleConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return YouTubeScheduleResponse.model_validate(result)
+
+
+@_yt_schedules.post("/{schedule_id}/resume", response_model=YouTubeScheduleResponse)
+def resume_schedule(schedule_id: str) -> YouTubeScheduleResponse:
+    """Resume a paused upload so it will be worked when due."""
+    svc = _yt_service()
+    try:
+        result = svc.resume_schedule(schedule_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ScheduleConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return YouTubeScheduleResponse.model_validate(result)
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _serialize_upload(record: dict[str, Any]) -> dict[str, Any]:
     """Serialize upload record for API response. Never includes tokens."""
@@ -531,11 +544,10 @@ def _safe_reason(msg: str) -> str:
     can be embedded in a redirect URL (spec §3: no tokens in URLs)."""
     import re
     import urllib.parse
-    cleaned = re.sub(r"(?i)bearer\s+\S+|[A-Za-z0-9._-]{30,}", "[redacted]",
-                     msg)
+
+    cleaned = re.sub(r"(?i)bearer\s+\S+|[A-Za-z0-9._-]{30,}", "[redacted]", msg)
     return urllib.parse.quote(cleaned[:100])
 
 
 # Export the two sub-routers for inclusion in the main router.
-__all__ = ["_yt_conn", "_short_yt", "_yt_uploads", "_yt_schedules",
-           "init_youtube_service"]
+__all__ = ["_yt_conn", "_short_yt", "_yt_uploads", "_yt_schedules", "init_youtube_service"]

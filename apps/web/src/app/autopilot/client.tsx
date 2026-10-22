@@ -10,6 +10,8 @@ import { API_URL, api } from '@/lib/api';
 type OverviewData = {
   pending_review_count: number;
   scheduled_count: number;
+  paused_count?: number;
+  is_all_paused?: boolean;
   uploaded_count: number;
   daily_target: number;
   time_slots: string[];
@@ -51,6 +53,7 @@ type ScheduledItem = {
   short_type: string;
   language: string;
   scheduled_at_utc: string;
+  schedule_state?: string;
   upload_status: string;
   video_url: string;
   thumbnail_url: string;
@@ -250,6 +253,82 @@ export default function AutopilotClient() {
     }
   };
 
+  // Pause Scheduled Upload
+  const handlePauseSchedule = async (item: ScheduledItem) => {
+    setActionLoadingId(item.schedule_id || item.short_id);
+    try {
+      await api(`/youtube/schedules/${item.schedule_id}/pause`, { method: 'POST' });
+      setBannerNotice({
+        type: 'ok',
+        message: `⏸️ Upload paused for "${item.title}". It will not be uploaded until resumed.`,
+      });
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Pause failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Resume Scheduled Upload
+  const handleResumeSchedule = async (item: ScheduledItem) => {
+    setActionLoadingId(item.schedule_id || item.short_id);
+    try {
+      await api(`/youtube/schedules/${item.schedule_id}/resume`, { method: 'POST' });
+      setBannerNotice({
+        type: 'ok',
+        message: `▶️ Upload resumed for "${item.title}". It will upload when due.`,
+      });
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Resume failed';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Pause All Scheduled Uploads
+  const handlePauseAll = async () => {
+    setActionLoadingId('all-schedules');
+    try {
+      const res = await api<{ ok: boolean; paused_count: number }>('/autopilot/schedule-queue/pause-all', {
+        method: 'POST',
+      });
+      setBannerNotice({
+        type: 'ok',
+        message: `⏸️ Paused all ${res.paused_count} scheduled uploads! Automatic YouTube publishing is completely stopped.`,
+      });
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to pause all uploads';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  // Resume All Scheduled Uploads
+  const handleResumeAll = async () => {
+    setActionLoadingId('all-schedules');
+    try {
+      const res = await api<{ ok: boolean; resumed_count: number }>('/autopilot/schedule-queue/resume-all', {
+        method: 'POST',
+      });
+      setBannerNotice({
+        type: 'ok',
+        message: `▶️ Resumed all ${res.resumed_count} scheduled uploads! They will publish to YouTube when their slots arrive.`,
+      });
+      await loadData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to resume all uploads';
+      setBannerNotice({ type: 'err', message });
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   // Delete Short from Disk & Database
   const handleDeleteShort = async () => {
     if (!deletingItem) return;
@@ -314,6 +393,11 @@ export default function AutopilotClient() {
 
   /* ── Render ─────────────────────────────────────────────────────────────── */
 
+  const totalScheduled = scheduledItems.length;
+  const pausedCount = scheduledItems.filter((s) => s.schedule_state === 'paused').length;
+  const isAllPaused = totalScheduled > 0 && pausedCount === totalScheduled;
+  const hasActiveSchedules = totalScheduled > 0;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-6)' }}>
       {/* Page Header */}
@@ -322,6 +406,38 @@ export default function AutopilotClient() {
         subtitle="Cross-project review pipeline: Review all rendered videos, approve into the daily 3-per-day YouTube publishing schedule, and clean up uploaded media."
         actions={
           <div className="btn-row">
+            {hasActiveSchedules && (
+              isAllPaused ? (
+                <button
+                  type="button"
+                  style={{
+                    background: '#10b981',
+                    color: '#fff',
+                    fontWeight: 700,
+                  }}
+                  onClick={handleResumeAll}
+                  disabled={actionLoadingId === 'all-schedules'}
+                  title="Resume all paused scheduled uploads"
+                >
+                  {actionLoadingId === 'all-schedules' ? 'Resuming…' : `▶️ Resume All (${pausedCount})`}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="secondary"
+                  style={{
+                    borderColor: '#f59e0b',
+                    color: '#f59e0b',
+                    fontWeight: 700,
+                  }}
+                  onClick={handlePauseAll}
+                  disabled={actionLoadingId === 'all-schedules'}
+                  title="Pause all scheduled uploads so no shorts are uploaded"
+                >
+                  {actionLoadingId === 'all-schedules' ? 'Pausing…' : `⏸️ Pause All Uploads (${totalScheduled})`}
+                </button>
+              )
+            )}
             <button
               type="button"
               className="secondary"
@@ -436,6 +552,20 @@ export default function AutopilotClient() {
           <span className="chip" style={{ marginLeft: 6 }}>
             {overview?.scheduled_count ?? scheduledItems.length}
           </span>
+          {isAllPaused && (
+            <span
+              className="chip"
+              style={{
+                marginLeft: 6,
+                background: 'rgba(234, 179, 8, 0.2)',
+                color: '#eab308',
+                borderColor: 'rgba(234, 179, 8, 0.4)',
+                fontWeight: 700,
+              }}
+            >
+              PAUSED
+            </span>
+          )}
         </button>
 
         <button
@@ -768,14 +898,91 @@ export default function AutopilotClient() {
                 Timezone: {overview?.timezone || 'Asia/Kolkata'}. Approved shorts are automatically dispatched to YouTube when their slot arrives.
               </div>
             </div>
-            <button
-              type="button"
-              className="secondary sm"
-              onClick={() => setSettingsOpen(true)}
-            >
-              ⚙ Edit Cadence Slots
-            </button>
+            <div className="btn-row">
+              {hasActiveSchedules && (
+                isAllPaused ? (
+                  <button
+                    type="button"
+                    className="sm"
+                    style={{
+                      background: '#10b981',
+                      color: '#fff',
+                      fontWeight: 700,
+                    }}
+                    onClick={handleResumeAll}
+                    disabled={actionLoadingId === 'all-schedules'}
+                    title="Resume all paused YouTube uploads"
+                  >
+                    {actionLoadingId === 'all-schedules' ? 'Resuming…' : `▶️ Resume All Uploads (${pausedCount})`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="secondary sm"
+                    style={{
+                      borderColor: '#f59e0b',
+                      color: '#f59e0b',
+                      fontWeight: 700,
+                    }}
+                    onClick={handlePauseAll}
+                    disabled={actionLoadingId === 'all-schedules'}
+                    title="Pause all scheduled video uploads so no shorts are uploaded"
+                  >
+                    {actionLoadingId === 'all-schedules' ? 'Pausing…' : `⏸️ Pause All Uploads (${totalScheduled})`}
+                  </button>
+                )
+              )}
+              <button
+                type="button"
+                className="secondary sm"
+                onClick={() => setSettingsOpen(true)}
+              >
+                ⚙ Edit Cadence Slots
+              </button>
+            </div>
           </div>
+
+          {isAllPaused && (
+            <div
+              style={{
+                padding: '14px 18px',
+                borderRadius: 'var(--radius-sm)',
+                background: 'rgba(234, 179, 8, 0.12)',
+                border: '1px solid rgba(234, 179, 8, 0.35)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 'var(--sp-4)',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 24 }}>⏸️</span>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: '#eab308' }}>
+                    Publishing Queue is PAUSED ({pausedCount} short{pausedCount > 1 ? 's' : ''} on hold)
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-2)' }}>
+                    All automated YouTube uploads are stopped. Shorts will remain in their slots but will not be published until you resume.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="sm"
+                style={{
+                  background: '#10b981',
+                  color: '#fff',
+                  fontWeight: 700,
+                }}
+                onClick={handleResumeAll}
+                disabled={actionLoadingId === 'all-schedules'}
+              >
+                {actionLoadingId === 'all-schedules' ? 'Resuming…' : '▶️ Resume All Now'}
+              </button>
+            </div>
+          )}
 
           {scheduledItems.length === 0 ? (
             <EmptyState
@@ -843,17 +1050,31 @@ export default function AutopilotClient() {
 
                       <div style={{ flex: 1 }}>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
-                          <span
-                            className="chip"
-                            style={{
-                              background: 'var(--info-dim)',
-                              color: 'var(--info)',
-                              borderColor: 'var(--info-border)',
-                              fontWeight: 700,
-                            }}
-                          >
-                            🕒 {formatScheduleDate(item.scheduled_at_utc)}
-                          </span>
+                          {item.schedule_state === 'paused' ? (
+                            <span
+                              className="chip"
+                              style={{
+                                background: 'rgba(234, 179, 8, 0.15)',
+                                color: '#eab308',
+                                borderColor: 'rgba(234, 179, 8, 0.35)',
+                                fontWeight: 700,
+                              }}
+                            >
+                              ⏸️ PAUSED (was {formatScheduleDate(item.scheduled_at_utc)})
+                            </span>
+                          ) : (
+                            <span
+                              className="chip"
+                              style={{
+                                background: 'var(--info-dim)',
+                                color: 'var(--info)',
+                                borderColor: 'var(--info-border)',
+                                fontWeight: 700,
+                              }}
+                            >
+                              🕒 {formatScheduleDate(item.scheduled_at_utc)}
+                            </span>
+                          )}
                           <span className="chip">{item.project_name}</span>
                           <Badge status={item.short_type} label={item.short_type} />
                           <span className="chip" style={{ textTransform: 'uppercase' }}>
@@ -872,6 +1093,37 @@ export default function AutopilotClient() {
 
                     {/* Right: Actions */}
                     <div className="btn-row" style={{ flexShrink: 0 }}>
+                      {item.schedule_state === 'paused' ? (
+                        <button
+                          type="button"
+                          className="sm"
+                          style={{
+                            background: '#10b981',
+                            color: '#fff',
+                            fontWeight: 700,
+                          }}
+                          onClick={() => handleResumeSchedule(item)}
+                          disabled={actionLoadingId === (item.schedule_id || item.short_id)}
+                          title="Resume scheduled upload"
+                        >
+                          {actionLoadingId === (item.schedule_id || item.short_id) ? 'Resuming…' : '▶️ Resume Upload'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="secondary sm"
+                          style={{
+                            color: '#f59e0b',
+                            borderColor: '#f59e0b',
+                            fontWeight: 700,
+                          }}
+                          onClick={() => handlePauseSchedule(item)}
+                          disabled={actionLoadingId === (item.schedule_id || item.short_id)}
+                          title="Pause this scheduled upload so it will not upload today"
+                        >
+                          {actionLoadingId === (item.schedule_id || item.short_id) ? 'Pausing…' : '⏸️ Pause Upload'}
+                        </button>
+                      )}
                       <Link
                         href={`/shorts/${item.short_id}`}
                         className="btn secondary sm"

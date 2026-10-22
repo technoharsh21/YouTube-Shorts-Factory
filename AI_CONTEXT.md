@@ -1,5 +1,25 @@
 # AI Context
 
+## Current handoff — sequential audit fixes complete (2026-10-21)
+
+Read `docs/AUDIT_FIX_PROGRESS.md` for the latest state; the earlier audit is
+historical. All corrected quality gates pass: 1345 tests, 5 skips, Ruff clean,
+strict mypy clean (156 source files), web build/type-check clean. Services have
+been restarted. Creator chose scene-matched narration and authorized existing
+project `1` / Rick and Morty S02E02 for review; its three historical renders were
+inspected. Series context, atomic packs/shortages, speed-aware fingerprinted
+captions, cut-safe recap shots, complete explicit overlays and empty-path handling
+are now implemented. No new real-provider episode batch or publication was run.
+
+## Latest handoff — 2026-10-21 generation audit
+
+Creator wants English-dubbed cartoon/anime sources and all existing short types.
+Main target 30–60s, default recap 50s; shorter teasers permitted. Keep current
+Gemini. Hindi pack variants are optional. See
+`docs/SHORTS_GENERATION_AUDIT_2026-10-21.md` before further improvements. Automated
+suite: 1326 passed/5 skipped; web build/type-check passed, Ruff/mypy still fail.
+Services were not restarted; existing transcripts need reanalysis for word timing.
+
 ## Product
 
 YouTube Shorts Factory converts legally usable long-form videos into original commentary-driven Shorts.

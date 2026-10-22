@@ -20,12 +20,12 @@ from shorts_factory.db.repos import (
     YouTubeUploadRepository,
 )
 from shorts_factory.jobs.queue import JobQueue
+from shorts_factory.worker.main import poll_schedules_once
 from shorts_factory.youtube import ScheduleConflictError
 from shorts_factory.youtube.fake import FakeYouTubeClient
 from shorts_factory.youtube.keystore import TokenKeyStore
 from shorts_factory.youtube.model import UploadMetadata
 from shorts_factory.youtube.service import YouTubeUploadService
-from shorts_factory.worker.main import poll_schedules_once
 
 
 def _setup_service(tmp_path: Path) -> tuple[YouTubeUploadService, Database, str]:
@@ -83,17 +83,29 @@ def _setup_service(tmp_path: Path) -> tuple[YouTubeUploadService, Database, str]
         run_id=run["id"],
         requirements={"count": 1},
     )
-    for stage in ["narrating", "timing", "tts", "composing", "rendering", "validating", "completed"]:
+    for stage in [
+        "narrating",
+        "timing",
+        "tts",
+        "composing",
+        "rendering",
+        "validating",
+        "completed",
+    ]:
         shorts.set_status(short["id"], stage)
-    shorts.set_stage_output(short["id"], output_path=str(dummy_video), meta={
-        "review": {
-            "status": "approved",
-            "reviewer": "test",
-            "created_at": "2024-01-01T00:00:00+00:00",
-            "updated_at": "2024-01-01T00:00:00+00:00",
-            "approved_at": "2024-01-01T00:00:00+00:00",
-        }
-    })
+    shorts.set_stage_output(
+        short["id"],
+        output_path=str(dummy_video),
+        meta={
+            "review": {
+                "status": "approved",
+                "reviewer": "test",
+                "created_at": "2024-01-01T00:00:00+00:00",
+                "updated_at": "2024-01-01T00:00:00+00:00",
+                "approved_at": "2024-01-01T00:00:00+00:00",
+            }
+        },
+    )
 
     keystore = TokenKeyStore(settings, tmp_path / "secrets")
     conn_repo = YouTubeConnectionRepository(db)
@@ -102,7 +114,9 @@ def _setup_service(tmp_path: Path) -> tuple[YouTubeUploadService, Database, str]
         channel_title="Test Channel",
         channel_thumbnail_url=None,
         scopes=["https://www.googleapis.com/auth/youtube.upload"],
-        credential_blob=keystore.encrypt({"access_token": "acc", "refresh_token": "ref", "expires_at": 9999999999}),
+        credential_blob=keystore.encrypt(
+            {"access_token": "acc", "refresh_token": "ref", "expires_at": 9999999999}
+        ),
         key_source="keyfile",
         access_token_expires_at="2099-01-01T00:00:00Z",
     )
@@ -140,7 +154,9 @@ def test_cannot_schedule_if_already_uploaded(tmp_path: Path) -> None:
         video_checksum_sha256="dummy",
     )
     uploads = service.upload_repo.list_for_short(short_id)
-    service.upload_repo.set_uploaded(uploads[0]["id"], youtube_video_id="yt123", youtube_response={})
+    service.upload_repo.set_uploaded(
+        uploads[0]["id"], youtube_video_id="yt123", youtube_response={}
+    )
 
     # Scheduling should now be refused with ScheduleConflictError
     with pytest.raises(ScheduleConflictError, match="already been uploaded"):
@@ -230,9 +246,10 @@ def test_sync_upload_status_detects_deletion(tmp_path: Path) -> None:
         self_declared_made_for_kids=False,
         video_checksum_sha256="checksum",
     )
-    service.upload_repo.set_uploaded(rec["id"], youtube_video_id="deleted_on_yt", youtube_response={})
+    service.upload_repo.set_uploaded(
+        rec["id"], youtube_video_id="deleted_on_yt", youtube_response={}
+    )
 
     res = service.sync_upload_status(rec["id"])
     assert res["status"] == "failed"
     assert res["error_kind"] == "deleted"
-

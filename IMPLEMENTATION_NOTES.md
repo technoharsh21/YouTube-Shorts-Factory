@@ -1,8 +1,139 @@
 # Implementation Notes
 
+## Clip/recap duplicate boundaries and encoder runtime (2026-10-22)
+
+`get_existing_scene_ranges()` excludes episode-wide macro recap candidates
+by default for clip deduplication. `existing_episode_recap()` instead queries
+source SHA-256 or source ID, `generation_method='episode_recap'`, language,
+and active/published status. Direct recap uses a transaction for precheck,
+candidate, Short and enqueue. Normal `/shorts/` similarly wraps duplicate
+lookup and insert to serialize concurrent requests; an orphaned in-progress
+same-candidate row returns 409 rather than creating another.
+`FFmpegService.nvenc_usable()` encodes one 64x64 frame to the null muxer;
+`resolve_encoder(AUTO)` chooses CPU with `gpu_fallback` if that fails, while
+`resolve_encoder(NVENC)` raises. The encoder listing alone is insufficient
+on hosts lacking NVIDIA's CUDA runtime. Reloaded the API/worker after the queue
+drained and retried three affected Shorts in place (no new Short rows). All
+three passed validation and retain the CPU fallback reason. Explicit `force=true` in
+normal Short creation/approval still intentionally bypasses duplicate checks;
+recaps of different languages from one episode are distinct outputs.
+
+## 60% preview and narrated series discovery (2026-10-22)
+
+`WatermarkPositioner` uses the `window_60` branch (60% center window); the
+renderer already supported this framing, but the interactive canvas had fallen
+through to the 32%-height centered layout. In `pipeline/candidates.py`, both
+`handle_deduplicate` and `handle_rank` call `get_existing_scene_ranges` without
+`include_ranked_candidates`; actual created shorts remain protected by the same
+SHA-256 cross-project scene check. A previous project's ranked-only candidates
+must not block every moment in a re-imported copy of that source. Integration
+coverage exercises narrated and original-audio series searches with a created
+scene and an unused previously ranked scene.
+
 This file stores details needed by future coding agents.
 
+## Documentation cleanup (2026-10-21)
+
+All 24 historical `PHASE_*_REPORT.md` files and temporary audit docs were removed. All project specs, architecture guidelines, decisions, implementation notes, changelogs, and ADRs remain intact and serve as the single source of truth for the codebase.
+
+
+## Project data reset (2026-10-21)
+
+All project media under `storage/media/projects/` and all database records in `projects`, `source_videos`, `shorts`, `candidates`, `candidate_runs`, `artifacts`, `jobs`, `job_attempts`, `youtube_schedule` were purged upon user request. The database was vacuumed and verified with `PRAGMA integrity_check`. Branding assets and background music library remain preserved.
+
+
+## 60% window cropped framing layout (`window_60`) (2026-10-21)
+
+- Added `LayoutName.WINDOW_60 = "window_60"` to `render/profile.py`.
+- In `render/layouts.py`:
+  - Canvas: `1080 x 1920`. Target window: `win_w = w (1080)`, `win_h = cfg.bg_window_h if (cfg.bg_window_h and cfg.bg_window_h != 608) else int(h * 0.60 // 2 * 2)` (= 1152), `win_y = (h - win_h) // 2` (= 384).
+  - Background: Full canvas blurred copy (`scale=w:h:force_original_aspect_ratio=increase,crop=w:h,gblur=sigma=20.0`).
+  - Foreground: Scaled to cover window (`scale=win_w:win_h:force_original_aspect_ratio=increase:flags=lanczos,crop=win_w:win_h`).
+  - Overlay: `overlay=0:384` centers the sharp cropped window vertically.
+- In `pipeline/shorts.py`: `_resolve_shot_layout` preserves `LayoutName.WINDOW_60` and `LayoutName.FULL_BLEED` across multi-shot plans so director shots do not downgrade to `CENTERED`.
+
+
+## Multi-shot director render timeline speed scaling (2026-10-21)
+
+When anti-copyright speed alteration or custom playback speed is applied (`video_speed != 1.0`):
+- In `_render_multi_shot` (`render/vertical.py`), each shot slice from the source video is extracted at 1.0x speed without individual PTS adjustments.
+- Applying `setpts` per-shot caused filter pad naming collisions (`[v_spd]`) and premature freeze-frame padding (`tpad=stop_mode=clone`) when each shot segment was padded to unscaled duration.
+- The correct pattern is: render individual shots and transitions at native 1.0x, apply `setpts=PTS/{cfg.video_speed:.4f}` to the concatenated `[joined]` stream, and clamp final duration to `total_s / cfg.video_speed` with `-t` on both video and audio maps.
+- On render validation failure in `_h_validate` (`pipeline/shorts.py`), broken `.mp4` files and `artifacts` records are actively deleted so that retries do not reuse corrupted files or confuse workers.
+
+
+## Sequential audit fixes — complete
+
+See `docs/AUDIT_FIX_PROGRESS.md`. Database.transaction() shares a context-local
+connection across existing repositories/queue, enabling pack rollback. Do not
+swallow errors inside an atomic pack. Pack counts are ceilings; shortages are
+reported instead of filling with duplicate scenes. Captions use effective playback
+time and retain fingerprint suffixes; older files remain readable. Hook responses
+now expose source/provider/model/fallback_reason, and AI output is schema-validated.
+
+Final gates: 1345 passed/5 skipped, Ruff clean, strict mypy clean, frontend build
+and type-check clean. Services restarted from repository root. Empty optional
+paths normalize to None, not Path('.'). SeriesContext lives in requirements JSON;
+no DB migration is needed. Narration system guidance `match-scene-v1` is shared
+by routed/direct providers and recorded in metadata. Legacy audio-processing
+field names remain compatible; UI labels describe their actual editing effects.
+
+## Anime/cartoon configuration audit (2026-10-21)
+
+See `docs/SHORTS_GENERATION_AUDIT_2026-10-21.md` for verified mode inventory,
+configuration corrections, check results and remaining defects. Pack requests now
+accept nested `config: GenerationConfig`; format-specific kwargs win over shared
+fields. The wizard consumes ProductionPackResponse.items. Language-only voice
+selection prefers installed matching defaults rather than hardcoded model names.
+Defaults are English-only packs, 50s recap, 30–60s main discovery, shorter teasers.
+Local transcription now requests word timestamps; old artifacts need reanalysis.
+Existing staged pause/resume and effects work was preserved. No services restarted.
+
 ## Current baseline
+
+## YouTube Scheduled Upload Pause & Resume Controls (2026-10-21)
+
+- **Database Schema Migration 16 (`db/database.py`)**:
+  - `youtube_schedule` table rebuilt with `'paused'` allowed in `state` `CHECK` constraint.
+  - Partial unique index `ux_youtube_schedules_active_version` includes `paused` so a user cannot schedule a second upload for the same version while paused.
+- **State Machine Transitions (`youtube/schedule.py`)**:
+  - `scheduled` -> `paused`, `paused` -> `scheduled`, `retry_wait` -> `paused`, `paused` -> `cancelled`, `paused` -> `failed`.
+  - `ScheduleRepository.due_for_upload` filters `WHERE (state = 'scheduled' OR (state = 'retry_wait' AND updated_at <= ?)) AND scheduled_at_utc <= ?`, which inherently ignores `paused`.
+- **API & Service Layer (`youtube/service.py`, `api/youtube_routes.py`)**:
+  - `YouTubeUploadService.pause_schedule(schedule_id)`: validates non-terminal state, sets state to `paused`. Idempotent if already `paused`.
+  - `YouTubeUploadService.resume_schedule(schedule_id)`: validates `paused` state, sets state to `scheduled`. Idempotent if already `scheduled`.
+  - `POST /youtube/schedules/{schedule_id}/pause` and `POST /youtube/schedules/{schedule_id}/resume`.
+- **Autopilot Master Pause All & Resume All (`autopilot/client.tsx`, `api/autopilot_routes.py`, `youtube/schedule.py`)**:
+  - `ScheduleRepository.pause_all()` transitions all `scheduled` or `retry_wait` schedules to `paused` in one atomic operation.
+  - `ScheduleRepository.resume_all()` transitions all `paused` schedules to `scheduled`.
+  - Endpoints `POST /autopilot/schedule-queue/pause-all` and `POST /autopilot/schedule-queue/resume-all`.
+  - `GET /autopilot/overview` returns `paused_count` and `is_all_paused`.
+- **Frontend (`apps/web/src/app/youtube/page.tsx`, `apps/web/src/app/shorts/[id]/client.tsx`, `apps/web/src/app/autopilot/client.tsx`)**:
+  - Schedule item actions render `⏸️ Pause` button when `state === "scheduled" || state === "retry_wait"`.
+  - Renders `▶️ Resume` button when `state === "paused"`.
+  - Short detail page (`/shorts/[id]`) active schedule check includes `"paused"`, allowing users to pause or resume directly from the short inspector.
+  - Autopilot Release Hub (`/autopilot`) displays master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button in the page header and in the Publishing Schedule toolbar, plus a yellow queue-paused banner.
+
+## Centered Video Zoom, Original-Audio Speed Shift & Color Grading (2026-10-21)
+
+- **Centered Video & Layout Zoom Effect (`render/vertical.py`, `render/layouts.py`)**:
+  - `RenderConfig` fields: `zoom_scale: float = 1.0`, clamped in `[1.0, 2.0]`. Fingerprint adds `"zoom_scale"` only when `!= 1.0` so legacy caches stay valid.
+  - Centered zoom calculation: `s = f"{cfg.zoom_scale:.3f}"`, foreground filter `crop=trunc(iw/{s}/2)*2:trunc(ih/{s}/2)*2:(iw-ow)/2:(ih-oh)/2` before canvas scaling (`scale=w:-2` in centered layout or `scale=w:h` in full bleed).
+  - Background layer in `CENTERED` continues to fill the 1080x1920 canvas with Gaussian blur without distortion.
+- **Original-Audio Speed Shift (`audio/mix.py`, `render/vertical.py`, `pipeline/shorts.py`)**:
+  - When `narration_preference == "original_audio"` and `anti_copyright_shield` is enabled (or explicit `video_speed` configured), video playback speed is sped up (e.g. `1.03x`):
+    - Video filter: `setpts=PTS/{cfg.video_speed:.4f}`.
+    - Audio filter: `atempo={cfg.atempo_shift:.4f}` where `atempo_shift = video_speed`.
+    - Both video and audio clamped to `effective_duration_s = duration_s / video_speed`.
+    - `validate_render` validates that probed duration matches `expected_duration_s / cfg.video_speed`.
+  - For narrated shorts (AI TTS), speed adjustment is skipped (`video_speed = 1.0`, `atempo_shift = 1.008` acoustic-only), ensuring neural voiceover timing is not desynced.
+- **Vibrant Color Grading (`render/vertical.py`, `render/layouts.py`)**:
+  - `RenderConfig` fields: `contrast: float = 1.0`, `saturation: float = 1.0`, `brightness: float = 0.0`.
+  - Filter: `eq=contrast={contrast:.2f}:saturation={saturation:.2f}` applied to the base composited frame prior to burning watermarks and subtitles.
+  - Keeps white/yellow caption text and branding graphics clean and undistorted.
+- **Generation & UI Configuration (`generation.py`, `generate-config.tsx`)**:
+  - `GenerationConfig` exposes `zoom_scale`, `zoom_effect`, `video_speed`, `color_grade_enabled`, `contrast`, and `saturation`.
+  - Front-end `<GenerateConfig />` includes dedicated checkboxes under the Anti-Copyright Dialogue Shield for 106% center zoom and +5% vibrant color grade, with dynamic notice for 1.03x speedup on original audio.
 
 ## Transcript Speech Completion & Video Truncation Resolution (2026-10-20)
 

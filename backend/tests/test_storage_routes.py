@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from shorts_factory.api.main import create_app
+from shorts_factory.candidates.model import Candidate
 from shorts_factory.config import Settings
 from shorts_factory.db.database import Database
 from shorts_factory.db.repos import (
@@ -15,8 +17,6 @@ from shorts_factory.db.repos import (
     CandidateRunRepository,
     ShortRepository,
 )
-from shorts_factory.candidates.model import Candidate
-from datetime import UTC, datetime
 
 
 @pytest.fixture
@@ -132,7 +132,9 @@ def test_clean_tmp_scratch_files(client: TestClient, env) -> None:
     assert not scratch_file.exists()
 
 
-def test_reclaim_uploaded_shorts(client: TestClient, env_db: Database, env, small_video: Path) -> None:
+def test_reclaim_uploaded_shorts(
+    client: TestClient, env_db: Database, env, small_video: Path
+) -> None:
     _, settings = env
     media_root = settings.resolved_media_root()
 
@@ -157,9 +159,11 @@ def test_reclaim_uploaded_shorts(client: TestClient, env_db: Database, env, smal
             (str(video_path), short_id),
         )
         conn.execute(
-            "INSERT INTO youtube_upload (id, short_id, fingerprint, status, youtube_video_id, title, description,"
-            " tags_json, category_id, privacy_status, video_checksum_sha256, created_at, updated_at)"
-            " VALUES ('up_rec_1', ?, 'fprec', 'uploaded', 'yt_vid_abc', 'Title', 'Desc', '[]', '22', 'public',"
+            "INSERT INTO youtube_upload (id, short_id, fingerprint, status, youtube_video_id, "
+            "title, description, tags_json, category_id, privacy_status, "
+            "video_checksum_sha256, created_at, updated_at)"
+            " VALUES ('up_rec_1', ?, 'fprec', 'uploaded', 'yt_vid_abc', 'Title', "
+            "'Desc', '[]', '22', 'public',"
             " 'deadbeef', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
             (short_id,),
         )
@@ -172,7 +176,9 @@ def test_reclaim_uploaded_shorts(client: TestClient, env_db: Database, env, smal
     assert stats_data["uploaded_reclaimable_bytes"] == 50 * 1024
 
     # Execute reclaim
-    clean_res = client.post("/storage/clean", json={"clean_temp": False, "clean_uploaded_shorts": True})
+    clean_res = client.post(
+        "/storage/clean", json={"clean_temp": False, "clean_uploaded_shorts": True}
+    )
     assert clean_res.status_code == 200
     clean_data = clean_res.json()
     assert clean_data["cleaned_uploaded_shorts"] == 1

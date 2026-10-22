@@ -178,7 +178,7 @@ def test_autopilot_server_restart_recovery_from_database(
     api_client: TestClient,
     tmp_path: Path,
 ) -> None:
-    """Test that if in-memory state is wiped (server restarted on day 2), /autopilot/status recovers history from DB."""
+    """Recover status history from the DB after a server restart."""
     from shorts_factory.api import autopilot_routes
 
     episodes_dir = tmp_path / "episodes_day2"
@@ -220,7 +220,7 @@ def test_autopilot_deduplication_skips_already_created_shorts(
     api_client: TestClient,
     tmp_path: Path,
 ) -> None:
-    """Test that if an episode already has shorts created, scanning and starting skips regenerating them."""
+    """Scanning and starting skip episodes with existing shorts."""
     episodes_dir = tmp_path / "episodes_dedup"
     episodes_dir.mkdir(parents=True, exist_ok=True)
     for i in [1, 2, 3]:
@@ -238,3 +238,16 @@ def test_autopilot_deduplication_skips_already_created_shorts(
     scan_data = scan_res.json()
     assert scan_data["total_episodes_found"] == 3
     assert len(scan_data["episodes"]) == 3
+
+
+def test_autopilot_pause_all_and_resume_all_endpoints(api_client: TestClient) -> None:
+    # Initially 0 schedules paused
+    res_pause = api_client.post("/autopilot/schedule-queue/pause-all")
+    assert res_pause.status_code == 200
+    assert res_pause.json()["ok"] is True
+    assert res_pause.json()["paused_count"] == 0
+
+    res_resume = api_client.post("/autopilot/schedule-queue/resume-all")
+    assert res_resume.status_code == 200
+    assert res_resume.json()["ok"] is True
+    assert res_resume.json()["resumed_count"] == 0

@@ -6,21 +6,16 @@ Covers:
 3. Validation and normalization of complete sentence endings.
 """
 
+import wave
 from datetime import UTC, datetime
 from pathlib import Path
-import wave
-
-import pytest
 
 from shorts_factory.candidates.model import Candidate
 from shorts_factory.narration.generate import (
-    min_word_budget,
     recommended_segment_count,
     target_word_budget,
     word_budget,
 )
-from shorts_factory.ai.schemas import NarrationResponse
-from shorts_factory.narration.model import NarrationSegment
 from shorts_factory.pipeline.shorts import _get_effective_recap_duration
 
 
@@ -43,6 +38,7 @@ class FakeSourceRepo:
         class FakeSource:
             def __init__(self, dur: float):
                 self.duration_s = dur
+
         return FakeSource(self.duration_s)
 
 
@@ -78,7 +74,7 @@ def _write_wav(path: Path, duration_s: float) -> None:
 
 
 def test_effective_duration_un_narrated_preserves_full_candidate_duration() -> None:
-    """Un-narrated shorts (original audio only, tts_fingerprint is None) preserve full candidate scene."""
+    """Original-audio shorts without TTS preserve the full candidate scene."""
     cand = _make_candidate("cand_moment", dur_s=32.22, gen_method="transcript_window")
     short = {
         "id": "short_1",
@@ -91,8 +87,10 @@ def test_effective_duration_un_narrated_preserves_full_candidate_duration() -> N
     assert eff_dur == 32.22
 
 
-def test_effective_duration_adapts_to_narration_audio_eliminating_dead_tails(tmp_path: Path, monkeypatch) -> None:
-    """When voiceover narration finishes, video adapts to narration duration + 0.4s buffer so video does not keep running with dead audio."""
+def test_effective_duration_adapts_to_narration_audio_eliminating_dead_tails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Video follows narration duration plus a 0.4s buffer, avoiding silent tails."""
     cand = _make_candidate("cand_moment", dur_s=32.22, gen_method="transcript_window")
     short = {
         "id": "short_1",
@@ -107,15 +105,20 @@ def test_effective_duration_adapts_to_narration_audio_eliminating_dead_tails(tmp
     _write_wav(tts_wav, 19.8)
 
     import shorts_factory.pipeline.shorts as smod
-    monkeypatch.setattr(smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav))
+
+    monkeypatch.setattr(
+        smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav)
+    )
 
     eff_dur = _get_effective_recap_duration(short, cand, deps)
-    # Must adapt to narration + 0.4s (20.2s) to prevent dead background video running after voiceover!
+    # Adapt to narration + 0.4s (20.2s), avoiding a silent video tail.
     assert abs(eff_dur - 20.20) < 0.01
 
 
-def test_effective_duration_extends_for_moment_when_tts_slightly_longer(tmp_path: Path, monkeypatch) -> None:
-    """If voiceover speech takes 31.3s on a 30.5s moment, extend video so voiceover is not cut off mid-word."""
+def test_effective_duration_extends_for_moment_when_tts_slightly_longer(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Extend a 30.5s moment for 31.3s of narration to avoid clipped speech."""
     cand = _make_candidate("cand_moment_long", dur_s=30.49, gen_method="transcript_window")
     short = {
         "id": "short_2",
@@ -130,7 +133,10 @@ def test_effective_duration_extends_for_moment_when_tts_slightly_longer(tmp_path
     _write_wav(tts_wav, 31.30)
 
     import shorts_factory.pipeline.shorts as smod
-    monkeypatch.setattr(smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav))
+
+    monkeypatch.setattr(
+        smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav)
+    )
 
     eff_dur = _get_effective_recap_duration(short, cand, deps)
     # Must extend to 31.3 + 0.4 = 31.7s
@@ -147,7 +153,10 @@ def test_effective_duration_trims_silent_tail_for_recap(tmp_path: Path, monkeypa
     _write_wav(tts_wav, 35.0)
 
     import shorts_factory.pipeline.shorts as smod
-    monkeypatch.setattr(smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav))
+
+    monkeypatch.setattr(
+        smod, "_artifact_for", lambda s_id, k, d, fingerprint=None: FakeTTSArtifact(tts_wav)
+    )
 
     eff_dur = _get_effective_recap_duration(short, cand, deps)
     # Must trim to 35.0 + 0.4 = 35.4s

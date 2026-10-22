@@ -77,10 +77,18 @@ def test_windows_omit_mid_episode_intro() -> None:
         created_at=datetime.now(UTC),
         segments=[
             TranscriptSegment(id="s1", start=5.0, end=25.0, text="Cold open hook happens here."),
-            TranscriptSegment(id="s2", start=30.0, end=55.0, text="More prologue before opening song."),
-            TranscriptSegment(id="s3_op", start=70.0, end=140.0, text="Catchy anime opening lyrics singing."),
-            TranscriptSegment(id="s4", start=160.0, end=190.0, text="Main plot begins after the opening."),
-            TranscriptSegment(id="s5", start=200.0, end=240.0, text="Hero fights villain in intense climax."),
+            TranscriptSegment(
+                id="s2", start=30.0, end=55.0, text="More prologue before opening song."
+            ),
+            TranscriptSegment(
+                id="s3_op", start=70.0, end=140.0, text="Catchy anime opening lyrics singing."
+            ),
+            TranscriptSegment(
+                id="s4", start=160.0, end=190.0, text="Main plot begins after the opening."
+            ),
+            TranscriptSegment(
+                id="s5", start=200.0, end=240.0, text="Hero fights villain in intense climax."
+            ),
             TranscriptSegment(id="s6", start=250.0, end=290.0, text="Resolution of the battle."),
         ],
     )
@@ -122,9 +130,13 @@ def test_recap_candidate_skips_mid_episode_cuts() -> None:
             TranscriptSegment(id="s1", start=10.0, end=30.0, text="Prologue story begins."),
             TranscriptSegment(id="s2_theme", start=90.0, end=180.0, text="Theme song plays here."),
             TranscriptSegment(id="s3", start=300.0, end=350.0, text="Main conflict develops."),
-            TranscriptSegment(id="s4_ad", start=600.0, end=630.0, text="Mid-episode commercial bumper."),
+            TranscriptSegment(
+                id="s4_ad", start=600.0, end=630.0, text="Mid-episode commercial bumper."
+            ),
             TranscriptSegment(id="s5", start=800.0, end=850.0, text="Climactic battle unfolds."),
-            TranscriptSegment(id="s6_outro", start=1100.0, end=1180.0, text="Ending credits theme."),
+            TranscriptSegment(
+                id="s6_outro", start=1100.0, end=1180.0, text="Ending credits theme."
+            ),
         ],
     )
     sc = ScenesDocument(
@@ -184,9 +196,11 @@ def test_generation_config_roundtrips_timeline_cuts() -> None:
     assert "timeline_cuts" in dumped
     assert len(dumped["timeline_cuts"]) == 2
 
-    reqs = ShortRequirements.model_validate({
-        "timeline_cuts": dumped["timeline_cuts"],
-    })
+    reqs = ShortRequirements.model_validate(
+        {
+            "timeline_cuts": dumped["timeline_cuts"],
+        }
+    )
     assert len(reqs.timeline_cuts) == 2
     assert reqs.timeline_cuts[0].start_s == 90.0
     assert reqs.timeline_cuts[0].label == "opening"
@@ -198,8 +212,6 @@ def test_source_media_video_endpoint(tmp_path: Path) -> None:
 
     from shorts_factory.api.main import create_app
     from shorts_factory.config import Settings
-    from shorts_factory.db.repos import ProjectRepository, SourceVideoRepository
-    from shorts_factory.models import Project, SourceVideo
 
     db_path = tmp_path / "db" / "test.db"
     media_root = tmp_path / "media"
@@ -223,10 +235,13 @@ def test_source_media_video_endpoint(tmp_path: Path) -> None:
         proj_id = proj_resp.json()["id"]
 
         # Import source via API
-        src_resp = client.post("/sources/import", json={
-            "project_id": proj_id,
-            "source_path": str(dummy_video),
-        })
+        src_resp = client.post(
+            "/sources/import",
+            json={
+                "project_id": proj_id,
+                "source_path": str(dummy_video),
+            },
+        )
         assert src_resp.status_code == 201
         src_id = src_resp.json()["id"]
 

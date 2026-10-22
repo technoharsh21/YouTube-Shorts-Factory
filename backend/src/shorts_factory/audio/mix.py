@@ -191,12 +191,17 @@ def compose_audio(
         else:
             args += ["-map", "0:a"]
 
+    out_duration_s = (
+        duration_s / cfg.atempo_shift
+        if (cfg.anti_copyright_shield and cfg.atempo_shift != 1.0 and cfg.atempo_shift > 0)
+        else duration_s
+    )
     args += [
         "-vn",
         "-ar", str(cfg.sample_rate),
         "-ac", str(cfg.channels),
         "-c:a", "pcm_s16le",
-        "-t", f"{duration_s:.3f}",
+        "-t", f"{out_duration_s:.3f}",
     ]
 
     out_path = Path(out_path)

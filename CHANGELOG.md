@@ -1,5 +1,169 @@
 # Changelog
 
+## Deduplication & Auto Encoder Probe (2026-10-22)
+
+- Prevent same-language episode recap duplication, including cross-project
+  re-imports, while allowing ordinary clips after a recap is generated.
+- Serialize single-Short scene deduplication and enqueue; reject a second
+  orphaned pending Short for the same candidate.
+- Test actual NVENC/CUDA initialization for Auto mode and fall back to CPU with
+  recorded provenance; explicit GPU-only mode fails early with useful details.
+- Verification: 1353 passed, 5 skipped; backend Ruff and strict mypy passed,
+  frontend type-check and production build passed.
+
+## 60% Framing Preview & Series Moments (2026-10-22)
+
+- Render `window_60` correctly on the large interactive 9:16 preview canvas.
+- Allow re-imported videos to discover unused scenes despite another project's
+  ranked/selected-only candidates; still reject overlap with created shorts.
+- Restore the chosen series voice mode from the latest run on page reload and
+  explain empty search results with an actionable retry hint.
+- Verification: 132 focused backend tests passed, 1 skipped; web build and
+  type-check, targeted Ruff, strict mypy passed.
+
+## Service Startup & Node Environment Resolution (2026-10-22)
+
+- Updated [`scripts/dev.sh`](file:///home/web-lp-044/Documents/youtube-shorts-factory/scripts/dev.sh) to automatically source NVM environment if `pnpm` is not present in the current subshell PATH (resilient to Node.js version updates).
+- Restarted all local development services (`ssf-api`, `ssf-worker`, and Next.js frontend). Both API (port 8750) and Web UI (port 3000) are healthy.
+
+
+## Documentation Clean-up (2026-10-21)
+
+- Removed 24 historical phase report files (`PHASE_1_REPORT.md` through `PHASE_14_REPORT.md`, `PHASE_AI_*`, etc.) and 6 historical audit report files from the repository root, `backend/`, and `docs/`.
+- Preserved mandatory persistent memory documentation (`PROJECT_SPEC.md`, `ARCHITECTURE.md`, `DEVELOPMENT_PLAN.md`, `PROJECT_STATUS.md`, `DECISIONS.md`, `IMPLEMENTATION_NOTES.md`, `CHANGELOG.md`, `KNOWN_ISSUES.md`, `AI_CONTEXT.md`, `PROVENANCE.md`, `PROMPT_REGISTRY.md`, `QUALITY_MODEL.md`, `docs/adr/*`).
+
+
+## User Data Reset & Media Purge (2026-10-21)
+
+- Purged all project media directories (`storage/media/projects/*`), including all uploaded source video files, analysis files, speech extractions, and rendered shorts (~1.5GB freed).
+- Cleared all operational and project database tables (`projects`, `source_videos`, `shorts`, `candidates`, `candidate_runs`, `artifacts`, `jobs`, `job_attempts`, `ai_jobs`, `youtube_schedule`, `youtube_oauth_state`).
+- Vacuumed SQLite database (`storage/shorts_factory.db`), restoring clean slate with zero projects and zero jobs.
+- Preserved branding setup (`storage/branding/`) and background audio tracks (`storage/media/music/`).
+- Restarted backend worker and web server processes.
+
+
+## 60% Screen Window Cropped Framing Layout (`window_60`) (2026-10-21)
+
+- **New Framing Layout `LayoutName.WINDOW_60` (`render/layouts.py`, `render/profile.py`)**:
+  - Implemented 60% screen window layout: scales and crops 16:9 video footage into a centered window occupying 60% of vertical screen height (`1080 x 1152px`, `y = 384px`), with cinematic blurred video fill covering the top 20% and bottom 20% safe zones.
+  - Avoids extreme 68% side-cropping of 9:16 full-bleed while preventing the small 32% letterbox of centered mode.
+  - Leaves dedicated margin space for hook headlines/branding at the top and animated dynamic subtitles at the bottom.
+  - Supports optional custom window height/position overrides via `bg_window_h` and `bg_window_y`.
+- **Pipeline & UI Integration (`generation.py`, `config.py`, `schemas.py`, `pipeline/shorts.py`, `generate-config.tsx`)**:
+  - Added `"window_60"` to `render_framing` literal schemas and API validation.
+  - Exposed `🖼️ 60% Window (Cropped 60% Height, Blurred Fill)` in the generator framing options dropdown.
+  - Preserved `LayoutName.FULL_BLEED` and `LayoutName.WINDOW_60` in multi-shot director plan resolution.
+- **Verification**:
+  - Added `test_window_60_filter_graph` in `test_phase14_renderer.py` asserting correct scale-to-cover (`scale=1080:1152`), center crop (`crop=1080:1152`), blur background, and overlay positioning (`overlay=0:384`).
+  - All 49 renderer tests and 9 effects tests passed; frontend TypeScript checked cleanly (`tsc --noEmit`).
+
+
+## Multi-Shot Director Render Timeline Speed Scaling & Artifact Cleanup (2026-10-21)
+
+- **Multi-Shot Render Video Speed Scaling (`render/vertical.py`)**:
+  - Fixed render validation failure where multi-shot director shorts with speed alteration (e.g., anti-copyright shield `video_speed=1.03` with original audio) failed validation due to duration mismatch (`46.367s` rendered vs `44.987s` expected).
+  - In `_render_multi_shot`, per-shot chains are now built with `shot_cfg = replace(cfg, video_speed=1.0)` to prevent pad label collisions (`[v_spd]`) and per-shot freeze frame padding across individual cuts.
+  - Accelerated the joined video stream PTS post-concat (`setpts=PTS/{cfg.video_speed:.4f}[v_spd]`) and set output duration clamping to `out_total_s = total_s / cfg.video_speed` on both video and audio streams (`-t {out_total_s:.3f}`).
+- **Defective Render Artifact Cleanup (`pipeline/shorts.py`)**:
+  - In `_h_validate`, if vertical video validation fails, any invalid output `.mp4` file on disk and its corresponding database artifact entry are immediately unlinked/deleted to ensure clean retry execution.
+- **Verification**:
+  - Added unit test `test_multishot_render_with_video_speed` in `test_zoom_speed_color_effects.py`.
+  - Retried Project 3 short `40871945f7d940ce923e8b18ebf56325` (and sibling `d9eb66225e4843c38d7776f5194442fe`), both successfully rendered and validated at 45.0s / 43.6s and transitioned to `completed`. All 9 effects tests and 48 renderer tests passed.
+
+
+## Sequential Generation Audit Fixes (2026-10-21)
+
+- Repaired AI hook invocation, output validation, bounded attempts and visible
+  AI/template provenance; removed unsupported automatic six-word banners.
+- Made pack writes atomic with rollback, enforced distinct scene allocation,
+  exposed shortages, prevalidated voices and created speech-boundary teasers.
+- Fixed recap artifact persistence/reuse, excluded-shot boundaries, real template
+  thumbnails/URLs, speed-scaled caption sidecars and fingerprinted filenames.
+- Added grounded SeriesContext and match-scene narration guidance/final-part
+  closure validation; retained current Gemini and English 30–60s defaults.
+- Fixed blank optional paths, overlay deletion/zero positioning, preset ducking,
+  invalid autopilot profile names and remaining lint/type failures.
+- Verification: **1345 passed, 5 skipped**; Ruff, strict mypy, frontend
+  type-check/build pass. Existing episode outputs reviewed; services restarted.
+- Full report: `docs/AUDIT_FIX_PROGRESS.md`.
+
+## Anime/Cartoon Generation Audit & Configuration Corrections (2026-10-21)
+
+- Set creator defaults to English, 30–60s main discovery and 50s recaps;
+  Hindi pack outputs are opt-in and short teasers remain available.
+- Fixed production-pack UI response tracking, shared config/template propagation,
+  caption disable handling and invalid short/58s duration bounds.
+- Resolve language-only narration voices from installed models; original audio
+  does not require an installed voice for its output-language selection.
+- Enabled word timestamps in local/example configuration and fixed missing names
+  in scanner, caption, metadata and publishing paths.
+- Added four regression cases; full suite: 1326 passed, 5 skipped. Web build/type
+  checks passed. Remaining lint/type failures and recommendations are documented
+  in `docs/SHORTS_GENERATION_AUDIT_2026-10-21.md`.
+
+## YouTube Scheduled Upload Pause & Resume Controls (2026-10-21)
+
+- **Database Schema Migration 16 (`db/database.py`)**:
+  - Rebuilt `youtube_schedule` table to add `'paused'` to the `state` `CHECK` constraint (`scheduled`, `paused`, `processing`, `awaiting_publish`, `published`, `cancelled`, `failed`, `retry_wait`).
+  - Updated partial unique index `ux_youtube_schedules_active_version` so that a `paused` schedule counts as an active schedule for the short version, preventing conflicting duplicate schedules while paused.
+  - Bumped `LATEST_SCHEMA_VERSION = 16`.
+- **Schedule State Machine & Repository (`youtube/schedule.py`)**:
+  - Added `"paused"` to `ScheduleState`, `ACTIVE_SCHEDULE_STATES`, and `PRE_UPLOAD_CANCEL_STATES`.
+  - Added valid transitions:
+    - `scheduled` -> `paused`
+    - `paused` -> `scheduled` (resume)
+    - `retry_wait` -> `paused`
+    - `paused` -> `cancelled`
+    - `paused` -> `failed`
+  - Added `ScheduleRepository.pause(schedule_id)` and `ScheduleRepository.resume(schedule_id)`.
+  - Background queue query `due_for_upload` queries `state = 'scheduled' OR (state = 'retry_wait' AND updated_at <= ?)`, automatically skipping paused uploads without deleting local records.
+- **YouTube Upload Service & API Endpoints (`youtube/service.py`, `api/youtube_routes.py`)**:
+  - Added `YouTubeUploadService.pause_schedule(schedule_id)` and `YouTubeUploadService.resume_schedule(schedule_id)` with conflict checks against terminal states (`cancelled`, `published`, `failed`) and active in-flight states (`processing`, `awaiting_publish`).
+  - Added `POST /youtube/schedules/{schedule_id}/pause` and `POST /youtube/schedules/{schedule_id}/resume` endpoints with detailed 409 conflict and 404 not found responses.
+- **Web UI Controls (`youtube/page.tsx`, `shorts/[id]/client.tsx`)**:
+  - On the YouTube Schedules Dashboard (`/youtube`):
+    - Added `⏸️ Pause` button for active `scheduled` and `retry_wait` items.
+    - Added `▶️ Resume` button for `paused` items.
+    - Added visual `PAUSED` status badge styling.
+  - On the Short Details Page (`/shorts/[id]`):
+    - Updated active schedule detection to treat `"paused"` as active so details remain visible.
+    - Added `⏸️ Pause Schedule` / `▶️ Resume Schedule` action buttons alongside `Cancel Schedule`.
+- **Autopilot Master Pause All & Resume All (`autopilot/client.tsx`, `api/autopilot_routes.py`, `youtube/schedule.py`)**:
+  - Added `ScheduleRepository.pause_all()` and `ScheduleRepository.resume_all()` bulk state transitions.
+  - Added endpoints `POST /autopilot/schedule-queue/pause-all` and `POST /autopilot/schedule-queue/resume-all`.
+  - Added `paused_count` and `is_all_paused` metrics to `GET /autopilot/overview`.
+  - In Autopilot Release Hub (`/autopilot`):
+    - Added a master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button directly in the page header actions and in the Publishing Schedule toolbar.
+    - Added an alert banner in the Publishing Schedule tab indicating when the queue is paused with a 1-click **`▶️ Resume All Now`** button.
+    - Added individual **`⏸️ Pause Upload`** / **`▶️ Resume Upload`** buttons and `⏸️ PAUSED` status chips on each scheduled card in the daily 3/day release queue.
+- **Testing & Verification**:
+  - Added `backend/tests/test_schedule_pause_resume.py` covering transition matrix, repository pause/resume, `due_for_upload` exclusion, and service conflict handling.
+  - Added `test_pause_and_resume_flow`, `test_pause_unknown_404`, and `test_resume_unknown_404` to `backend/tests/test_phase9_api.py`.
+  - All 215 YouTube test suites passed; frontend typecheck passed with 0 errors.
+
+## Centered Video Zoom, Original-Audio Speed Shift & Color Grading (2026-10-21)
+
+- **Centered Video & Layout Zoom Effect (`render/vertical.py`, `render/layouts.py`)**:
+  - Added `zoom_scale` (default `1.0`, configurable e.g. `1.06` for 106% anti-fingerprint micro-crop) to `RenderConfig`.
+  - Added deterministic center crop `crop=trunc(iw/{s}/2)*2:trunc(ih/{s}/2)*2:(iw-ow)/2:(ih-oh)/2` on the foreground layer across all layouts (`CENTERED`, `SMART`, `FULL_BLEED`, `PRESENTATION`, `CARD`, `TOP_BOTTOM`, `CUSTOM_TEMPLATE`).
+  - Supports punch-in / zoom effects in single-candidate renders while preserving full blurred background framing in centered layouts. Default `zoom_scale = 1.0` is 100% byte-identical to legacy graphs.
+- **Original-Audio Speed Shift (`audio/mix.py`, `render/vertical.py`, `pipeline/shorts.py`)**:
+  - Enforced that video/audio playback speed modification (e.g. `1.03x`) applies **only when using original scene audio** (`narration_preference == "original_audio"` or un-narrated shorts with `anti_copyright_shield`), keeping neural TTS voiceovers completely unaffected and in sync.
+  - In `render/vertical.py`: added `setpts=PTS/{video_speed:.4f}` and scaled duration clamping `-t out_duration_s`.
+  - In `audio/mix.py`: applied synchronized `atempo={atempo_shift:.4f}` and output duration calculation so audio and video terminate in exact lockstep.
+  - In `validate_render`: updated duration validation tolerance to measure against `expected_duration_s / cfg.video_speed`.
+- **Vibrant Color Grading (`render/vertical.py`, `render/layouts.py`)**:
+  - Added `contrast` (default `1.0`, e.g. `1.05` for +5%), `saturation` (default `1.0`, e.g. `1.05` for +5%), and `brightness` (default `0.0`) to `RenderConfig`.
+  - Injects deterministic FFmpeg `eq=contrast={contrast:.2f}:saturation={saturation:.2f}` into the composited video stream before burning watermarks and captions, preserving clean graphic text and subtitle legibility while modifying raw digital pixel signatures.
+- **UI & Generation Configuration Controls (`generation.py`, `generate-config.tsx`)**:
+  - Added typed fields `zoom_scale`, `zoom_effect`, `video_speed`, `color_grade_enabled`, `contrast`, and `saturation` to `GenerationConfig`.
+  - Exposed UI controls in `generate-config.tsx` under the Anti-Copyright Dialogue Shield section:
+    - 🔍 Center Zoom Effect (106% micro-crop) toggle.
+    - 🎨 Vibrant Color Grade (+5% Contrast & Saturation) toggle.
+    - Dynamic status guidance indicating 1.03x synchronized video/audio speedup when using Original Audio.
+- **Comprehensive Unit Tests (`test_zoom_speed_color_effects.py`)**:
+  - Added 8 dedicated unit tests verifying zoom crops across all layouts, color grade `eq` placement before watermark overlay, video speed PTS scaling, combined effect chains, `GenerationConfig` serialization, and `MixConfig` speed multipliers. All 95 core tests and 170 full-suite regression tests pass.
+
 ## Elimination of Dead Video Tails & Narration Pacing Synchronization (2026-10-20)
 
 - **Elimination of Dead Video Tails After Narration Completes (`pipeline/shorts.py`)**:
@@ -162,6 +326,14 @@
   - In `orchestrator.py`: Runs intra-run window deduplication (`suppress_overlapping`), cross-project candidate suppression, and maintains `used_scenes` across types so Action Clips, Comedy Clips, and Dialogue Punchlines select mutually exclusive, non-overlapping scenes and distinct dialogues.
 - **Batch Pack Candidate Mutual Exclusion (`batch/pack.py`)**:
   - Maintains `used_pack_scenes` as clips are allocated across Hindi moments, English moments, Dialogues, and Teasers to maximize scene diversity.
+- **Autopilot Master Pause All & Resume All (`autopilot/client.tsx`, `api/autopilot_routes.py`, `youtube/schedule.py`)**:
+  - Added `ScheduleRepository.pause_all()` and `ScheduleRepository.resume_all()` bulk state transitions.
+  - Added endpoints `POST /autopilot/schedule-queue/pause-all` and `POST /autopilot/schedule-queue/resume-all`.
+  - Added `paused_count` and `is_all_paused` metrics to `GET /autopilot/overview`.
+  - In Autopilot Release Hub (`/autopilot`):
+    - Added a master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button directly in the page header actions and in the Publishing Schedule toolbar.
+    - Added an alert banner in the Publishing Schedule tab indicating when the queue is paused with a 1-click **`▶️ Resume All Now`** button.
+    - Added individual **`⏸️ Pause Upload`** / **`▶️ Resume Upload`** buttons and `⏸️ PAUSED` status chips on each scheduled card in the daily 3/day release queue.
 - **Testing & Verification**:
   - Expanded `backend/tests/test_creation_dedup.py` to 9 comprehensive tests covering transcript text matching, cross-project candidate suppression, review approval gate rejection with HTTP 409, and autopilot scanner pre-checks.
   - Passed 212 tests across touched test suites with zero failures. Web typecheck clean.
@@ -186,6 +358,14 @@
   - In `POST /shorts/`, rejects candidates overlapping $\ge 40\%$ with previously created completed shorts or uploaded YouTube videos with HTTP 409 Conflict unless `force=True`.
 - **Cross-Project Source SHA-256 Upload & Auto-Scheduler Hardening (`auto_scheduler.py`, `service.py`)**:
   - Upgraded SQL queries in both `auto_scheduler.py` and `service.py` to match `c.source_sha256 = :sha256 OR s.source_id = :source_id`, guaranteeing cross-project duplicate detection at upload time.
+- **Autopilot Master Pause All & Resume All (`autopilot/client.tsx`, `api/autopilot_routes.py`, `youtube/schedule.py`)**:
+  - Added `ScheduleRepository.pause_all()` and `ScheduleRepository.resume_all()` bulk state transitions.
+  - Added endpoints `POST /autopilot/schedule-queue/pause-all` and `POST /autopilot/schedule-queue/resume-all`.
+  - Added `paused_count` and `is_all_paused` metrics to `GET /autopilot/overview`.
+  - In Autopilot Release Hub (`/autopilot`):
+    - Added a master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button directly in the page header actions and in the Publishing Schedule toolbar.
+    - Added an alert banner in the Publishing Schedule tab indicating when the queue is paused with a 1-click **`▶️ Resume All Now`** button.
+    - Added individual **`⏸️ Pause Upload`** / **`▶️ Resume Upload`** buttons and `⏸️ PAUSED` status chips on each scheduled card in the daily 3/day release queue.
 - **Testing & Verification**:
   - Added `backend/tests/test_creation_dedup.py` with 4 comprehensive tests (temporal overlap metrics, candidate suppression, cross-project existing scene queries, and HTTP 409 creation guard). All 4 passed.
   - Full suite of 152 tests passed across touched modules with zero regressions. Web typecheck clean.
@@ -227,6 +407,14 @@
 - **Watermark & Overlay Positioner Cleanup (`watermark-positioner.tsx`)**:
   - Removed redundant "OVERLAY ELEMENTS FREE PLACEMENT" sliders card (Top Hook Banner, Series Badge, Subtitles Y sliders).
   - Streamlined UI by keeping direct 9:16 canvas drag-and-drop as the primary interface for repositioning overlay text/subtitles, while keeping logo dimensions, opacity, zoom controls, presets, and default buttons intact.
+- **Autopilot Master Pause All & Resume All (`autopilot/client.tsx`, `api/autopilot_routes.py`, `youtube/schedule.py`)**:
+  - Added `ScheduleRepository.pause_all()` and `ScheduleRepository.resume_all()` bulk state transitions.
+  - Added endpoints `POST /autopilot/schedule-queue/pause-all` and `POST /autopilot/schedule-queue/resume-all`.
+  - Added `paused_count` and `is_all_paused` metrics to `GET /autopilot/overview`.
+  - In Autopilot Release Hub (`/autopilot`):
+    - Added a master **`⏸️ Pause All Uploads`** / **`▶️ Resume All Uploads`** button directly in the page header actions and in the Publishing Schedule toolbar.
+    - Added an alert banner in the Publishing Schedule tab indicating when the queue is paused with a 1-click **`▶️ Resume All Now`** button.
+    - Added individual **`⏸️ Pause Upload`** / **`▶️ Resume Upload`** buttons and `⏸️ PAUSED` status chips on each scheduled card in the daily 3/day release queue.
 - **Testing & Verification**:
   - Web TypeScript compilation clean (`tsc --noEmit`).
   - Pytest suites `test_branding_watermark.py` and `test_generation_config.py` passed (40/40 passed).

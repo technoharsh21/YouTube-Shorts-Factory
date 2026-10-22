@@ -21,15 +21,14 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def _escape(text: str) -> str:
-    return _CONTROL.sub("", text.replace("{", "").replace("}", "")
-                        ).replace("\\", "")
+    return _CONTROL.sub("", text.replace("{", "").replace("}", "")).replace("\\", "")
 
 
 def ass_timestamp(seconds: float) -> str:
     """ASS timing is ``H:MM:SS.cc`` — centiseconds, hours unpadded."""
     cs = round(seconds * 100)
     h, rem = divmod(cs, 360_000)  # 3600 s/h × 100 cs/s
-    m, rem = divmod(rem, 6_000)   # 60 s/min × 100 cs/s
+    m, rem = divmod(rem, 6_000)  # 60 s/min × 100 cs/s
     s, cs = divmod(rem, 100)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
@@ -82,10 +81,7 @@ def render_ass(
     ]
     if text_hook and text_hook.strip():
         # HookBanner: top-center (Alignment 8), bold yellow text with thick black outline
-        if hook_y is not None and hook_y > 0:
-            top_mv = max(40, hook_y)
-        else:
-            top_mv = max(144, round(canvas_height * 0.08))
+        top_mv = hook_y if hook_y is not None else max(144, round(canvas_height * 0.08))
         hook_font_size = 54 if len(text_hook.strip()) > 35 else 62
         style_lines.append(
             f"Style: HookBanner,{style.font},{hook_font_size},"
@@ -94,10 +90,10 @@ def render_ass(
         )
     if series_badge and series_badge.strip():
         # SeriesBadge: top-left (Alignment 7), compact white font with shadow/box
-        if series_badge_y is not None and series_badge_y > 0:
-            badge_mv = max(40, series_badge_y)
-        elif hook_y is not None and hook_y > 0:
-            badge_mv = max(40, hook_y)
+        if series_badge_y is not None:
+            badge_mv = series_badge_y
+        elif hook_y is not None:
+            badge_mv = hook_y
         else:
             badge_mv = max(144, round(canvas_height * 0.08))
         style_lines.append(
@@ -108,13 +104,16 @@ def render_ass(
     events = []
     if series_badge and series_badge.strip():
         clean_badge = _escape(series_badge.strip().upper())
-        badge_pos_tag = f"{{\\an7\\pos({series_badge_x},{badge_mv})}}" if series_badge_x is not None else ""
+        badge_pos_tag = (
+            f"{{\\an7\\pos({series_badge_x},{badge_mv})}}" if series_badge_x is not None else ""
+        )
         events.append(
-            f"Dialogue: 2,0:00:00.00,{ass_timestamp(document.duration_s)},SeriesBadge,,0,0,0,,{badge_pos_tag}[{clean_badge}]"
+            f"Dialogue: 2,0:00:00.00,{ass_timestamp(document.duration_s)},"
+            f"SeriesBadge,,0,0,0,,{badge_pos_tag}[{clean_badge}]"
         )
     if text_hook and text_hook.strip():
         raw_hook = text_hook.strip().upper()
-        raw_lines = [l.strip() for l in raw_hook.split("\n") if l.strip()]
+        raw_lines = [line.strip() for line in raw_hook.split("\n") if line.strip()]
         if not raw_lines:
             raw_lines = [raw_hook]
         if len(raw_lines) == 1 and len(raw_lines[0]) > 28:
@@ -122,10 +121,11 @@ def render_ass(
             if len(words) >= 4:
                 mid = len(words) // 2
                 raw_lines = [" ".join(words[:mid]), " ".join(words[mid:])]
-        clean_hook = "\\N".join(_escape(l) for l in raw_lines)
+        clean_hook = "\\N".join(_escape(line) for line in raw_lines)
         hook_pos_tag = f"{{\\an8\\pos({hook_x},{top_mv})}}" if hook_x is not None else ""
         events.append(
-            f"Dialogue: 1,0:00:00.00,{ass_timestamp(hook_duration_s)},HookBanner,,0,0,0,,{hook_pos_tag}{clean_hook}"
+            f"Dialogue: 1,0:00:00.00,{ass_timestamp(hook_duration_s)},"
+            f"HookBanner,,0,0,0,,{hook_pos_tag}{clean_hook}"
         )
     hl_c = ass_color(style.highlight_color)
     pri_c = ass_color(style.primary_color)
@@ -159,7 +159,8 @@ def render_ass(
 
                 line_text = "\\N".join(rebuilt_lines)
                 events.append(
-                    f"Dialogue: 0,{ass_timestamp(w_start)},{ass_timestamp(w_end)},Default,,0,0,0,,{line_text}"
+                    f"Dialogue: 0,{ass_timestamp(w_start)},{ass_timestamp(w_end)},"
+                    f"Default,,0,0,0,,{line_text}"
                 )
         else:
             events.append(
@@ -184,8 +185,7 @@ def render_ass(
         *style_lines,
         "",
         "[Events]",
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
-        "Effect, Text",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     return "\n".join(header + events) + "\n"
 
@@ -207,14 +207,19 @@ def write_ass(
     caption_y: int | None = None,
 ) -> None:
     with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(render_ass(document, style,
-                            canvas_width=canvas_width,
-                            canvas_height=canvas_height,
-                            text_hook=text_hook,
-                            hook_duration_s=hook_duration_s,
-                            series_badge=series_badge,
-                            hook_x=hook_x,
-                            hook_y=hook_y,
-                            series_badge_x=series_badge_x,
-                            series_badge_y=series_badge_y,
-                            caption_y=caption_y))
+        fh.write(
+            render_ass(
+                document,
+                style,
+                canvas_width=canvas_width,
+                canvas_height=canvas_height,
+                text_hook=text_hook,
+                hook_duration_s=hook_duration_s,
+                series_badge=series_badge,
+                hook_x=hook_x,
+                hook_y=hook_y,
+                series_badge_x=series_badge_x,
+                series_badge_y=series_badge_y,
+                caption_y=caption_y,
+            )
+        )

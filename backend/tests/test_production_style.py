@@ -293,8 +293,16 @@ def test_ass_karaoke_word_highlighting_and_bottom_bar():
         ],
     )
     ass_text = render_ass(doc, style, canvas_width=1080, canvas_height=1920)
-    assert "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,{\\c&H0000E6FF&}Nobita{\\c&H00FFFFFF&} aimed" in ass_text
-    assert "Dialogue: 0,0:00:00.50,0:00:01.00,Default,,0,0,0,,Nobita {\\c&H0000E6FF&}aimed{\\c&H00FFFFFF&}" in ass_text
+    assert (
+        "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,"
+        "{\\c&H0000E6FF&}Nobita{\\c&H00FFFFFF&} aimed"
+        in ass_text
+    )
+    assert (
+        "Dialogue: 0,0:00:00.50,0:00:01.00,Default,,0,0,0,,"
+        "Nobita {\\c&H0000E6FF&}aimed{\\c&H00FFFFFF&}"
+        in ass_text
+    )
 
 
 def test_audio_mix_loudness_normalization(tmp_path: Path):
@@ -382,6 +390,7 @@ def test_viral_hook_narration_prompt_selection():
     """Verify that viral_hook tone selects the viral-hook prompt."""
     from datetime import UTC, datetime
     from unittest.mock import MagicMock
+
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.candidates.requirements import ShortRequirements
     from shorts_factory.narration.generate import generate_narration
@@ -405,8 +414,8 @@ def test_viral_hook_narration_prompt_selection():
     reqs = ShortRequirements.model_validate({"tone": "viral_hook"})
     mock_provider = MagicMock()
     mock_provider.complete.return_value = (
-        '{"candidate_id": "cand_vh", "segments": [{"segment_id": "s1", "role": "hook", "text": "This is a viral hook test."}], "notes": ""}'
-    )
+        '{"candidate_id": "cand_vh", "segments": [{"segment_id": "s1", "role": "hook", '
+        '"text": "This is a viral hook test."}], "notes": ""}')
 
     generate_narration(cand, reqs, mock_provider, provider_model="test")
     call_args = mock_provider.complete.call_args[0]
@@ -415,8 +424,9 @@ def test_viral_hook_narration_prompt_selection():
 
 
 def test_ass_hook_banner_rendering():
-    """Verify that render_ass renders HookBanner style and top dialogue event when text_hook is passed."""
+    """A hook creates the HookBanner style and top dialogue event."""
     from datetime import UTC, datetime
+
     from shorts_factory.subtitles.ass import render_ass
     from shorts_factory.subtitles.model import Caption, CaptionDocument, CaptionStyle, CaptionWord
 
@@ -450,8 +460,10 @@ def test_ass_hook_banner_rendering():
     )
     style = CaptionStyle()
     ass_out = render_ass(
-        doc, style,
-        canvas_width=1080, canvas_height=1920,
+        doc,
+        style,
+        canvas_width=1080,
+        canvas_height=1920,
         text_hook="HE RISKED EVERYTHING",
         hook_duration_s=2.5,
     )
@@ -462,6 +474,7 @@ def test_ass_hook_banner_rendering():
 def test_ass_series_badge_rendering():
     """Verify that render_ass renders SeriesBadge style and dialogue event across short duration."""
     from datetime import UTC, datetime
+
     from shorts_factory.subtitles.ass import render_ass
     from shorts_factory.subtitles.model import Caption, CaptionDocument, CaptionStyle, CaptionWord
 
@@ -495,8 +508,10 @@ def test_ass_series_badge_rendering():
     )
     style = CaptionStyle()
     ass_out = render_ass(
-        doc, style,
-        canvas_width=1080, canvas_height=1920,
+        doc,
+        style,
+        canvas_width=1080,
+        canvas_height=1920,
         series_badge="EP 16",
     )
     assert "Style: SeriesBadge" in ass_out
@@ -504,7 +519,7 @@ def test_ass_series_badge_rendering():
 
 
 def test_compose_audio_with_bgm_and_ducking(tmp_path):
-    """Verify that compose_audio properly configures 3-input sidechain mixing when BGM is present."""
+    """Background music enables three-input sidechain mixing."""
     cfg = MixConfig(
         source_volume=0.08,
         narration_volume=1.0,
@@ -552,8 +567,9 @@ def test_compose_audio_with_bgm_and_ducking(tmp_path):
 
 def test_karma_downfall_prompt_and_selection():
     """Verify karma-downfall prompt loading and tone routing."""
-    from unittest.mock import MagicMock
     from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
     from shorts_factory.ai.registry import KARMA_DOWNFALL_PROMPT_PATH, load_prompt
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.candidates.requirements import ShortRequirements
@@ -583,8 +599,8 @@ def test_karma_downfall_prompt_and_selection():
     reqs = ShortRequirements.model_validate({"tone": "karma_downfall"})
     mock_provider = MagicMock()
     mock_provider.complete.return_value = (
-        '{"candidate_id": "cand_kd", "segments": [{"segment_id": "s1", "role": "hook", "text": "Greed ruined everything."}], "notes": ""}'
-    )
+        '{"candidate_id": "cand_kd", "segments": [{"segment_id": "s1", "role": "hook", '
+        '"text": "Greed ruined everything."}], "notes": ""}')
 
     generate_narration(cand, reqs, mock_provider, provider_model="test")
     call_args = mock_provider.complete.call_args[0]
@@ -594,8 +610,9 @@ def test_karma_downfall_prompt_and_selection():
 
 def test_suspense_mystery_prompt_and_selection():
     """Verify suspense-mystery prompt loading and tone routing."""
-    from unittest.mock import MagicMock
     from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
     from shorts_factory.ai.registry import SUSPENSE_MYSTERY_PROMPT_PATH, load_prompt
     from shorts_factory.candidates.model import Candidate
     from shorts_factory.candidates.requirements import ShortRequirements
@@ -625,8 +642,8 @@ def test_suspense_mystery_prompt_and_selection():
     reqs = ShortRequirements.model_validate({"tone": "suspense_mystery"})
     mock_provider = MagicMock()
     mock_provider.complete.return_value = (
-        '{"candidate_id": "cand_sm", "segments": [{"segment_id": "s1", "role": "hook", "text": "Nobody saw it coming."}], "notes": ""}'
-    )
+        '{"candidate_id": "cand_sm", "segments": [{"segment_id": "s1", "role": "hook", '
+        '"text": "Nobody saw it coming."}], "notes": ""}')
 
     generate_narration(cand, reqs, mock_provider, provider_model="test")
     call_args = mock_provider.complete.call_args[0]
@@ -651,8 +668,14 @@ def test_custom_template_filter_graphs():
         bg_window_h=608,
     )
     graph_solid = build_filter_graph(cfg_solid, LayoutName.CUSTOM_TEMPLATE)
-    assert "[1:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920[bg]" in graph_solid
-    assert "[0:v]scale=1080:608:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:608[fg]" in graph_solid
+    assert (
+        "[1:v]scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920[bg]"
+        in graph_solid
+    )
+    assert (
+        "[0:v]scale=1080:608:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:608[fg]"
+        in graph_solid
+    )
     assert "[bg][fg]overlay=0:656:shortest=1" in graph_solid
 
     # 2. Alpha cutout frame (video behind frame)
@@ -670,10 +693,3 @@ def test_custom_template_filter_graphs():
     assert "[1:v]scale=1080:1920:flags=lanczos[frame]" in graph_alpha
     assert "[base][fg]overlay=0:656:shortest=1[mid]" in graph_alpha
     assert "[mid][frame]overlay=0:0" in graph_alpha
-
-
-
-
-
-
-

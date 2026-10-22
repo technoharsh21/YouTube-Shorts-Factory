@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
-from .model import AutopilotConfig, AutopilotScanResponse, EpisodeScanItem
+from .model import AutopilotConfig, AutopilotScanResponse, EpisodeScanItem, EpisodeStatus
 
 if TYPE_CHECKING:
     from ..db.database import Database
@@ -62,7 +62,7 @@ def scan_episodes_directory(
     min_size_bytes: int = 1024,
     db: Database | None = None,
 ) -> AutopilotScanResponse:
-    """Scan a directory for video files, probe durations, cross-reference DB history, and estimate total Shorts output."""
+    """Probe episode files, cross-reference history, and estimate Shorts output."""
     raw_path = folder_path if folder_path is not None else directory_path
     if raw_path is None:
         raw_path = config.folder_path if config else ""
@@ -94,6 +94,7 @@ def scan_episodes_directory(
     discovered_files.sort(key=lambda p: _natural_sort_key(p.name))
 
     cfg = config or AutopilotConfig(folder_path=str(dir_path))
+    shorts_per_ep = calculate_shorts_per_episode(cfg)
     pref = cfg.subtitle_preference
 
     from ..subtitles.detect import detect_subtitles_for_file, match_subtitle_track
@@ -102,7 +103,7 @@ def scan_episodes_directory(
     for p in discovered_files:
         size = p.stat().st_size
         duration_s = None
-        detected_subs: list[dict] = []
+        detected_subs: list[dict[str, Any]] = []
         selected_sub_label: str | None = None
         has_subs = False
         probe_dict: dict[str, Any] = {}
@@ -138,7 +139,7 @@ def scan_episodes_directory(
         already_proc = False
         existing_types: list[str] = []
         existing_count = 0
-        ep_status = "discovered"
+        ep_status: EpisodeStatus = "discovered"
 
         if db is not None:
             try:
@@ -147,7 +148,9 @@ def scan_episodes_directory(
                         "SELECT s.requirements_json, s.status FROM shorts s"
                         " JOIN source_videos sv ON sv.id = s.source_id"
                         " WHERE (sv.filename = ? OR sv.storage_path = ?"
-                        "        OR (sv.sha256 != '' AND sv.sha256 IN (SELECT sha256 FROM source_videos WHERE filename = ? OR storage_path = ?)))"
+                        "        OR (sv.sha256 != '' AND sv.sha256 IN "
+                        "(SELECT sha256 FROM source_videos "
+                        "WHERE filename = ? OR storage_path = ?)))"
                         " AND s.status != 'failed'",
                         (p.name, str(p), p.name, str(p)),
                     ).fetchall()
@@ -171,17 +174,31 @@ def scan_episodes_directory(
                         if cfg.short_types.enable_dialogue_punchlines:
                             configured_types.add("dialogue_punchline")
 
-                        all_configured_done = bool(configured_types and configured_types.issubset(set(existing_types)))
+                        all_configured_done = bool(
+                            configured_types and configured_types.issubset(set(existing_types))
+                        )
                         has_completed = any(r["status"] == "completed" for r in rows)
-                        already_proc = all_configured_done or (has_completed and existing_count >= shorts_per_ep)
-                        ep_status = "completed" if (all_configured_done or (has_completed and existing_count >= shorts_per_ep)) else "processing"
+                        already_proc = all_configured_done or (
+                            has_completed and existing_count >= shorts_per_ep
+                        )
+                        ep_status = (
+                            "completed"
+                            if (
+                                all_configured_done
+                                or (has_completed and existing_count >= shorts_per_ep)
+                            )
+                            else "processing"
+                        )
                     else:
                         src_row = conn.execute(
-                            "SELECT status FROM source_videos WHERE filename = ? OR storage_path = ?",
+                            "SELECT status FROM source_videos "
+                            "WHERE filename = ? OR storage_path = ?",
                             (p.name, str(p)),
                         ).fetchone()
                         if src_row:
-                            ep_status = str(src_row["status"])
+                            ep_status = src_row[
+                                "status"
+                            ]  # Pydantic validates persisted state below.
             except Exception as exc:
                 log.warning(
                     "could not cross-reference DB history during scan",
@@ -205,7 +222,6 @@ def scan_episodes_directory(
             )
         )
 
-    shorts_per_ep = calculate_shorts_per_episode(cfg)
     # Total shorts estimate accounts for episodes that haven't been completed yet
     total_new_shorts = 0
     for ep in episodes:
