@@ -1,6 +1,13 @@
 # Project Status
 
-## Current Follow-up — Duplicate Protection & NVENC Runtime Check (2026-10-22)
+## Current Follow-up — Wizard Mode Persistence on Resume (2026-10-22)
+
+- Persist `wizard_mode` inside candidate run requirements upon moment creation.
+- On resumption from database state, accurately reload `mode` and `selectedStyleId`
+  from the run requirements rather than falling back to the default `'series'` mode.
+- Frontend typecheck passed (`pnpm --filter @ssf/web typecheck`).
+
+## Previous Follow-up — Duplicate Protection & NVENC Runtime Check (2026-10-22)
 
 - Repeated moment searches keep deterministic transcript windows and may
   re-rank AI scores; only clips already created from the same source hash

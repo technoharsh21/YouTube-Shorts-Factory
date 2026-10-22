@@ -83,7 +83,11 @@ type CandidateRun = {
   error: string | null;
   created_at: string;
   counts?: { ranked?: number; selected?: number; shortage?: number; duplicates?: number };
-  requirements?: { narration_preference?: 'any' | 'narrated' | 'original_audio' };
+  requirements?: {
+    narration_preference?: 'any' | 'narrated' | 'original_audio';
+    /** Wizard mode stored so the correct Pick/Studio screen is restored on resume. */
+    wizard_mode?: 'highlights' | 'recap' | 'pack' | 'series';
+  };
 };
 
 type Candidate = {
@@ -556,6 +560,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
         || run?.requirements?.narration_preference === 'original_audio') {
         setSeriesVoiceMode(run.requirements.narration_preference);
       }
+      // Restore the wizard mode (highlights / recap / pack / series) from the
+      // saved requirements so the correct Pick screen is shown on resume.
+      // Without this, `mode` always defaults to 'series' and non-series runs
+      // incorrectly show the Series Studio step.
+      if (run?.requirements?.wizard_mode) {
+        setMode(run.requirements.wizard_mode);
+        const matchingStyle = WIZARD_STYLES.find((s) => s.mode === run.requirements!.wizard_mode);
+        if (matchingStyle) setSelectedStyleId(matchingStyle.id);
+      }
       if (run && run.status === 'completed') { setPhase('pick'); return; }
       if (run && RUN_DONE.has(run.status)) {
         setPhase('moments');
@@ -967,6 +980,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   ? 'Focus on finding high-suspense scenes with intense character dialogue or dramatic cliffhangers that leave viewers wanting the next part.'
                   : 'Focus on finding high-suspense moments suitable for multi-part series.')
               : (gen.form.custom_instruction || ''),
+            // Store wizard mode so the correct Pick / Series Studio screen is
+            // restored when the user navigates away and comes back.
+            wizard_mode: mode,
           },
         },
       });

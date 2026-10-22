@@ -1,5 +1,13 @@
 # Changelog
 
+## Wizard Mode Persistence & Candidate Run Resume (2026-10-22)
+
+- Persist `wizard_mode` in candidate run requirements so resuming a completed run
+  accurately reloads the selected style and mode (highlights, recap, pack, series).
+- Fix issue where non-series workflows defaulted to the Episodic Shorts Series Studio
+  after moments discovery or page reload.
+- Web typecheck and component validation verified.
+
 ## Deduplication & Auto Encoder Probe (2026-10-22)
 
 - Prevent same-language episode recap duplication, including cross-project
