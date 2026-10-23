@@ -353,8 +353,91 @@ def test_anime_recap_prompt_loading():
 
     spec = load_prompt(ANIME_RECAP_PROMPT_PATH)
     assert spec.id == "moment-narration/anime-recap"
-    assert spec.version == 1
-    assert "CHRONOLOGICAL SCENE-BY-SCENE STORYTELLING" in spec.body
+    assert spec.version == 2
+    assert "ONE CLEAR THROUGH-LINE" in spec.body
+
+
+def test_episode_recap_narration_uses_listenable_word_budget():
+    """Recap style must not request the old 240-300 WPM script."""
+    from datetime import UTC, datetime
+    from unittest.mock import MagicMock
+
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import generate_narration
+
+    cand = Candidate(
+        candidate_id="recap_1", run_id="run_1", project_id="proj_1",
+        source_id="src_1", source_sha256="0" * 64,
+        start_s=0.0, end_s=50.0, duration_s=50.0,
+        transcript_segment_ids=["seg_1"], text="A problem develops and is resolved.",
+        generation_method="episode_recap", generation_config={},
+        source_analysis_version={}, created_at=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+    provider = MagicMock()
+    provider.complete.return_value = (
+        '{"candidate_id":"recap_1","segments":['
+        '{"segment_id":"s1","role":"hook","text":"A problem begins."}],"notes":""}'
+    )
+
+    generate_narration(cand, ShortRequirements(), provider)
+    user_prompt = provider.complete.call_args.args[1]
+    assert '"target_words": 144' in user_prompt
+    assert '"max_words": 170' in user_prompt
+    assert "ONE CLEAR THROUGH-LINE" in user_prompt
+
+
+def test_routed_recap_budget_also_fits_timing():
+    """Both AI paths and the timing stage must agree on recap speech rates."""
+    import json
+    from datetime import UTC, datetime
+
+    from shorts_factory.ai.routed_narration import generate_narration_routed
+    from shorts_factory.ai.router import AIRouter
+    from shorts_factory.ai.routing import AICapability, ModelProfile
+    from shorts_factory.candidates.model import Candidate
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import recap_word_rates
+    from shorts_factory.narration.timing import apply_timing
+
+    candidate = Candidate(
+        candidate_id="recap_1", run_id="run_1", project_id="proj_1",
+        source_id="src_1", source_sha256="0" * 64,
+        start_s=0.0, end_s=50.0, duration_s=50.0,
+        transcript_segment_ids=["seg_1"], text="The story has a clear resolution.",
+        generation_method="episode_recap", created_at=datetime(2024, 1, 1, tzinfo=UTC),
+    )
+
+    class Provider:
+        name = "recap-test"
+
+        def complete(self, system: str, user: str) -> str:
+            assert '"target_words": 144' in user
+            assert '"max_words": 170' in user
+            return json.dumps({"candidate_id": "recap_1", "segments": [
+                {"segment_id": "s1", "role": "ending", "text": "story " * 144}
+            ], "notes": ""})
+
+    provider = Provider()
+    router = AIRouter(
+        llm_providers={provider.name: provider},
+        profiles={provider.name: ModelProfile(
+            provider=provider.name, model="test",
+            capabilities=(AICapability.TEXT, AICapability.STRUCTURED_JSON),
+        )},
+    )
+    outcome = generate_narration_routed(
+        candidate, ShortRequirements(), router, max_retries=0,
+    )
+    assert outcome.script is not None, outcome.error
+    rates = recap_word_rates(150.0, 190.0)
+    assert rates == (175.0, 205.0)
+    assert recap_word_rates(180.0, 210.0) == (180.0, 210.0)
+    timed = apply_timing(
+        outcome.script, words_per_minute=rates[0],
+        max_words_per_minute=rates[1], segment_gap_s=0.3,
+    )
+    assert timed.estimated_duration_s <= candidate.duration_s
 
 
 def test_viral_hook_profile_and_preset():
@@ -381,9 +464,10 @@ def test_viral_hook_prompt_loading():
 
     spec = load_prompt(VIRAL_HOOK_PROMPT_PATH)
     assert spec.id == "moment-narration/viral-hook"
-    assert spec.version == 1
+    assert spec.version == 2
     assert "ARCHETYPE A (CURIOSITY GAP)" in spec.body
     assert "ARCHETYPE B (CONTRARIAN SHOCK)" in spec.body
+    assert "spoken exchange and reaction ARE the payoff" in spec.body
 
 
 def test_viral_hook_narration_prompt_selection():

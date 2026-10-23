@@ -150,10 +150,10 @@ export function SubtitleTrackFields({
           </p>
         ) : (
           usable.map((t) => (
-            <label key={t.id} className="field">
+            <label key={t.id} className="subtitle-choice">
               <input type="radio" name={name} checked={choice === t.id}
                 onChange={() => onChoice(t.id)} />
-              {' '}{t.label}
+              <span>{t.label}</span>
               {t.is_default && <span className="badge muted">default</span>}
             </label>
           ))
@@ -167,17 +167,15 @@ export function SubtitleTrackFields({
       </fieldset>
       <fieldset className="gen-config-group">
         <legend>Audio alternative</legend>
-        <label className="field">
+        <label className="subtitle-choice">
           <input type="radio" name={name}
             checked={choice === TRANSCRIBE_ID}
             onChange={() => onChoice(TRANSCRIBE_ID)} />
-          {' '}Transcribe the audio instead (faster-whisper) — slower, but
-          works even without subtitles.
+          <span>Transcribe the audio instead — slower, but works even without subtitles.</span>
         </label>
       </fieldset>
     </div>
   );
 }
-
 
 

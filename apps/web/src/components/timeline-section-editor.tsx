@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { mediaUrl } from '@/lib/api';
 
 export type TimelineCut = {
@@ -78,6 +78,7 @@ export function TimelineSectionEditor({
   const [copiedStart, setCopiedStart] = useState<boolean>(false);
   const [copiedEnd, setCopiedEnd] = useState<boolean>(false);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(true);
 
   // Compute resolved stream URL
   const resolvedVideoUrl = videoUrl || (sourceId ? mediaUrl(`/sources/${sourceId}/media/video`) : null);
@@ -164,14 +165,14 @@ export function TimelineSectionEditor({
 
   // 1-Click boundary capture buttons
   const handleSetCurrentAsStart = () => {
-    const ts = formatTimestamp(currentTime);
+    const ts = formatTimestamp(currentTime, true);
     setNewStart(ts);
     setCopiedStart(true);
     setTimeout(() => setCopiedStart(false), 1500);
   };
 
   const handleSetCurrentAsEnd = () => {
-    const ts = formatTimestamp(currentTime);
+    const ts = formatTimestamp(currentTime, true);
     setNewEnd(ts);
     setCopiedEnd(true);
     setTimeout(() => setCopiedEnd(false), 1500);
@@ -289,32 +290,43 @@ export function TimelineSectionEditor({
               flexDirection: 'column',
               justifyContent: 'center',
               alignItems: 'center',
-              minHeight: 180,
-              maxHeight: 320,
+               minHeight: 220,
+               maxHeight: '70vh',
             }}
           >
             <video
               ref={videoRef}
+              key={resolvedVideoUrl}
               src={resolvedVideoUrl}
               playsInline
               controls
               preload="metadata"
+              onLoadStart={() => { setPreviewLoading(true); setVideoError(null); }}
               onTimeUpdate={handleTimeUpdate}
               onLoadedMetadata={handleLoadedMetadata}
+              onCanPlay={() => setPreviewLoading(false)}
               onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onError={(e) => {
+                setPreviewLoading(false);
                 const target = e.currentTarget;
                 const code = target.error ? target.error.code : 0;
-                setVideoError(`Video preview error (code ${code}). Click reload to retry.`);
+                setVideoError(`Video preview unavailable (code ${code}). Click reload to retry.`);
               }}
               style={{
                 width: '100%',
-                maxHeight: 320,
+                maxWidth: '100%',
+                maxHeight: '70vh',
                 objectFit: 'contain',
                 background: '#000',
               }}
             />
+
+            {previewLoading && !videoError && (
+              <div role="status" className="timeline-preview-loading">
+                Preparing browser-friendly video preview… Long videos may take a few minutes.
+              </div>
+            )}
 
             {videoError && (
               <div
@@ -383,6 +395,7 @@ export function TimelineSectionEditor({
               <button
                 type="button"
                 onClick={togglePlay}
+                disabled={previewLoading || !!videoError}
                 className="chip active"
                 style={{ padding: '3px 10px', fontSize: 11, fontWeight: 600 }}
               >
@@ -441,9 +454,9 @@ export function TimelineSectionEditor({
                   cursor: 'pointer',
                   transition: 'all 0.15s ease',
                 }}
-                title={`Set Cut Start to current video time (${formatTimestamp(currentTime)})`}
+                title={`Set Cut Start to current video time (${formatTimestamp(currentTime, true)})`}
               >
-                {copiedStart ? '✓ Set Start!' : `📍 Set Start (${formatTimestamp(currentTime)})`}
+                {copiedStart ? '✓ Set Start!' : `📍 Set Start (${formatTimestamp(currentTime, true)})`}
               </button>
               <button
                 type="button"
@@ -459,9 +472,9 @@ export function TimelineSectionEditor({
                   cursor: 'pointer',
                   transition: 'all 0.15s ease',
                 }}
-                title={`Set Cut End to current video time (${formatTimestamp(currentTime)})`}
+                title={`Set Cut End to current video time (${formatTimestamp(currentTime, true)})`}
               >
-                {copiedEnd ? '✓ Set End!' : `🏁 Set End (${formatTimestamp(currentTime)})`}
+                {copiedEnd ? '✓ Set End!' : `🏁 Set End (${formatTimestamp(currentTime, true)})`}
               </button>
             </div>
           </div>
@@ -734,6 +747,7 @@ export function TimelineSectionEditor({
 
       {/* Add Custom Cut Section Inputs */}
       <div
+        className="timeline-cut-inputs"
         style={{
           display: 'grid',
           gridTemplateColumns: '1fr 1fr 1.5fr auto',

@@ -111,6 +111,13 @@ def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     return max(10, round(effective_dur * (words_per_minute / 60.0)))
 
 
+def recap_word_rates(words_per_minute: float, max_words_per_minute: float) -> tuple[float, float]:
+    """Use a listenable recap budget when global narration rates are at their defaults."""
+    if words_per_minute == 150.0:
+        return 175.0, 205.0
+    return words_per_minute, max_words_per_minute
+
+
 def recommended_segment_count(duration_s: float) -> str:
     """Recommended segment count based on moment duration."""
     if duration_s <= 35.0:
@@ -234,9 +241,9 @@ def generate_narration(
             "story_explainer",
         ):
             prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
-            if words_per_minute == 150.0:
-                words_per_minute = 240.0
-                max_words_per_minute = 300.0
+            words_per_minute, max_words_per_minute = recap_word_rates(
+                words_per_minute, max_words_per_minute
+            )
         elif gen_method == "karma_downfall" or tone_lower in (
             "karma_downfall",
             "karma",

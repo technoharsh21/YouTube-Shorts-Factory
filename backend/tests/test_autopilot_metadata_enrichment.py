@@ -21,7 +21,6 @@ from shorts_factory.db.repos import (
     ProjectRepository,
     ShortRepository,
     SourceVideoRepository,
-    YouTubeUploadRepository,
 )
 from shorts_factory.youtube.metadata_builder import (
     is_placeholder_title,
@@ -187,32 +186,15 @@ def test_review_queue_autofills_entertainment_metadata(
     # Verify Pinned Comment: debate question
     assert len(item["pinned_comment"]) > 20
 
-    # 3. Approve and schedule short without payload -> retains rich metadata
+    # 3. Approve without scheduling; rich metadata remains available for manual upload.
     appr_res = client.post(f"/autopilot/review-queue/{short_id}/approve")
     assert appr_res.status_code == 200
     appr_data = appr_res.json()
     assert appr_data["ok"] is True
-    assert "scheduled_slot" in appr_data
+    assert "scheduled_slot" not in appr_data
 
-    # Schedule queue must now have this short with the rich title
-    sch_res = client.get("/autopilot/schedule-queue")
-    assert sch_res.status_code == 200
-    sch_items = sch_res.json()
-    assert len(sch_items) == 1
-    assert sch_items[0]["title"] == item["title"]
-    assert "Short #" not in sch_items[0]["title"]
-
-    # 4. Immediate upload publishes with Category 24 (Entertainment)
-    pub_res = client.post(f"/autopilot/schedule-queue/{short_id}/publish-now")
-    assert pub_res.status_code == 200
-    pub_data = pub_res.json()
-    assert pub_data["ok"] is True
-
-    # Check upload metadata stored in DB
-    upload_repo = YouTubeUploadRepository(db)
-    u_list = upload_repo.list_for_short(short_id)
-    assert len(u_list) >= 1
-    stored_upload = u_list[0]
-    assert stored_upload["category_id"] == "24"
-    assert "Short #" not in stored_upload["title"]
-    assert len(stored_upload["description"]) > 50
+    reviewed = client.get("/autopilot/reviewed").json()
+    assert reviewed[0]["title"] == item["title"]
+    assert len(reviewed[0]["description"]) > 50
+    assert client.get("/autopilot/schedule-queue").status_code == 404
+    assert client.post(f"/autopilot/schedule-queue/{short_id}/publish-now").status_code == 404

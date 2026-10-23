@@ -620,7 +620,7 @@ export default function ShortDetailClient({
   }, [shortId]);
 
   useEffect(() => {
-    loadYouTube();
+    // Manual publishing only; do not request a channel connection.
   }, [loadYouTube]);
 
   // Auto-poll YouTube status until upload and thumbnail jobs reach terminal state
@@ -1669,7 +1669,7 @@ export default function ShortDetailClient({
           )}
 
           {/* ---- Step 3: Publish to YouTube ---- */}
-          {short.status === "completed" && (
+          {ytConn?.status === "connected" && short.status === "completed" && (
             <div
               style={{
                 marginTop: 20,

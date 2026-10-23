@@ -1,5 +1,7 @@
 """Unit tests for Multi-Timeline Sectioning & Crop Cuts."""
 
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -254,3 +256,48 @@ def test_source_media_video_endpoint(tmp_path: Path) -> None:
         # 2. Non-existent source 404
         resp_404 = client.get("/sources/unknown_id/media/video")
         assert resp_404.status_code == 404
+
+
+def test_mkv_source_serves_cached_playable_mp4_preview(tmp_path: Path) -> None:
+    """A non-browser source must yield a complete seekable H.264 preview."""
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg tools unavailable")
+
+    from fastapi.testclient import TestClient
+
+    from shorts_factory.api.main import create_app
+    from shorts_factory.config import Settings
+    from shorts_factory.db.database import Database
+    from shorts_factory.db.repos import ProjectRepository, SourceVideoRepository
+
+    original = tmp_path / "source.mkv"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=160x90:rate=12", "-t", "1", "-c:v", "mpeg4",
+         "-y", str(original)],
+        check=True, timeout=30, capture_output=True,
+    )
+    settings = Settings(_env_file=None, db_path=tmp_path / "preview.db",
+                        media_root=tmp_path / "media", temp_dir=tmp_path / "tmp")
+    db = Database(settings.db_path)
+    db.migrate()
+    project = ProjectRepository(db).create("Preview test", str(tmp_path))
+    source = SourceVideoRepository(db).register(
+        project.id, original.name, str(original), media_info={"video": {"codec": "mpeg4"}}
+    )
+    with TestClient(create_app(settings)) as client:
+        url = f"/sources/{source.id}/media/video"
+        first = client.get(url)
+        assert first.status_code == 200
+        assert first.headers["content-type"].startswith("video/mp4")
+        preview = tmp_path / f"{source.id}_preview.mp4"
+        assert first.content == preview.read_bytes()
+        assert client.get(url).content == first.content
+        assert not (tmp_path / f"{source.id}_preview.partial.mp4").exists()
+
+    codec = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", str(preview)],
+        check=True, timeout=10, capture_output=True, text=True,
+    )
+    assert codec.stdout.strip() == "h264"

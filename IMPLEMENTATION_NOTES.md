@@ -1,5 +1,26 @@
 # Implementation Notes
 
+## Shared cut/preview behavior (2026-10-23)
+
+`Wizard` keeps one `timelineCuts` state and renders one `TimelineSectionEditor`
+after style configuration. The four style-specific editor copies were removed;
+existing payload fields `timeline_cuts`, `intro_skip_s`, `outro_skip_s` are
+unchanged. `GET /sources/{id}/media/video` serves native-compatible MP4 or
+atomically creates a 480p H.264/AAC proxy for incompatible sources. Generated
+proxies are cached adjacent to the source; in-flight `.partial.mp4` is never
+served. The preview UI shows a preparation state while the first proxy is made.
+
+## Project wizard UX (2026-10-23)
+
+`apps/web/src/app/projects/page.tsx` submits project creation exactly once and
+navigates to `/projects/{id}/create`; that route renders the existing Wizard
+instead of redirecting, so the wizard's DB-based resume behavior still works
+on refresh. `STEP_GUIDANCE` supplies step-specific instructions without
+changing the pipeline. Step navigation only enables reachable data-backed
+stages; the Finish stage requires all current Shorts to be terminal. Form
+defaults remain controlled by the existing `useGenerateConfigForm` hook and
+advanced controls only collapse visually. No client-side persistence was added.
+
 ## Clip/recap duplicate boundaries and encoder runtime (2026-10-22)
 
 `get_existing_scene_ranges()` excludes episode-wide macro recap candidates

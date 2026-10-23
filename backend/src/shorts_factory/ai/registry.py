@@ -89,13 +89,12 @@ def load_prompt(relative_path: str) -> PromptSpec:
 
 
 #: The prompt used by the Phase 3 evaluation stage.
-EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v1.md"
+EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v2.md"
 NARRATE_PROMPT_PATH = "moment-narration/generate-v3.md"
-VIRAL_HOOK_PROMPT_PATH = "moment-narration/viral-hook-v1.md"
-EPISODIC_SERIES_PROMPT_PATH = "moment-narration/episodic-series-v1.md"
-ANIME_RECAP_PROMPT_PATH = "moment-narration/anime-recap-v1.md"
+VIRAL_HOOK_PROMPT_PATH = "moment-narration/viral-hook-v2.md"
+EPISODIC_SERIES_PROMPT_PATH = "moment-narration/episodic-series-v2.md"
+ANIME_RECAP_PROMPT_PATH = "moment-narration/anime-recap-v2.md"
 KARMA_DOWNFALL_PROMPT_PATH = "moment-narration/karma-downfall-v1.md"
 SUSPENSE_MYSTERY_PROMPT_PATH = "moment-narration/suspense-mystery-v1.md"
 DIRECTOR_PROMPT_PATH = "ai-director/generate-v1.md"
 METADATA_PROMPT_PATH = "youtube-metadata/generate-v1.md"
-

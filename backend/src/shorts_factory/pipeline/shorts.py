@@ -48,7 +48,7 @@ from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.hashing import sha256_file, stable_fingerprint
 from ..models import Job
-from ..narration.generate import disabled_narration, generate_narration
+from ..narration.generate import disabled_narration, generate_narration, recap_word_rates
 from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
@@ -686,12 +686,25 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         _chain(queue, short, "time")
         return
 
+    gen_cfg = _generation_config(short)
+    is_recap = (
+        candidate.generation_method == "episode_recap"
+        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
+        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+    )
+    words_per_minute = deps.settings.narration_words_per_minute
+    max_words_per_minute = deps.settings.narration_max_words_per_minute
+    if is_recap:
+        words_per_minute, max_words_per_minute = recap_word_rates(
+            words_per_minute, max_words_per_minute
+        )
+
     try:
         timed = apply_timing(
             script,
-            words_per_minute=deps.settings.narration_words_per_minute,
+            words_per_minute=words_per_minute,
             segment_gap_s=deps.settings.narration_segment_gap_s,
-            max_words_per_minute=deps.settings.narration_max_words_per_minute,
+            max_words_per_minute=max_words_per_minute,
         )
     except TimingError as exc:
         deps.shorts.set_status(short["id"], "failed", f"time: {exc}")
@@ -710,12 +723,6 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     timing_meta: dict[str, Any] = {"timing_wpm": timed.words_per_minute}
     short.get("meta") or {}
-    gen_cfg = _generation_config(short)
-    is_recap = (
-        candidate.generation_method == "episode_recap"
-        or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
-        or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
-    )
     if is_recap:
         from ..director.semantic_matcher import build_semantic_recap_director_plan
         from ..media.scenes import ScenesDocument
@@ -887,8 +894,8 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         in ("viral_hook", "viral", "hook")
     )
     if is_recap:
-        eff_length_scale = 0.80
-        eff_sentence_silence = 0.08
+        eff_length_scale = 0.95
+        eff_sentence_silence = 0.12
     elif is_viral_hook:
         eff_length_scale = 0.95
         eff_sentence_silence = 0.10

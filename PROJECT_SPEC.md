@@ -1,5 +1,20 @@
 # YouTube Shorts Factory — Complete Product Specification
 
+## Current release workflow (2026-10-23)
+
+The project wizard presents three creation styles: Story recap, Highlight
+moments, and Multi-part series. The old Dramatic Cinema, Anime Explainer,
+Custom/Classic Highlights and Omni-Production Pack choices are retired.
+Historical descriptions below do not reactivate these features.
+
+Autopilot renders shorts for manual review. The review tab shows undecided
+renders; Reviewed filters Approved, Rejected, and Published. Every rendered
+short can be downloaded. Approved shorts are uploaded by the creator outside
+the app; Mark Published records status and an optional HTTPS YouTube URL only.
+No OAuth connection, automatic upload, automatic scheduling, or Offline AI
+computer/package workflow is provided. Older sections below describe historical
+designs and do not override this workflow.
+
 ## Current creator configuration (confirmed 2026-10-21)
 
 Focus on English-dubbed cartoons/anime and all existing short types. Main shorts

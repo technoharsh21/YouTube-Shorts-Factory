@@ -414,8 +414,8 @@ def test_episodic_series_prompt_spec() -> None:
 
     spec = load_prompt(EPISODIC_SERIES_PROMPT_PATH)
     assert spec.id == "moment-narration/episodic-series"
-    assert spec.version == 1
-    assert "CLIFFHANGER" in spec.body
+    assert spec.version == 2
+    assert "Finish the current beat" in spec.body
     assert "READING PARAGRAPHS" in spec.body
 
 
@@ -427,6 +427,8 @@ def test_evaluate_prompt_spec_editorial_rubrics() -> None:
     assert "EDITORIAL SCORING CRITERIA FOR VIRAL SHORT-FORM RETENTION" in spec.body
     assert "ELITE HOOK" in spec.body
     assert "relevance_score" in spec.body
+    assert spec.version == 2
+    assert "reaction/punchline" in spec.body
 
 
 def test_episodic_series_routing_by_badge() -> None:

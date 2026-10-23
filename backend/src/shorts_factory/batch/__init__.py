@@ -29,7 +29,6 @@ from .model import (
     BatchSelectionConfig,
     compute_batch_progress,
 )
-from .pack import build_production_pack
 from .pipeline import (
     BATCH_JOB_TYPES,
     BatchDeps,
@@ -54,7 +53,6 @@ __all__ = [
     "BatchDeps",
     "BatchRepository",
     "BatchItemRepository",
-    "build_production_pack",
     "select_diverse_candidates",
     "compute_batch_progress",
     "enqueue_batch_select",

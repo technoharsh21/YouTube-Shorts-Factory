@@ -40,12 +40,19 @@ When changing a prompt:
 
 | ID | Version | File | Used by |
 |---|---|---|---|
-| `moment-selection/evaluate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v1.md` | candidate `evaluate` stage (all providers) |
+| `moment-selection/evaluate` | 2 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v2.md` | candidate `evaluate` stage (all providers) |
 | `moment-narration/generate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/generate-v1.md` | short `narrate` stage (all providers) |
-| `moment-narration/anime-recap` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v1.md` | episode recap narration stage |
-| `moment-narration/viral-hook` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v1.md` | algorithm-optimized viral hook narration (VVSA/APV) |
+| `moment-narration/anime-recap` | 2 | `backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v2.md` | episode recap narration stage |
+| `moment-narration/viral-hook` | 2 | `backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v2.md` | highlight narration stage |
+| `moment-narration/episodic-series` | 2 | `backend/src/shorts_factory/ai/prompts/moment-narration/episodic-series-v2.md` | narrated multi-part series |
 | `moment-narration/karma-downfall` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/karma-downfall-v1.md` | hubris, greed escalation, and poetic downfall arc |
 | `moment-narration/suspense-mystery` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/suspense-mystery-v1.md` | curiosity gaps, concealed clues, and shocking revelation arc |
+
+The v1 files for the four v2 entries remain packaged for historical
+reproducibility. V2 selects viewer-complete dialogue moments, listenable
+single-thread recaps and series parts with their own supported payoffs. Recap
+script budgets are shared by direct/routed generation and timing; prompt text
+does not override the deterministic duration and grounding validations.
 
 **Layout deviation**: prompts live packaged inside the Python package
 (`backend/src/shorts_factory/ai/prompts/`), not at a top-level `prompts/`

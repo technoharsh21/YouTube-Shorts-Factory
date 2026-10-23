@@ -1,5 +1,51 @@
 # AI Context
 
+## Current generation editorial update — 2026-10-23
+
+For the wizard's three styles, the active candidate evaluator and recap,
+viral-hook/highlight and episodic-series narration prompts are v2. Old v1
+files remain for provenance. Highlights favor opening dialogue and complete
+reactions; recap focuses on one causal story at 175–205 WPM budget; each series
+part gets context and a payoff without forced suspense. The series wizard's
+discovery instruction is updated for both original dialogue and narration.
+Both direct and routed recap generation plus the timing stage use the shared
+175–205 WPM default; recap Piper length scale is now 0.95 (sentence pause 0.12s).
+Do not infer actual viewer retention from prompt changes; compare published
+results in YouTube Studio and review real renders for voice naturalness.
+Verified 1047 backend tests (4 skipped), Ruff, strict mypy and frontend
+typecheck/build; services restarted after confirming an idle queue.
+
+## Current style choices — 2026-10-23
+
+Only recap, highlights and series are offered by the project wizard. The old
+production-pack endpoint/module/tests and four retired style cards are removed.
+Shared batch processing and legacy preset support remain for existing workflows.
+
+## Current preview follow-up — 2026-10-23
+
+Step 2 has one shared cut editor and full-width video preview for every style.
+Non-browser-compatible source files are converted on demand into a cached
+480p H.264/AAC MP4; the player displays a preparation state while this runs.
+All checks passed (1054 backend tests, 4 skipped, Ruff/mypy/web build).
+
+## Current UX phase — 2026-10-23
+
+Project creation now navigates to `/projects/{id}/create` (actual wizard,
+resumable on refresh). Wizard stage navigator and context copy, upload error
+visibility, accessible style cards, and advanced-settings disclosure
+were improved without changing backend generation. Keep manual publishing
+copy consistent with Autopilot. See PROJECT_STATUS.md / IMPLEMENTATION_NOTES.md.
+
+## Current handoff — 2026-10-23
+
+Manual publishing supersedes older automatic scheduling instructions below:
+Autopilot review → approve/reject → download MP4 → publish outside app → mark
+Published (optional YouTube URL). No YouTube OAuth, upload API, schedule poller,
+or separate Offline AI computer/package workflow runs. Do not re-enable old
+routers or workers. Historical DB tables are retained, not dropped. Baseline:
+1053 passed, 4 skipped, Ruff/mypy/web build passed. API, worker and web were
+restarted with the new code and are healthy.
+
 ## Current handoff — sequential audit fixes complete (2026-10-21)
 
 Read `docs/AUDIT_FIX_PROGRESS.md` for the latest state; the earlier audit is

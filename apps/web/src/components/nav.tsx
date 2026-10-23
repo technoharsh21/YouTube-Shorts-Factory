@@ -22,9 +22,7 @@ const GROUPS: NavGroup[] = [
   {
     title: 'Manage',
     items: [
-      { href: '/youtube', label: 'YouTube', icon: '▶' },
       { href: '/ai', label: 'AI and Models', icon: '✦' },
-      { href: '/offline', label: 'Offline AI', icon: '⌁' },
     ],
   },
   {

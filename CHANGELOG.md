@@ -1,5 +1,57 @@
 # Changelog
 
+## Viewer-focused generation for three styles (2026-10-23)
+
+- Select self-contained highlights with an interesting opening and complete
+  joke/reaction; stop forcing suspense in the series moment search.
+- Use one clear recap story with a listenable 175–205 WPM script budget and
+  grounded resolution. Make each narrated series part understandable with its
+  own payoff; only use a cliffhanger where the next excerpt supports it.
+- Route new candidate evaluation and recap, highlight and series narration to
+  versioned v2 prompts; keep the v1 templates for historical provenance.
+- Align direct/routed recap word budgets and timing; ease the Piper recap
+  acceleration and simplify conflicting examples in v2 prompt text.
+- Verification: 1047 backend tests passed, 4 skipped; Ruff, strict mypy,
+  frontend typecheck/build passed; services restarted with an idle queue.
+
+## Short style simplification (2026-10-23)
+
+- Remove Dramatic Cinema, Anime Explainer, Custom/Classic Highlights and
+  Omni-Production Pack from the project wizard. Delete their wizard-only state,
+  Omni-Pack API/schema/service and dedicated tests; keep shared batch features.
+
+## Common source timeline in step 2 (2026-10-23)
+
+- Move cut selection and playable video preview out of individual styles into
+  one shared configuration section. Expand preview to the available width,
+  show preparation status and retain tenth-second boundary captures.
+- Generate a cached browser-compatible MP4 proxy for non-browser source video
+  formats; fail clearly rather than silently serving unsupported formats.
+
+## Project creation wizard UX (2026-10-23)
+
+- Follow-up visual pass: fix mobile sidebar consuming the page, simplify wizard
+  progress to one row, and keep configuration and scene-selection actions in
+  view while scrolling long forms.
+
+- Take creators straight from new project to guided video upload. The create
+  route now renders the same resumable wizard as the project workspace.
+- Improve stage navigation, inline explanations and upload validation; make
+  all seven style cards keyboard accessible, and collapse
+  fine-tuning controls. Correct misleading save/publish copy and retry failed
+  renders from the final screen.
+
+## Manual publishing and Offline AI removal (2026-10-23)
+
+- Replace YouTube upload/schedule Autopilot screens with review, approved,
+  rejected and manually published states, downloadable videos and optional URL.
+- Unmount YouTube OAuth/upload APIs and stop upload jobs and schedule polling.
+- Remove YouTube configuration screens and the separate Offline AI module, API,
+  CLI, worker, UI and their dedicated obsolete test files. Preserve historical
+  database rows and working video-generation features.
+- Verification: 1053 backend tests passed, 4 skipped; Ruff, strict mypy and
+  web build passed.
+
 ## Wizard Mode Persistence & Candidate Run Resume (2026-10-22)
 
 - Persist `wizard_mode` in candidate run requirements so resuming a completed run

@@ -1,5 +1,17 @@
 # Quality Model
 
+## Editorial guidance for the three wizard styles (2026-10-23)
+
+- Highlights: prefer an opening viewers can understand without the episode,
+  and a complete spoken joke/reaction or reveal; avoid narration over the joke.
+- Story recaps: one causal through-line with a payoff and natural-sounding
+  narration; use 175–205 WPM as the shared direct/routed script/timing budget
+  and a 0.95 Piper length scale. Actual speech pace must be judged on a render.
+- Series: every part offers a distinct payoff and complete speech; tease a next
+  part only when the next excerpt supports it. The last part must close.
+- These are review criteria, not algorithmic guarantees. Compare swiped-away
+  rate, watch duration and completions for actual uploads before tuning again.
+
 ## Generation correctness gates (2026-10-21)
 
 Separate editorial quality from verified mechanics. Require schema-validated hook

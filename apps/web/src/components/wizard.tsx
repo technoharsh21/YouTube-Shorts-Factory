@@ -86,7 +86,7 @@ type CandidateRun = {
   requirements?: {
     narration_preference?: 'any' | 'narrated' | 'original_audio';
     /** Wizard mode stored so the correct Pick/Studio screen is restored on resume. */
-    wizard_mode?: 'highlights' | 'recap' | 'pack' | 'series';
+    wizard_mode?: string;
   };
 };
 
@@ -130,7 +130,17 @@ const PHASE_INDEX: Record<Phase, number> = {
   home: 0, upload: 0, configure: 1, analyze: 2, moments: 3, pick: 4,
   generate: 5, review: 6, done: 7,
 };
-const STEP_LABELS = ['Upload', 'Configure', 'Analyze', 'Moments', 'Pick', 'Generate', 'Review', 'Done'];
+const STEP_LABELS = ['Add video', 'Choose style', 'Analyze', 'Find moments', 'Pick scenes', 'Create Shorts', 'Review', 'Finish'];
+const STEP_GUIDANCE: Record<Exclude<Phase, 'home'>, { title: string; detail: string }> = {
+  upload: { title: 'Add your source video', detail: 'Choose a video you have permission to use. We’ll prepare it for the next steps.' },
+  configure: { title: 'Set up your source and Short', detail: 'Trim the source, choose subtitles and framing, then pick a Short style.' },
+  analyze: { title: 'We’re preparing your video', detail: 'Transcription and scene detection run in the background. You can leave and come back.' },
+  moments: { title: 'Finding scenes worth sharing', detail: 'The strongest moments are ranked for you. You’ll choose what to use next.' },
+  pick: { title: 'Choose your scenes', detail: 'Preview the suggested moments and select the ones to turn into Shorts.' },
+  generate: { title: 'Creating your Shorts', detail: 'Watch each render’s progress here, or come back later to review the results.' },
+  review: { title: 'Review before downloading', detail: 'Play each finished Short and check the result before you approve or request changes.' },
+  done: { title: 'Generation finished', detail: 'Download completed Shorts, review them in Autopilot, or retry any failures.' },
+};
 
 const RUN_DONE = new Set(['completed', 'failed', 'cancelled']);
 const SHORT_DONE = new Set(['completed', 'failed', 'cancelled']);
@@ -161,52 +171,41 @@ function Stepper({ phase, hasSource, flags, onJump }: {
 }) {
   const current = phase ? PHASE_INDEX[phase] : 1;
   return (
-    <div className="workflow-steps">
+    <nav className="workflow-steps wizard-steps" aria-label="Create Shorts progress">
       {STEP_LABELS.map((label, i) => {
         let state = i < current ? 'done' : i === current ? 'current' : 'todo';
         // On the overview, show real progress: upload done once a source exists.
         if (phase === 'home') {
           state = i === 0 ? (hasSource ? 'done' : 'current') : 'todo';
         }
-        const jumpable = flags[i] && state !== 'current'
-          && !(phase === 'home' && i === 0);
+        const jumpable = flags[i] && state !== 'current';
         return (
-          <Fragment key={label}>
-            {i > 0 && (
-              <div
-                className={`workflow-step-connector${i - 1 < current || (phase === 'home' && i === 1 && hasSource) ? ' done' : ''}`}
-                aria-hidden
-              />
-            )}
-            <div
+            <button
+              key={label}
+              type="button"
               className={`workflow-step ${state}${jumpable ? ' clickable' : ''}`}
-              role={jumpable ? 'button' : undefined}
-              tabIndex={jumpable ? 0 : undefined}
+              disabled={!jumpable}
+              aria-current={state === 'current' ? 'step' : undefined}
               title={
                 state === 'current' ? undefined
                 : flags[i] ? `Go to ${label}`
                 : `${label} — nothing to show yet`}
               onClick={jumpable ? () => onJump(i) : undefined}
-              onKeyDown={jumpable
-                ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onJump(i); } }
-                : undefined}
             >
               <div className="workflow-step-dot" aria-hidden>
                 {state === 'done' ? '✓' : state === 'current' ? '●' : i + 1}
               </div>
               <div className="workflow-step-label">{label}</div>
-              <div className="workflow-step-detail" aria-hidden />
-            </div>
-          </Fragment>
+            </button>
         );
       })}
-    </div>
+    </nav>
   );
 }
 
 export type WizardStyleOption = {
   id: string;
-  mode: 'highlights' | 'recap' | 'pack' | 'series';
+  mode: 'highlights' | 'recap' | 'series';
   renderProfile: string;
   defaultTone: string;
   title: string;
@@ -221,9 +220,9 @@ export const WIZARD_STYLES: WizardStyleOption[] = [
     mode: 'series',
     renderProfile: 'viral_hook',
     defaultTone: 'viral_hook',
-    title: '🎬 Episodic Shorts Series',
-    badge: 'Multi-Part Viral Story',
-    description: 'Sequentially numbered series (Part 1, Part 2, Part 3) with verbatim dialogue review, AI hook generation, and shared branding.',
+    title: '🎬 Multi-part series',
+    badge: 'Several connected Shorts',
+    description: 'Make connected Shorts labeled Part 1, Part 2, and so on. Review dialogue and customize each part before rendering.',
     tags: ['Part 1, 2, 3...', 'Dialogue-Aware Hooks', 'Shared Branding', 'Batch Studio'],
   },
   {
@@ -231,9 +230,9 @@ export const WIZARD_STYLES: WizardStyleOption[] = [
     mode: 'recap',
     renderProfile: 'episode_recap',
     defaultTone: 'anime_recap',
-    title: '📖 Full Episode Story Recap',
-    badge: '1 Complete Story Short',
-    description: 'Synthesizes the entire episode storyline into one continuous narrated Short. Show audio is muted so the voiceover & background music lead.',
+    title: '📖 Story recap',
+    badge: 'One narrated Short',
+    description: 'Summarize the full story in one narrated Short. The original audio is muted so your voiceover stays clear.',
     tags: ['Full Plot Arc', 'Muted Show Audio', 'Presentation Layout', 'Karaoke Subtitles'],
   },
   {
@@ -241,50 +240,10 @@ export const WIZARD_STYLES: WizardStyleOption[] = [
     mode: 'highlights',
     renderProfile: 'viral_hook',
     defaultTone: 'viral_hook',
-    title: '🚀 Viral Hook Moments',
-    badge: 'High Retention Moments',
-    description: 'AI ranks best ~30s clips with 1.25x punch-in zooms, curiosity hook headline, and dynamic audio ducking.',
+    title: '🚀 Highlight moments',
+    badge: 'Choose the best scenes',
+    description: 'Find the strongest scenes, choose your favorites, and create a Short for each one.',
     tags: ['1.25x Camera Zoom', 'Hook Headline', 'Looping Pacing', 'AI Moments'],
-  },
-  {
-    id: 'story_drama',
-    mode: 'highlights',
-    renderProfile: 'story_drama',
-    defaultTone: 'suspense_mystery',
-    title: '🎭 Dramatic Cinema Moments',
-    badge: 'Cinematic Pacing',
-    description: '24fps cinematic aesthetic, deep audio ducking, suspenseful arc progression, and beat-director pacing.',
-    tags: ['24fps Cinema', 'Deep Ducking', 'Mystery Arc', 'AI Moments'],
-  },
-  {
-    id: 'anime_recap',
-    mode: 'highlights',
-    renderProfile: 'anime_recap',
-    defaultTone: 'anime_recap',
-    title: '⚡ Anime Explainer Moments',
-    badge: 'Hyper-Speed Explainer',
-    description: 'Rapid 260 WPM commentary with 2.0s fast scene cuts, hyper-focused recap tone, and punchy narration.',
-    tags: ['260 WPM', '2.0s Fast Cuts', 'Hype Commentary', 'AI Moments'],
-  },
-  {
-    id: 'pack',
-    mode: 'pack',
-    renderProfile: '',
-    defaultTone: '',
-    title: '📦 1-Click Omni-Production Pack',
-    badge: 'Multi-Short Batch Engine',
-    description: 'Generate Hindi moments, English moments, story recaps, dialogue punchlines, and promo teasers all at once.',
-    tags: ['Multi-Language', 'Recaps + Moments', 'Punchlines', '1-Click Batch'],
-  },
-  {
-    id: 'custom',
-    mode: 'highlights',
-    renderProfile: '',
-    defaultTone: '',
-    title: '🛠️ Custom / Classic Highlights',
-    badge: 'Manual Control',
-    description: 'Standard AI highlight moment discovery with complete manual control over framing, audio ducking, and tone.',
-    tags: ['Custom Framing', 'Custom Audio', 'Manual Director', 'AI Moments'],
   },
 ];
 
@@ -354,7 +313,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [phase, setPhase] = useState<Phase | null>(null); // null = resuming
   const [source, setSource] = useState<Source | null>(null);
   const [selectedStyleId, setSelectedStyleId] = useState<string>('recap');
-  const [mode, setMode] = useState<'highlights' | 'recap' | 'pack' | 'series'>('series');
+  const [mode, setMode] = useState<'highlights' | 'recap' | 'series'>('recap');
   const [recapS, setRecapS] = useState(50);
   const [introSkipS, setIntroSkipS] = useState(0);
   const [outroSkipS, setOutroSkipS] = useState(0);
@@ -393,28 +352,6 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [musicUploading, setMusicUploading] = useState<boolean>(false);
   const [customMusicList, setCustomMusicList] = useState<Array<{ id: string; title: string }>>([]);
   const musicFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Production pack options (when mode === 'pack')
-  const [includeHindiMoments, setIncludeHindiMoments] = useState(false);
-  const [hindiMomentsCount, setHindiMomentsCount] = useState(5);
-  const [includeEnglishMoments, setIncludeEnglishMoments] = useState(true);
-  const [englishMomentsCount, setEnglishMomentsCount] = useState(5);
-  const [includeHindiRecap, setIncludeHindiRecap] = useState(false);
-  const [includeEnglishRecap, setIncludeEnglishRecap] = useState(true);
-  const [includeDialogues, setIncludeDialogues] = useState(true);
-  const [dialoguesCount, setDialoguesCount] = useState(2);
-  const [includeTeasers, setIncludeTeasers] = useState(true);
-  const [teasersCount, setTeasersCount] = useState(2);
-  const [hindiVoice, setHindiVoice] = useState('');
-  const [englishVoice, setEnglishVoice] = useState('');
-  const [packNotice, setPackNotice] = useState('');
-
-  const packTotalCount = (includeHindiMoments ? hindiMomentsCount : 0) +
-    (includeEnglishMoments ? englishMomentsCount : 0) +
-    (includeHindiRecap ? 1 : 0) +
-    (includeEnglishRecap ? 1 : 0) +
-    (includeDialogues ? dialoguesCount : 0) +
-    (includeTeasers ? teasersCount : 0);
 
   const [runId, setRunId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -560,13 +497,14 @@ export default function Wizard({ projectId }: { projectId: string }) {
         || run?.requirements?.narration_preference === 'original_audio') {
         setSeriesVoiceMode(run.requirements.narration_preference);
       }
-      // Restore the wizard mode (highlights / recap / pack / series) from the
+      // Restore the wizard mode (highlights / recap / series) from the
       // saved requirements so the correct Pick screen is shown on resume.
       // Without this, `mode` always defaults to 'series' and non-series runs
       // incorrectly show the Series Studio step.
-      if (run?.requirements?.wizard_mode) {
-        setMode(run.requirements.wizard_mode);
-        const matchingStyle = WIZARD_STYLES.find((s) => s.mode === run.requirements!.wizard_mode);
+      const storedMode = run?.requirements?.wizard_mode;
+      if (storedMode === 'highlights' || storedMode === 'recap' || storedMode === 'series') {
+        setMode(storedMode);
+        const matchingStyle = WIZARD_STYLES.find((s) => s.mode === storedMode);
         if (matchingStyle) setSelectedStyleId(matchingStyle.id);
       }
       if (run && run.status === 'completed') { setPhase('pick'); return; }
@@ -770,8 +708,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     setPicked(null);
     setSubSynced(false);
-    setSelectedStyleId('series');
-    setMode('series');
+    setSelectedStyleId('recap');
+    setMode('recap');
     setSeriesHookHeadline({});
     setSeriesHookAngles({});
     setLoadingHooksFor({});
@@ -877,55 +815,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     if (!source) return;
     setError(null);
     try {
-      if (mode === 'pack') {
-        setPackNotice('');
-        const resp = await api<{
-          batch_id: string;
-          total_shorts_queued: number;
-          items: Array<{ short_id: string }>;
-          shortages: Record<string, number>;
-        }>(
-          `/sources/${source.id}/production-pack`,
-          {
-            method: 'POST',
-            json: {
-              include_hindi_moments: includeHindiMoments,
-              hindi_moments_count: hindiMomentsCount,
-              include_english_moments: includeEnglishMoments,
-              english_moments_count: englishMomentsCount,
-              include_hindi_recap: includeHindiRecap,
-              include_english_recap: includeEnglishRecap,
-              recap_duration_s: recapS,
-              include_popular_dialogues: includeDialogues,
-              dialogues_count: dialoguesCount,
-              include_promo_teasers: includeTeasers,
-              teasers_count: teasersCount,
-              intro_skip_s: introSkipS,
-              outro_skip_s: outroSkipS,
-              timeline_cuts: timelineCuts,
-              hindi_voice: hindiVoice || undefined,
-              english_voice: englishVoice || undefined,
-              render_framing: gen.form.render_framing,
-              render_encoder: gen.form.render_encoder,
-              captions_enabled: gen.form.captions_enabled,
-              config: gen.build({ skipDuration: true, skipScript: true }),
-              bg_template_id: gen.form.bg_template_id || undefined,
-              bg_window_x: gen.form.bg_window_x,
-              bg_window_y: gen.form.bg_window_y,
-              bg_window_w: gen.form.bg_window_w,
-              bg_window_h: gen.form.bg_window_h,
-            },
-          },
-        );
-        setShortIds(Array.isArray(resp?.items) ? resp.items.map((s) => s.short_id) : []);
-        const shortages = Object.entries(resp.shortages ?? {});
-        setPackNotice(shortages.length
-          ? `Created ${resp.total_shorts_queued} shorts. Not enough distinct scenes for: ${shortages.map(([type, missing]) => `${type.replaceAll('_', ' ')} (${missing} fewer)`).join(', ')}.`
-          : '');
-        setShortsMap({});
-        autoFlow.current = true;
-        setPhase('generate');
-      } else if (mode === 'recap') {
+      if (mode === 'recap') {
         const resp = await api<{ short: { id: string } }>(
           `/sources/${source.id}/episode-recap`,
           {
@@ -977,8 +867,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
               : (gen.form.narration_preference || 'any'),
             custom_instruction: isSeries
               ? (isOriginalVoice
-                  ? 'Focus on finding high-suspense scenes with intense character dialogue or dramatic cliffhangers that leave viewers wanting the next part.'
-                  : 'Focus on finding high-suspense moments suitable for multi-part series.')
+                  ? 'Find connected scenes with clear, interesting dialogue from the first line and a complete reaction or payoff in each part. Preserve the original joke; do not cut speech mid-sentence or force suspense.'
+                  : 'Find connected scenes that each make sense on their own, deliver a payoff, and lead into the next only when the source supports it.')
               : (gen.form.custom_instruction || ''),
             // Store wizard mode so the correct Pick / Series Studio screen is
             // restored when the user navigates away and comes back.
@@ -1290,10 +1180,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
     source != null,                  // Configure
     source != null,                  // Analyze
     source != null,                  // Moments (start button offered if none)
-    true,                            // Pick — always openable (guides if empty)
+    source != null && (runId != null || candidates.length > 0), // Pick
     shortIds.length > 0,             // Generate
     Object.values(shortsMap).some((s) => s.status === 'completed'), // Review
-    shortIds.length > 0,             // Done
+    shortIds.length > 0 && shortIds.every((id) => SHORT_DONE.has(shortsMap[id]?.status ?? '')), // Done
   ];
 
   const PHASE_BY_STEP: Phase[] = [
@@ -1355,58 +1245,60 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </button>
             </div>
           ) : (
-            <span>{projectData.data?.name ?? 'Create a Short'}</span>
+            <span>{projectData.data?.name ?? 'Create Shorts'}</span>
           )
         }
         subtitle={
           projectData.data
-            ? `Project · ${projectData.data.name} — upload, configure, pick moments, and review.`
-            : 'Upload → configure once → pick the moments → review. Leave anytime — come back and it reopens right here.'
+            ? 'Your video-to-Shorts workspace. Your progress stays with this project.'
+            : 'Add a video, choose a style, pick scenes, and review your Shorts.'
         }
         actions={
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <Link className="secondary" href="/projects">
               ← All projects
             </Link>
             {!isRenaming && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  setRenameValue(projectData.data?.name ?? '');
-                  setIsRenaming(true);
-                }}
-              >
-                Rename
-              </button>
+              <details className="wizard-project-tools">
+                <summary>Project options</summary>
+                <div className="btn-row">
+                  <button type="button" className="secondary" onClick={() => {
+                    setRenameValue(projectData.data?.name ?? '');
+                    setIsRenaming(true);
+                  }}>Rename</button>
+                  <button type="button" className="danger" onClick={() => {
+                    setDeleteError(null);
+                    setIsDeleting(true);
+                  }}>Delete project</button>
+                </div>
+              </details>
             )}
-            <button
-              type="button"
-              className="danger"
-              onClick={() => {
-                setDeleteError(null);
-                setIsDeleting(true);
-              }}
-            >
-              Delete project
-            </button>
           </div>
         }
       />
 
-      <Card>
+      <div className="card wizard-progress">
+        <div className="wizard-progress-head">
+          <strong>{phase === 'home' ? 'Project overview' : STEP_GUIDANCE[phase].title}</strong>
+          <span>{phase === 'home' ? 'Choose where to continue' : `Step ${PHASE_INDEX[phase] + 1} of ${STEP_LABELS.length}`}</span>
+        </div>
+        {phase !== 'home' && <p className="wizard-progress-detail">{STEP_GUIDANCE[phase].detail}</p>}
+        {source && phase !== 'upload' && <p className="wizard-progress-source" title={source.filename}>Video: {source.filename}</p>}
+        <div className="wizard-progress-track" role="progressbar" aria-label="Creation progress" aria-valuemin={0} aria-valuemax={8}
+          aria-valuenow={phase === 'home' ? (source ? 1 : 0) : PHASE_INDEX[phase] + 1}>
+          <span style={{ width: `${phase === 'home' ? (source ? 12.5 : 0) : ((PHASE_INDEX[phase] + 1) / 8) * 100}%` }} />
+        </div>
         <Stepper phase={phase} hasSource={source != null}
           flags={stepFlags} onJump={jumpTo} />
-      </Card>
+      </div>
 
       <div className="wizard">
-        {packNotice && <div className="banner" role="status">{packNotice}</div>}
         {/* ── 0. Home / overview ────────────────────────────────────────── */}
         {phase === 'home' && (
-          <Card title="Your project — pick up anywhere">
+          <Card title="Project overview">
             <div className="btn-row" style={{ marginBottom: 12 }}>
               <button onClick={() => setPhase('upload')}>
-                New Short — upload a video
+                Add another video
               </button>
               {homeShorts.some((s) => s && s.status === 'completed' && s.review?.status !== 'approved' && s.review?.status !== 'rejected') && (
                 <button
@@ -1418,7 +1310,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     fontWeight: 700,
                   }}
                 >
-                  🚀 Review Ready Shorts in Autopilot →
+                  Review ready Shorts →
                 </button>
               )}
               <button className="ghost" onClick={() => {
@@ -1498,7 +1390,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 1. Upload ─────────────────────────────────────────────────── */}
         {phase === 'upload' && (
-          <Card title="Step 1 · Upload your video">
+          <Card title="Upload your video">
+            <p className="muted" style={{ marginTop: 0 }}>Start with one video. We’ll ask about style and captions after it uploads.</p>
             <div
               className={`dropzone${dragOver ? ' dragover' : ''}`}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
@@ -1508,15 +1401,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 setDragOver(false);
                 if (e.dataTransfer.files?.[0]) setPicked(e.dataTransfer.files[0]);
               }}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => uploadStage === 'idle' && fileInputRef.current?.click()}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (uploadStage === 'idle' && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
                   fileInputRef.current?.click();
                 }
               }}
               role="button"
-              tabIndex={0}
+              tabIndex={uploadStage === 'idle' ? 0 : -1}
               aria-label="Choose a video file to upload"
             >
               <input
@@ -1545,20 +1438,24 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </div>
               )}
             </div>
+            {picked && picked.size === 0 && <p className="hint" role="alert" style={{ color: 'var(--err)' }}>This file is empty. Choose a different video.</p>}
+            {picked && maxUpload.data?.max_upload_bytes && picked.size > maxUpload.data.max_upload_bytes && (
+              <p className="hint" role="alert" style={{ color: 'var(--err)' }}>This file is larger than the {fmtBytes(maxUpload.data.max_upload_bytes)} upload limit.</p>
+            )}
             <div className="btn-row" style={{ marginTop: 10 }}>
               <ActionButton onClick={uploadPicked}
-                disabled={!picked || uploadStage !== 'idle'}>
+                disabled={!picked || picked.size === 0 || (maxUpload.data?.max_upload_bytes != null && picked.size > maxUpload.data.max_upload_bytes) || uploadStage !== 'idle'}>
                 {uploadStage === 'uploading' ? 'Uploading…'
                   : uploadStage === 'processing' ? 'Verifying…'
                   : 'Upload and continue'}
               </ActionButton>
-              <button className="ghost" onClick={() => {
+              <button type="button" className="ghost" onClick={() => {
                 setPicked(null);
                 void homeSources.refresh();
                 setHomeTick((t) => t + 1);
                 setPhase('home');
               }}>
-                Cancel
+                Back to project
               </button>
             </div>
             {uploadStage === 'uploading' && uploadProgress && (
@@ -1576,24 +1473,52 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 Upload finished — server is hashing and verifying the video…
               </div>
             )}
+            {stepError}
           </Card>
         )}
 
         {/* ── 2. Configure (ONE screen) ─────────────────────────────────── */}
         {phase === 'configure' && source && (
-          <Card title={`Step 2 · Configure — ${source.filename}`}>
-            <fieldset className="gen-config-group">
-              <legend>Transcript source</legend>
+          <Card title="Source video and Short settings">
+            <section className="wizard-timeline-section" aria-labelledby="wizard-timeline-title">
+              <h3 id="wizard-timeline-title">1. Preview and trim your source video</h3>
+              <p>Play the video to choose sections to exclude. These cuts apply to every Short style. Leave this empty to use the full video.</p>
+              <TimelineSectionEditor
+                cuts={timelineCuts}
+                onChange={handleTimelineCutsChange}
+                sourceDurationS={source.duration_s}
+                sourceId={source.id}
+              />
+            </section>
+
+            <fieldset className="gen-config-group wizard-transcript">
+              <legend>2. Spoken words and captions</legend>
               {subtitleStep(sub.data)}
             </fieldset>
 
-            {/* ── 1. Production Style & Format Matrix ─────────────────────── */}
+            {gen.optionsLoading && <p className="hint">Loading framing options…</p>}
+            <GenerateConfigFields
+              form={gen.form}
+              onChange={gen.setForm}
+              options={gen.options}
+              showDuration={false}
+              showProductionStyle={false}
+              showViralRetention={false}
+              showFraming
+              framingLegend="3. Video style & Framing"
+              showNarration={false}
+              showTone={false}
+              showAudio={false}
+              showGenerationOptions={false}
+            />
+
+            {/* ── Short format selection ────────────────────────────────── */}
             <fieldset className="gen-config-group">
-              <legend>Production Style & Format</legend>
+              <legend>4. Choose a Short style</legend>
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
                   gap: 10,
                   marginBottom: 14,
                 }}
@@ -1601,13 +1526,22 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 {WIZARD_STYLES.map((st) => {
                   const isSelected = selectedStyleId === st.id;
                   return (
-                    <div
+                    <button
                       key={st.id}
+                      type="button"
+                      className="wizard-style-card"
+                      aria-pressed={isSelected}
                       onClick={() => handleSelectStyle(st)}
                       style={{
                         padding: '12px 14px',
                         borderRadius: 8,
                         cursor: 'pointer',
+                        textAlign: 'left',
+                        whiteSpace: 'normal',
+                        minWidth: 0,
+                        width: '100%',
+                        overflowWrap: 'anywhere',
+                        color: 'var(--text)',
                         border: isSelected
                           ? '2px solid var(--accent)'
                           : '1px solid var(--border)',
@@ -1630,13 +1564,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 6,
                             marginBottom: 4,
                           }}
                         >
                           <span
                             style={{
                               fontWeight: 700,
-                              fontSize: 13,
+                              fontSize: 14,
                               color: isSelected ? 'var(--accent)' : 'inherit',
                             }}
                           >
@@ -1644,14 +1580,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                           </span>
                           <span
                             style={{
-                              fontSize: 10,
+                              fontSize: 11,
                               fontWeight: 600,
                               padding: '2px 6px',
                               borderRadius: 4,
                               background: isSelected
                                 ? 'var(--accent)'
                                 : 'rgba(255, 255, 255, 0.08)',
-                              color: isSelected ? '#ffffff' : 'var(--muted)',
+                              color: isSelected ? '#ffffff' : 'var(--text-2)',
+                              whiteSpace: 'normal',
                             }}
                           >
                             {isSelected ? '✓ Selected' : st.badge}
@@ -1659,8 +1596,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         </div>
                         <p
                           style={{
-                            fontSize: 11,
-                            color: 'var(--muted)',
+                            fontSize: 12,
+                            color: 'var(--text-2)',
                             margin: '0 0 6px',
                             lineHeight: 1.4,
                           }}
@@ -1673,22 +1610,25 @@ export default function Wizard({ projectId }: { projectId: string }) {
                           <span
                             key={tg}
                             style={{
-                              fontSize: 9.5,
+                              fontSize: 10.5,
                               padding: '1px 5px',
                               borderRadius: 3,
                               background: 'rgba(255,255,255,0.06)',
-                              color: 'var(--muted)',
+                              color: 'var(--text-2)',
                             }}
                           >
                             {tg}
                           </span>
                         ))}
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
+            </fieldset>
 
+            <section className="wizard-selected-style" aria-labelledby="wizard-style-settings-title">
+              <h3 id="wizard-style-settings-title">5. {WIZARD_STYLES.find((style) => style.id === selectedStyleId)?.title} settings</h3>
               {/* Contextual Options for Episodic Shorts Series */}
               {selectedStyleId === 'series' && (
                 <div
@@ -1832,15 +1772,6 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       />
                     </div>
                   </div>
-                  <div style={{ marginTop: 12, maxWidth: 720 }}>
-                    <TimelineSectionEditor
-                      cuts={timelineCuts}
-                      onChange={handleTimelineCutsChange}
-                      sourceDurationS={source?.duration_s}
-                      sourceId={source?.id}
-                    />
-                  </div>
-
                   {/* 4. Audio Controls for Series */}
                   {seriesVoiceMode === 'original_audio' ? (
                     <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
@@ -2004,400 +1935,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     </div>
                   </div>
 
-                  <div style={{ marginTop: 12, maxWidth: 720 }}>
-                    <TimelineSectionEditor
-                      cuts={timelineCuts}
-                      onChange={handleTimelineCutsChange}
-                      sourceDurationS={source?.duration_s}
-                      sourceId={source?.id}
-                    />
-                  </div>
                 </div>
               )}
 
-              {/* Contextual Options for Production Pack */}
-              {selectedStyleId === 'pack' && (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    background: 'var(--panel-2)',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      marginBottom: 8,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <span>📦 1-Click Omni-Production Pack Components</span>
-                  </div>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                      gap: 8,
-                      marginBottom: 10,
-                    }}
-                  >
-                    {/* Hindi Moments */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeHindiMoments
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeHindiMoments
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <label
-                          style={{
-                            fontWeight: 600,
-                            fontSize: 11.5,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={includeHindiMoments}
-                            onChange={(e) => setIncludeHindiMoments(e.target.checked)}
-                          />
-                          🇮🇳 Hindi Moments
-                        </label>
-                        {includeHindiMoments && (
-                          <div style={{ display: 'flex', gap: 3 }}>
-                            {[3, 5, 8].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                className={`chip ${hindiMomentsCount === n ? 'active' : 'ghost'}`}
-                                style={{ padding: '1px 5px', fontSize: 10 }}
-                                onClick={() => setHindiMomentsCount(n)}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* English Moments */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeEnglishMoments
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeEnglishMoments
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <label
-                          style={{
-                            fontWeight: 600,
-                            fontSize: 11.5,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={includeEnglishMoments}
-                            onChange={(e) => setIncludeEnglishMoments(e.target.checked)}
-                          />
-                          🇬🇧 English Moments
-                        </label>
-                        {includeEnglishMoments && (
-                          <div style={{ display: 'flex', gap: 3 }}>
-                            {[3, 5, 8].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                className={`chip ${englishMomentsCount === n ? 'active' : 'ghost'}`}
-                                style={{ padding: '1px 5px', fontSize: 10 }}
-                                onClick={() => setEnglishMomentsCount(n)}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Hindi Recap */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeHindiRecap
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeHindiRecap
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <label
-                        style={{
-                          fontWeight: 600,
-                          fontSize: 11.5,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={includeHindiRecap}
-                          onChange={(e) => setIncludeHindiRecap(e.target.checked)}
-                        />
-                        🇮🇳 Hindi Recap (1x)
-                      </label>
-                    </div>
-
-                    {/* English Recap */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeEnglishRecap
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeEnglishRecap
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <label
-                        style={{
-                          fontWeight: 600,
-                          fontSize: 11.5,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={includeEnglishRecap}
-                          onChange={(e) => setIncludeEnglishRecap(e.target.checked)}
-                        />
-                        🇬🇧 English Recap (1x)
-                      </label>
-                    </div>
-
-                    {/* Dialogues */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeDialogues
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeDialogues
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <label
-                          style={{
-                            fontWeight: 600,
-                            fontSize: 11.5,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={includeDialogues}
-                            onChange={(e) => setIncludeDialogues(e.target.checked)}
-                          />
-                          💬 Dialogues
-                        </label>
-                        {includeDialogues && (
-                          <div style={{ display: 'flex', gap: 3 }}>
-                            {[1, 2, 3].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                className={`chip ${dialoguesCount === n ? 'active' : 'ghost'}`}
-                                style={{ padding: '1px 5px', fontSize: 10 }}
-                                onClick={() => setDialoguesCount(n)}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Promo Teasers */}
-                    <div
-                      style={{
-                        padding: '6px 8px',
-                        border: includeTeasers
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        borderRadius: 6,
-                        background: includeTeasers
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-1)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <label
-                          style={{
-                            fontWeight: 600,
-                            fontSize: 11.5,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 6,
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={includeTeasers}
-                            onChange={(e) => setIncludeTeasers(e.target.checked)}
-                          />
-                          🎬 Promo Teasers
-                        </label>
-                        {includeTeasers && (
-                          <div style={{ display: 'flex', gap: 3 }}>
-                            {[1, 2, 3].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                className={`chip ${teasersCount === n ? 'active' : 'ghost'}`}
-                                style={{ padding: '1px 5px', fontSize: 10 }}
-                                onClick={() => setTeasersCount(n)}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="field" style={{ marginTop: 8, maxWidth: 220 }}>
-                    <label htmlFor="wz-recap">Recap duration (s)</label>
-                    <input
-                      id="wz-recap"
-                      type="number"
-                      min={30}
-                      max={180}
-                      step={5}
-                      value={recapS}
-                      onChange={(e) => setRecapS(Number(e.target.value))}
-                    />
-                  </div>
-
-                  <div style={{ marginTop: 12, maxWidth: 720 }}>
-                    <TimelineSectionEditor
-                      cuts={timelineCuts}
-                      onChange={handleTimelineCutsChange}
-                      sourceDurationS={source?.duration_s}
-                      sourceId={source?.id}
-                    />
-                  </div>
-
-                  <div className="grid cols-2" style={{ marginTop: 8, maxWidth: 650, gap: 12 }}>
-                    <div className="field">
-                      <label htmlFor="wz-pack-hi-voice">🇮🇳 Hindi Voice</label>
-                      <select
-                        id="wz-pack-hi-voice"
-                        value={hindiVoice}
-                        onChange={(e) => setHindiVoice(e.target.value)}
-                      >
-                        <option value="">Auto (Pratham - Male, Hindi)</option>
-                        {(gen.options?.voices ?? [])
-                          .filter((v) => (v.language ?? '') === 'hi')
-                          .map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.label}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-pack-en-voice">🇬🇧 English Voice</label>
-                      <select
-                        id="wz-pack-en-voice"
-                        value={englishVoice}
-                        onChange={(e) => setEnglishVoice(e.target.value)}
-                      >
-                        <option value="">Auto (Ryan - Male, English)</option>
-                        {(gen.options?.voices ?? [])
-                          .filter((v) => (v.language ?? '') === 'en')
-                          .map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.label}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-
-
-              {/* Contextual Options for Moments / Highlights Styles */}
-              {(selectedStyleId === 'viral_hook' ||
-                selectedStyleId === 'story_drama' ||
-                selectedStyleId === 'anime_recap' ||
-                selectedStyleId === 'custom') && (
+              {/* Highlight moment discovery bounds */}
+              {selectedStyleId === 'viral_hook' && (
                 <div
                   style={{
                     padding: '12px 14px',
@@ -2450,68 +1992,53 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       />
                     </div>
                   </div>
-                  <div style={{ marginTop: 12, maxWidth: 720 }}>
-                    <TimelineSectionEditor
-                      cuts={timelineCuts}
-                      onChange={handleTimelineCutsChange}
-                      sourceDurationS={source?.duration_s}
-                      sourceId={source?.id}
-                    />
-                  </div>
                 </div>
               )}
-            </fieldset>
 
-            {/* ── 2. Framing, Voice & Audio Settings ─────────────────────── */}
-            <fieldset className="gen-config-group">
-              <legend>
-                {selectedStyleId === 'pack' || selectedStyleId === 'series'
-                  ? 'Framing & Channel Branding'
-                  : selectedStyleId === 'recap'
-                  ? 'Framing, Narrator Voice & Audio Mixing'
-                  : 'Framing, Voice & Audio Settings'}
-              </legend>
-              {gen.optionsLoading && <p className="hint">Loading options…</p>}
-              <GenerateConfigFields
-                form={gen.form}
-                onChange={gen.setForm}
-                options={gen.options}
-                showDuration={false}
-                showProductionStyle={false}
-                showViralRetention={false}
-                showFraming={true}
-                showNarration={selectedStyleId !== 'pack' && selectedStyleId !== 'series'}
-                showTone={false}
-                showAudio={selectedStyleId !== 'pack' && selectedStyleId !== 'series'}
-                allowOriginalVoice={selectedStyleId !== 'recap'}
-                showShield={selectedStyleId !== 'recap' && gen.form.narration_preference === 'original_audio'}
-                durationHint="Length and skip boundaries are configured in the style settings above."
-              />
-            </fieldset>
+              {selectedStyleId !== 'series' && (
+                <GenerateConfigFields
+                  form={gen.form}
+                  onChange={gen.setForm}
+                  options={gen.options}
+                  showDuration={false}
+                  showProductionStyle={false}
+                  showViralRetention={false}
+                  showFraming={false}
+                  showNarration
+                  showTone={false}
+                  showAudio
+                  allowOriginalVoice={selectedStyleId !== 'recap'}
+                  showShield={selectedStyleId !== 'recap' && gen.form.narration_preference === 'original_audio'}
+                />
+              )}
+            </section>
 
             {gen.error && (
-              <p className="hint" style={{ color: 'var(--err)' }}>{gen.error}</p>
+              <p className="hint" role="alert" style={{ color: 'var(--err)' }}>{gen.error}</p>
+            )}
+            {minS >= maxS && (
+              <p className="hint" role="alert" style={{ color: 'var(--err)' }}>Minimum length must be shorter than maximum length.</p>
             )}
             {stepError}
-            <div className="btn-row" style={{ marginTop: 12 }}>
+            <div className="btn-row wizard-action-bar" style={{ marginTop: 12 }}>
               <button onClick={() => void startConfigure()}
-                disabled={busy || gen.error != null || ((mode === 'highlights' || mode === 'series') && minS >= maxS) || (mode === 'pack' && packTotalCount <= 0)}>
+                disabled={busy || gen.error != null || minS >= maxS}>
                 {busy ? 'Starting…'
-                  : mode === 'pack' ? `🚀 Generate Production Pack (${packTotalCount} Shorts)`
                   : mode === 'series' ? `🎬 Discover Moments for Series (${seriesPartsCount} Parts)`
                   : mode === 'recap' ? '📖 Generate Episode Recap' : '✨ Find Highlight Moments'}
               </button>
-              <button className="ghost" onClick={() => setPhase('home')}
+              <button type="button" className="ghost" onClick={() => setPhase('home')}
                 disabled={busy}>
-                Save and exit
+                Back to project
               </button>
+              <span className="hint">Settings are applied when you start, not saved while editing.</span>
             </div>
           </Card>
         )}
 
         {/* ── 3. Analyze ────────────────────────────────────────────────── */}
         {phase === 'analyze' && (
-          <Card title="Step 3 · Analyzing the video">
+          <Card title="Analysis progress">
             <p className="muted" style={{ marginTop: 0 }}>
               Transcribing the chosen transcript source, detecting scenes and
               extracting metadata. This runs automatically — the next step
@@ -2556,7 +2083,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 4. Moments ────────────────────────────────────────────────── */}
         {phase === 'moments' && (
-          <Card title="Step 4 · Finding the best moments">
+          <Card title="Moment search">
             <p className="muted" style={{ marginTop: 0 }}>
               The AI is scoring segments and ranking the strongest candidates.
             </p>
@@ -2570,7 +2097,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     <tr key={r.id}>
                       <td>Moment run</td>
                       <td><Badge status={r.status} /></td>
-                      <td>{!RUN_DONE.has(r.status) && <ProgressBar fraction={0.5} />}</td>
+                      <td>{!RUN_DONE.has(r.status) && <span className="muted">Finding scenes…</span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -2595,8 +2122,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
           <Card
             title={
               mode === 'series'
-                ? `Step 5 · 🎬 Episodic Shorts Series Studio — ${source?.filename || ''}`
-                : 'Step 5 · Pick the moments to turn into Shorts'
+                ? 'Set up your series'
+                : 'Select scenes to create'
             }
           >
             {mode === 'series' ? (
@@ -2917,7 +2444,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: 'minmax(320px, 1.35fr) minmax(280px, 1fr)',
+                           gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
                           gap: 18,
                           alignItems: 'start',
                         }}
@@ -3264,7 +2791,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
                 {/* Series Bottom Action Bar */}
                 {stepError}
-                <div className="btn-row" style={{ marginTop: 16 }}>
+                <div className="btn-row wizard-action-bar" style={{ marginTop: 16 }}>
                   {(() => {
                     const pickable = (Array.isArray(candidates) ? candidates : [])
                       .filter((c) => c && SELECTABLE.has(c.status))
@@ -3301,7 +2828,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     Find more moments
                   </button>
                   <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
-                    Save and exit
+                    Back to project
                   </button>
                 </div>
               </div>
@@ -3309,7 +2836,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               /* Existing Standard Highlight Candidate Pick UI (Untouched!) */
               <>
                 <p className="muted" style={{ marginTop: 0 }}>
-                  Tick any number of candidates — one Short is generated per tick.
+                  Select one or more scenes. Each selection becomes its own Short.
                 </p>
                 {(Array.isArray(candidates) ? candidates : []).filter((c) => c && SELECTABLE.has(c.status)).length === 0 ? (
                   <>
@@ -3380,7 +2907,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   </div>
                 )}
                 {stepError}
-                <div className="btn-row" style={{ marginTop: 12 }}>
+                <div className="btn-row wizard-action-bar" style={{ marginTop: 12 }}>
                   <button onClick={() => void generateSelected()}
                     disabled={busy || selectedIds.length === 0}>
                     {busy ? 'Starting…'
@@ -3392,7 +2919,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     Find more moments
                   </button>
                   <button className="ghost" onClick={() => setPhase('home')} disabled={busy}>
-                    Save and exit
+                    Back to project
                   </button>
                 </div>
               </>
@@ -3402,7 +2929,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 6. Generate (per-Short live rows) ─────────────────────────── */}
         {phase === 'generate' && (
-          <Card title={`Step 6 · Generating ${shortIds.length} Short${shortIds.length !== 1 ? 's' : ''}`}>
+          <Card title={`Rendering ${shortIds.length} Short${shortIds.length !== 1 ? 's' : ''}`}>
             <p className="muted" style={{ marginTop: 0 }}>
               Narration → speech → edit → captions → render. The review step
               opens automatically when they complete. Safe to close this page.
@@ -3498,7 +3025,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 7. Review queue ───────────────────────────────────────────── */}
         {phase === 'review' && (
-          <Card title={`Step 7 · Review${shortIds.length > 1 ? ` — ${reviewable.length} left` : ''}`}>
+          <Card title={`Review Shorts${shortIds.length > 1 ? ` — ${reviewable.length} left` : ''}`}>
             <div
               style={{
                 background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.12) 0%, rgba(139, 92, 246, 0.12) 100%)',
@@ -3516,7 +3043,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               <div>
                 <strong style={{ fontSize: 13, color: 'var(--text)' }}>Centralized Autopilot Review Hub</strong>
                 <p style={{ margin: '3px 0 0', fontSize: 12, color: 'var(--text-2)' }}>
-                  All rendered shorts are reviewed in the central Autopilot Hub with video previews, metadata editing, approval, and 3-per-day release scheduling.
+                  Watch and approve your renders in Autopilot, then download them for manual publishing.
                 </p>
               </div>
               <button
@@ -3598,12 +3125,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       fontWeight: 700,
                     }}
                   >
-                    🚀 Review &amp; Schedule in Autopilot →
+                    Review in Autopilot →
                   </button>
-                  <button onClick={() => void approveShort()}
+                  <button className="secondary" onClick={() => void approveShort()}
                     disabled={busy || !allChecked}
                     title={allChecked ? 'Approve this Short' : 'Uncheck anything that looks wrong first'}>
-                    {busy ? 'Working…' : `Quick Approve ✓${reviewable.length > 1 ? ` (${reviewable.length - 1} next)` : ''}`}
+                    {busy ? 'Working…' : `Approve this Short${reviewable.length > 1 ? ` (${reviewable.length - 1} next)` : ''}`}
                   </button>
                   <div className="field" style={{ flex: 1, minWidth: 220, margin: 0 }}>
                     <input type="text" value={changesText}
@@ -3632,7 +3159,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 setHomeTick((t) => t + 1);
                 setPhase('home');
               }}>
-                Save and exit
+                Back to project
               </button>
             </div>
           </Card>
@@ -3640,7 +3167,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
         {/* ── 8. Done ───────────────────────────────────────────────────── */}
         {phase === 'done' && (
-          <Card title="Step 8 · Done 🎉">
+          <Card title="Your Shorts">
             {shortIds.length === 0 ? (
               <p className="muted">No Shorts in this flow.</p>
             ) : (
@@ -3657,11 +3184,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         <td>{s?.review ? <Badge status={s.review.status} />
                           : <Badge status={s?.status ?? 'pending'} />}</td>
                         <td className="btn-row">
-                          <a className="btn sm" href={mediaUrl(`/shorts/${id}/media/video?download=1`)}>
-                            Download
-                          </a>
+                          {s?.status === 'completed' ? (
+                            <a className="btn sm" href={mediaUrl(`/shorts/${id}/media/video?download=1`)}>
+                              Download
+                            </a>
+                          ) : s?.status === 'failed' ? (
+                            <button type="button" className="sm" onClick={() => void retryShort(id)}>Retry render</button>
+                          ) : null}
                           <Link className="btn sm secondary" href={`/shorts/${id}`}>
-                            Open (publish, versions, notes)
+                            Open details and versions
                           </Link>
                         </td>
                       </tr>
@@ -3677,6 +3208,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </button>
               )}
               <button onClick={resetAll}>Create another (new video)</button>
+              <Link href="/autopilot" className="btn secondary">Review and mark Published →</Link>
               <button className="ghost" onClick={() => {
                 void homeSources.refresh();
                 setHomeTick((t) => t + 1);
@@ -3686,7 +3218,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </button>
             </div>
             <p className="hint" style={{ marginTop: 8 }}>
-              Approved Shorts can be published from their pages.
+              Publish your downloaded Shorts yourself, then mark them Published in Autopilot.
             </p>
           </Card>
         )}

@@ -1,5 +1,15 @@
 # Architecture
 
+## Active publication boundary (2026-10-23)
+
+The API exposes `/autopilot/review-queue`, `/autopilot/reviewed`, review
+decisions, and manual `POST /autopilot/reviewed/{short_id}/publish`. Status
+transitions are serialized in SQLite and never enqueue jobs. The worker has no
+YouTube upload runner or schedule poller and the YouTube routers are not mounted.
+The Offline AI router, CLI, runner, and UI were removed. Existing historical
+SQLite tables and stored media remain untouched for non-destructive migration.
+Older diagrams below include retired components and are historical.
+
 ## Generation reliability boundaries (2026-10-21)
 
 - `Database.transaction()` shares a context-local SQLite connection across

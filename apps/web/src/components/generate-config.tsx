@@ -127,8 +127,6 @@ type ConfigOptions = {
 /** High-value production styles offered in the creator configuration. */
 export const PRODUCTION_STYLES: { id: string; label: string }[] = [
   { id: 'viral_hook', label: '🚀 Viral Hook (1.25x zoom, sticky top hook, seamless loop)' },
-  { id: 'story_drama', label: '🎭 Dramatic Story (24fps cinema, aggressive ducking, beat director)' },
-  { id: 'anime_recap', label: '⚡ Anime Explainer (Hyper-speed 260 WPM, 2.0s fast cuts)' },
   { id: 'episode_recap', label: '📖 Episode Recap (Full story montage, muted source audio)' },
 ];
 
@@ -1093,6 +1091,8 @@ type PanelProps = {
   showViralRetention?: boolean;
   /** When false, framing, canvas and watermark positioner are omitted. */
   showFraming?: boolean;
+  framingLegend?: string;
+  showGenerationOptions?: boolean;
   /** When false, narration language, voice and speed are omitted. */
   showNarration?: boolean;
   /** When false, the tone/archetype selector is omitted (e.g. when determined by style preset). */
@@ -1119,6 +1119,8 @@ export function GenerateConfigFields({
   showProductionStyle = true,
   showViralRetention = true,
   showFraming = true,
+  framingLegend = 'Video style & Framing',
+  showGenerationOptions = true,
   showNarration = true,
   showTone = true,
   showAudio = true,
@@ -1201,7 +1203,7 @@ export function GenerateConfigFields({
 
       {showFraming && (
         <fieldset className="gen-config-group">
-          <legend>Video style & Framing</legend>
+          <legend>{framingLegend}</legend>
           {showProductionStyle && (
             <div className="field">
               <label htmlFor="gc-profile">Production Style (Pacing, Zooms & Audio Dynamics)</label>
@@ -1774,7 +1776,7 @@ export function GenerateConfigFields({
         </fieldset>
       )}
 
-      {(showFraming || showNarration || showAudio) && (
+      {showGenerationOptions && (showFraming || showNarration || showAudio) && (
         <div className="field">
           <button type="button" className="secondary"
             onClick={() => setShowAdvanced((s) => !s)}>

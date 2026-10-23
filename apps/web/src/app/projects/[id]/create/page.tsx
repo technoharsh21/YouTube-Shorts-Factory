@@ -1,4 +1,4 @@
-import { redirect } from 'next/navigation';
+import Wizard from '@/components/wizard';
 
 export default async function ProjectCreateShortPage({
   params,
@@ -6,6 +6,5 @@ export default async function ProjectCreateShortPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  redirect(`/projects/${id}`);
+  return <Wizard projectId={id} />;
 }
-

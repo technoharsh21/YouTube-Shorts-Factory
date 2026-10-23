@@ -1,5 +1,23 @@
 # Architecture Decisions
 
+## Creator decision — three Short styles (2026-10-23)
+
+The project wizard offers recap, highlight moments and multi-part series.
+Retire the four overlapping/overly complex choices and the dedicated
+Omni-Production Pack API, implementation and tests. Shared batch infrastructure,
+older render presets used by Autopilot, and saved projects remain intact.
+
+## Creator decision — manual publication and removal of Offline AI (2026-10-23)
+
+- Replace automatic YouTube scheduling/uploading with manual download/publish
+  and an app-only Published marker (optional validated YouTube URL).
+- Remove YouTube configuration/navigation/API and the dedicated Offline AI
+  computer/package workflow. Keep local rendering, AI providers, and OpenShorts.
+- Historical YouTube/Offline AI database tables are retained to avoid deleting
+  user data during this change. Retired upload and offline test files are removed;
+  tests shared with active features remain where applicable.
+- ADR-003 and older YouTube scheduling ADRs below are superseded for runtime.
+
 ## Audit corrections — 2026-10-21
 
 - Pack counts are requested ceilings: report shortages instead of reusing scenes.
@@ -22,7 +40,7 @@ Status: Accepted
 AI functionality uses a provider interface for Qwen/Webelight, Gemini, Ollama, and OpenAI-compatible APIs.
 
 ## ADR-003 — Offline AI computer
-Status: Accepted
+Status: Superseded (2026-10-23)
 
 Compact AI job packages may move through USB/HDD/SSD. The original long video stays on the GPU computer.
 
@@ -1101,5 +1119,3 @@ Status: Accepted (2026-10-20)
    - Videos end cleanly right when the voiceover narration completes.
    - Zero dead background video running after narration finishes.
    - Speech pacing is natural and energetic without rushing.
-
-

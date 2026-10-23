@@ -44,17 +44,11 @@ pkill -f "ssf-worker" 2>/dev/null || true
 pkill -f "ssf-api" 2>/dev/null || true
 pkill -f "shorts_factory.worker.main" 2>/dev/null || true
 pkill -f "shorts_factory.api.main" 2>/dev/null || true
+pkill -f "next-server" 2>/dev/null || true
+pkill -f "next dev" 2>/dev/null || true
 
-API_LEFTOVER=$(lsof -ti:8750 2>/dev/null || true)
-if [[ -n "$API_LEFTOVER" ]]; then
-  echo "Cleaning up lingering process on port 8750 (PID: $API_LEFTOVER)..."
-  kill -9 $API_LEFTOVER 2>/dev/null || true
-fi
-
-WEB_LEFTOVER=$(lsof -ti:3000 2>/dev/null || true)
-if [[ -n "$WEB_LEFTOVER" ]]; then
-  echo "Cleaning up lingering process on port 3000 (PID: $WEB_LEFTOVER)..."
-  kill -9 $WEB_LEFTOVER 2>/dev/null || true
-fi
+# Free listening ports safely with fuser
+fuser -k 8750/tcp 2>/dev/null || true
+fuser -k 3000/tcp 2>/dev/null || true
 
 echo "✓ All services stopped."

@@ -21,8 +21,6 @@ from ..db.repos import (
     CandidateRunRepository,
     ShortRepository,
     SourceVideoRepository,
-    YouTubeConnectionRepository,
-    YouTubeUploadRepository,
 )
 from ..external import (
     EXTERNAL_JOB_TYPES,
@@ -38,7 +36,6 @@ from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.ingest import SourceIngestor
 from ..models import Job
-from ..offline import OfflineRunner
 from ..pipeline import (
     CANDIDATE_JOB_TYPES,
     SHORT_JOB_TYPES,
@@ -53,12 +50,9 @@ from ..pipeline import (
 from ..storage.layout import StorageLayout
 from ..youtube import (
     YOUTUBE_JOB_TYPES,
-    UploadDeps,
     UploadRunner,
     YouTubeUploadService,
 )
-from ..youtube.fake import make_youtube_client
-from ..youtube.keystore import TokenKeyStore
 from ..youtube.schedule import now_utc, parse_utc
 
 log = get_logger("worker.main")
@@ -231,7 +225,6 @@ class CompositeRunner(PipelineRunner):
         short_runner: ShortRunner | None = None,
         upload_runner: UploadRunner | None = None,
         external_runner: ExternalRunner | None = None,
-        offline_runner: OfflineRunner | None = None,
         batch_runner: BatchRunner | None = None,
     ) -> None:
         self._test = test_runner
@@ -240,7 +233,6 @@ class CompositeRunner(PipelineRunner):
         self._shorts = short_runner
         self._uploads = upload_runner
         self._external = external_runner
-        self._offline = offline_runner
         self._batch = batch_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
@@ -254,8 +246,6 @@ class CompositeRunner(PipelineRunner):
             await self._uploads.run(job, queue)
         elif job.type in EXTERNAL_JOB_TYPES and self._external is not None:
             await self._external.run(job, queue)
-        elif job.type in ("ai.export", "ai.import") and self._offline is not None:
-            await self._offline.run(job, queue)
         elif job.type in {"batch.select", "batch.short"} and self._batch is not None:
             await self._batch.run(job, queue)
         elif job.type.startswith("test."):
@@ -305,9 +295,6 @@ async def amain(settings: Settings) -> None:
         db=db,
     )
 
-    conns = YouTubeConnectionRepository(db)
-    conns.ensure_singleton()
-
     def make_runner() -> PipelineRunner:
         # ``upload_runner`` is bound below, before the queue starts
         # consuming — the closure resolves it lazily by design.
@@ -316,23 +303,12 @@ async def amain(settings: Settings) -> None:
             StageRunner(deps),
             CandidateRunner(candidate_deps),
             ShortRunner(short_deps),
-            upload_runner,
+            None,  # Manual publication: queued YouTube jobs cannot run.
             external_runner,
-            offline_runner,
             batch_runner,
         )
 
     queue = JobQueue(db, settings, make_runner=make_runner)
-    upload_service = YouTubeUploadService(
-        db=db,
-        queue=queue,
-        settings=settings,
-        client=make_youtube_client(settings),
-        upload_repo=YouTubeUploadRepository(db),
-        conn_repo=conns,
-        keystore=TokenKeyStore(settings, settings.resolved_db_path().parent / "secrets"),
-    )
-    upload_runner = UploadRunner(UploadDeps(settings=settings, service=upload_service))
     external_service = OpenShortsService(
         settings=settings,
         queue=queue,
@@ -347,8 +323,6 @@ async def amain(settings: Settings) -> None:
     )
     external_runner = ExternalRunner(ExternalDeps(service=external_service))
 
-    offline_runner = OfflineRunner(db=db, storage=storage)
-
     batch_deps = BatchDeps(db=db, settings=settings)
     batch_runner = BatchRunner(batch_deps)
 
@@ -359,17 +333,9 @@ async def amain(settings: Settings) -> None:
             loop.add_signal_handler(sig, stop_event.set)
 
     await queue.start()
-    # Phase 9: schedules are due-driven, not event-driven — this in-process
-    # poller is the ONLY scheduler (worker polling, no external cron).
-    poller = asyncio.create_task(
-        schedule_poller_loop(upload_service, settings, stop_event), name="schedule-poller"
-    )
     log.info("worker ready", extra={"context": {"worker_id": settings.worker_id}})
     await stop_event.wait()
     log.info("shutdown requested")
-    poller.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await poller
     await queue.stop()
 
 

@@ -188,24 +188,6 @@ const VLM_ROWS: ConfigRow[] = [
   { field: 'vlm_semantic_redundancy_penalty', value: '0.05' },
 ];
 
-const YOUTUBE_ROWS: ConfigRow[] = [
-  { field: 'yt_client', value: 'fake', note: 'fake = in-package scripted client; google = real YouTube' },
-  { field: 'yt_client_id', value: '(empty)', note: 'OAuth2 desktop-app client ID from Google Cloud Console' },
-  { field: 'yt_redirect_uri', value: 'http://127.0.0.1:8750/youtube/callback' },
-  { field: 'yt_web_url', value: 'http://localhost:3000', note: 'OAuth callback redirects the browser here' },
-  { field: 'yt_default_privacy', value: 'private', note: 'public | unlisted | private' },
-  { field: 'yt_default_category_id', value: '22', note: '22 = People & Blogs' },
-  { field: 'yt_default_language', value: 'en' },
-  { field: 'yt_upload_chunk_bytes', value: '8388608', note: 'must be a multiple of 256 KiB' },
-  { field: 'yt_token_refresh_skew_s', value: '60' },
-  { field: 'yt_oauth_state_ttl_s', value: '600' },
-  { field: 'yt_schedule_poll_interval_s', value: '60.0' },
-  { field: 'yt_schedule_lead_s', value: '3600', note: 'start upload this long before the scheduled publish time' },
-  { field: 'yt_schedule_min_advance_s', value: '300' },
-  { field: 'yt_schedule_verify_max_attempts', value: '10' },
-  { field: 'yt_schedule_verify_interval_s', value: '300.0' },
-];
-
 /* ── value formatting ──────────────────────────────────────────────────── */
 
 function fmt(v: unknown): string {
@@ -926,7 +908,6 @@ export default function SettingsPage() {
       </div>
 
       <div className="section-gap">
-        <StaticConfigCard title="YouTube" rows={YOUTUBE_ROWS} />
       </div>
 
       <div className="section-gap">

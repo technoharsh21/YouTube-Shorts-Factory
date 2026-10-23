@@ -20,6 +20,7 @@ from ..narration.generate import (
     _build_payload,
     editorial_guidance,
     min_word_budget,
+    recap_word_rates,
     series_ending_errors,
     target_word_budget,
     word_budget,
@@ -99,9 +100,9 @@ def generate_narration_routed(
         "story_explainer",
     ):
         prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
-        if words_per_minute == 150.0:
-            words_per_minute = 240.0
-            max_words_per_minute = 300.0
+        words_per_minute, max_words_per_minute = recap_word_rates(
+            words_per_minute, max_words_per_minute
+        )
     elif gen_method == "karma_downfall" or tone_lower in (
         "karma_downfall",
         "karma",

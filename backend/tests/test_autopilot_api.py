@@ -152,26 +152,18 @@ def test_autopilot_start_and_status(api_client: TestClient, tmp_path: Path) -> N
 
 
 def test_autopilot_catchup_and_calendar(api_client: TestClient) -> None:
-    # 1. Trigger catchup check
+    # Publishing cadence endpoints have been retired.
     catchup_payload = {
         "daily_target": 3,
         "time_slots": ["09:30", "14:30", "19:30"],
         "timezone": "Asia/Kolkata",
     }
     catchup_res = api_client.post("/autopilot/catchup", json=catchup_payload)
-    assert catchup_res.status_code == 200
-    report = catchup_res.json()
-    assert report["daily_target"] == 3
-    assert "current_local_date" in report
-    assert "deficit" in report
+    assert catchup_res.status_code == 404
 
     # 2. Retrieve calendar
     cal_res = api_client.get("/autopilot/calendar?days=7&timezone=Asia/Kolkata")
-    assert cal_res.status_code == 200
-    cal_data = cal_res.json()
-    assert len(cal_data) == 7
-    assert "date" in cal_data[0]
-    assert "slots" in cal_data[0]
+    assert cal_res.status_code == 404
 
 
 def test_autopilot_server_restart_recovery_from_database(
@@ -241,13 +233,8 @@ def test_autopilot_deduplication_skips_already_created_shorts(
 
 
 def test_autopilot_pause_all_and_resume_all_endpoints(api_client: TestClient) -> None:
-    # Initially 0 schedules paused
     res_pause = api_client.post("/autopilot/schedule-queue/pause-all")
-    assert res_pause.status_code == 200
-    assert res_pause.json()["ok"] is True
-    assert res_pause.json()["paused_count"] == 0
+    assert res_pause.status_code == 404
 
     res_resume = api_client.post("/autopilot/schedule-queue/resume-all")
-    assert res_resume.status_code == 200
-    assert res_resume.json()["ok"] is True
-    assert res_resume.json()["resumed_count"] == 0
+    assert res_resume.status_code == 404

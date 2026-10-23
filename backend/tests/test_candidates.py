@@ -698,14 +698,14 @@ class TestMockProvider:
 
 class TestPromptRegistry:
     def test_load_evaluate_prompt(self) -> None:
-        prompt = load_prompt("moment-selection/evaluate-v1.md")
+        prompt = load_prompt("moment-selection/evaluate-v2.md")
         assert prompt.id == "moment-selection/evaluate"
-        assert prompt.version == 1
+        assert prompt.version == 2
         assert "<<requirements>>" in prompt.body
         assert "<<candidates_json>>" in prompt.body
 
     def test_render_replaces_tokens(self) -> None:
-        prompt = load_prompt("moment-selection/evaluate-v1.md")
+        prompt = load_prompt("moment-selection/evaluate-v2.md")
         rendered = prompt.render(
             requirements='{"count": 5}',
             candidates_json="[{}]",
@@ -716,7 +716,7 @@ class TestPromptRegistry:
 
     def test_render_leftover_token_raises(self) -> None:
         """Unrendered <<tokens>> are an error, not silently passed on."""
-        prompt = load_prompt("moment-selection/evaluate-v1.md")
+        prompt = load_prompt("moment-selection/evaluate-v2.md")
         with pytest.raises(PromptError, match="unrendered"):
             prompt.render(requirements="{}")  # candidates_json missing
 

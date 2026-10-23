@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import json
-import mimetypes
 import shutil
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
@@ -68,8 +69,6 @@ from .schemas import (
     MetadataGenerateResponse,
     MetadataResponse,
     MetadataUpdateRequest,
-    ProductionPackCreate,
-    ProductionPackResponse,
     ProjectCreate,
     ProjectListResponse,
     ProjectRename,
@@ -99,6 +98,7 @@ if TYPE_CHECKING:
     from ..subtitles.detect import SubtitleSelection
 
 log = get_logger("api")
+_source_preview_lock = Lock()
 _router = APIRouter()
 
 # Module-level state (set by lifespan in main.py)
@@ -470,47 +470,46 @@ def source_media_video(source_id: str) -> FileResponse:
 
     # If a web-friendly preview MP4 exists, prefer it so MKV/HEVC files play smoothly in browsers
     preview_path = resolved.parent / f"{source_id}_preview.mp4"
-    if preview_path.is_file():
+    if preview_path.is_file() and preview_path.stat().st_size > 0:
         return FileResponse(preview_path, media_type="video/mp4")
 
-    # If the original file is already .mp4, serve it directly
-    if resolved.suffix.lower() == ".mp4":
+    # An MP4 can still contain HEVC or another codec unsupported by browsers.
+    video_codec = str((src.media_info.get("video") or {}).get("codec") or "").lower()
+    audio_codec = str((src.media_info.get("audio") or {}).get("codec") or "").lower()
+    if (resolved.suffix.lower() == ".mp4" and video_codec in ("", "h264")
+            and audio_codec in ("", "aac", "mp3")):
         return FileResponse(resolved, media_type="video/mp4")
 
-    # For non-mp4 files (e.g. MKV/AVI/WebM/HEVC), quickly generate a web preview MP4 if not present
-    try:
-        import subprocess
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            str(resolved),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "28",
-            "-vf",
-            "scale=-2:480",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-movflags",
-            "+faststart",
-            str(preview_path),
-        ]
-        subprocess.run(cmd, check=True, timeout=120, capture_output=True)
-        if preview_path.is_file():
-            return FileResponse(preview_path, media_type="video/mp4")
-    except Exception:
-        pass
-
-    ctype, _ = mimetypes.guess_type(str(resolved))
-    media_type = ctype or "video/mp4"
-    return FileResponse(resolved, media_type=media_type)
+    # ponytail: one local lock serializes first-time proxy creation; use per-source
+    # locks only if simultaneous previews become a measured bottleneck.
+    with _source_preview_lock:
+        if not preview_path.is_file() or preview_path.stat().st_size == 0:
+            pending_path = preview_path.with_name(f"{source_id}_preview.partial.mp4")
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", str(resolved),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                        "-vf", "fps=12,scale=-2:480", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+                        str(pending_path),
+                    ],
+                    check=True,
+                    timeout=900,
+                    capture_output=True,
+                )
+                if not pending_path.is_file() or pending_path.stat().st_size == 0:
+                    raise RuntimeError("FFmpeg produced no preview")
+                pending_path.replace(preview_path)
+            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                pending_path.unlink(missing_ok=True)
+                log.warning("source preview generation failed: %s", exc)
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Browser-compatible video preview could not be prepared. Try again.",
+                ) from exc
+    return FileResponse(preview_path, media_type="video/mp4")
 
 
 def _lazy_probe(src: SourceVideo) -> SourceVideo:
@@ -858,47 +857,6 @@ def _create_episode_recap(
         extra={"context": {"short_id": short["id"], "candidate_id": candidate.candidate_id}},
     )
     return ShortStartResponse(short=_short_response(short), job=_job_response(job))
-
-
-@_sources.post(
-    "/{source_id}/production-pack",
-    response_model=ProductionPackResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def start_production_pack(
-    source_id: str,
-    body: ProductionPackCreate | None = None,
-) -> ProductionPackResponse:
-    """Generate a multi-format Omni-Production Pack (Hindi moments, English moments,
-    recaps, dialogues, teasers) in an atomic batch."""
-    assert _db is not None and _queue is not None
-    req_body = body or ProductionPackCreate()
-    from ..batch.pack import build_production_pack
-
-    try:
-        res = build_production_pack(
-            db=_db,
-            queue=_queue,
-            source_id=source_id,
-            req=req_body,
-            settings=_settings or Settings(),
-        )
-        log.info(
-            "production pack generated and queued",
-            extra={
-                "context": {
-                    "source_id": source_id,
-                    "batch_id": res.batch_id,
-                    "total": res.total_shorts_queued,
-                }
-            },
-        )
-        return res
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
-        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -2433,20 +2391,12 @@ router.include_router(_shorts)
 # YouTube OAuth + upload (Phase 8)
 from . import (  # noqa: F401, E402
     batch_routes,  # noqa: F401, E402
-    offline_routes,  # noqa: F401, E402
     openshorts_routes,
-    youtube_routes,
 )
 
-router.include_router(youtube_routes._yt_conn)
-router.include_router(youtube_routes._short_yt)
-router.include_router(youtube_routes._yt_uploads)
-router.include_router(youtube_routes._yt_schedules)
 router.include_router(openshorts_routes._os)
 router.include_router(openshorts_routes._os_jobs)
 router.include_router(openshorts_routes._os_projects)
-router.include_router(offline_routes._offline_projects)
-router.include_router(offline_routes._offline_pkgs)
 router.include_router(batch_routes.router)
 
 # Phase 12: VLM semantic understanding

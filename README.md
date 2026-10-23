@@ -3,7 +3,11 @@
 Local-first pipeline: long videos → analysis (transcript + scenes) → candidate
 moments → AI evaluation → selection → **original AI narration** → TTS →
 captions → thumbnail → vertical 9:16 render → validation → human review →
-approved final MP4 (saved locally). Optional YouTube scheduling.
+approved final MP4 (saved locally). Download approved shorts, publish them
+yourself, then mark them Published in Autopilot.
+
+YouTube OAuth/upload/scheduling and the separate Offline AI package workflow
+have been retired. Local AI/TTS rendering and the configured AI providers remain.
 
 UI: Next.js. Backend: FastAPI API + persistent-queue worker. SQLite (WAL).
 Source/render media is stored locally; configured AI providers receive the

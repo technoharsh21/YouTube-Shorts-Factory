@@ -14,7 +14,6 @@ from shorts_factory.db.repos import (
     ProjectRepository,
     ShortRepository,
     SourceVideoRepository,
-    YouTubeUploadRepository,
 )
 
 
@@ -43,9 +42,8 @@ def test_autopilot_review_and_approval_flow(
     assert ov_res.status_code == 200
     ov = ov_res.json()
     assert ov["pending_review_count"] == 0
-    assert ov["scheduled_count"] == 0
-    assert ov["uploaded_count"] == 0
-    assert ov["daily_target"] == 3
+    assert ov["approved_count"] == 0
+    assert ov["published_count"] == 0
 
     # 2. Seed a completed rendered short across a project
     from shorts_factory.db.database import Database
@@ -143,7 +141,7 @@ def test_autopilot_review_and_approval_flow(
     assert items[0]["hook"] == "The ultimate showdown begins now!"
     assert items[0]["review_status"] == "ready_for_review"
 
-    # 4. Approve and schedule short
+    # 4. Approve without scheduling or uploading
     approve_res = client.post(
         f"/autopilot/review-queue/{short_id}/approve",
         json={
@@ -157,50 +155,38 @@ def test_autopilot_review_and_approval_flow(
     appr_data = approve_res.json()
     assert appr_data["ok"] is True
     assert appr_data["review_status"] == "approved"
-    assert "scheduled_slot" in appr_data
-    slot = appr_data["scheduled_slot"]
-    assert "date_str" in slot
-    assert "time_str" in slot
+    assert "scheduled_slot" not in appr_data
 
     # 5. After approval, review queue must be empty
     q_res2 = client.get("/autopilot/review-queue")
     assert q_res2.status_code == 200
     assert len(q_res2.json()) == 0
 
-    # 6. Schedule queue must now have this short
-    sch_res = client.get("/autopilot/schedule-queue")
-    assert sch_res.status_code == 200
-    sch_items = sch_res.json()
-    assert len(sch_items) == 1
-    assert sch_items[0]["short_id"] == short_id
-    assert sch_items[0]["title"] == "Epic Boss Battle Short (Approved)"
-
-    # 7. Test publish-now endpoint
-    pub_res = client.post(f"/autopilot/schedule-queue/{short_id}/publish-now")
-    assert pub_res.status_code == 200
-    pub_data = pub_res.json()
-    assert pub_data["ok"] is True
-
-    # 8. Mark upload as 'uploaded' with youtube video id to verify uploaded queue & deletion
-    upload_repo = YouTubeUploadRepository(db)
-    u_list = upload_repo.list_for_short(short_id)
-    assert len(u_list) >= 1
-    u_id = u_list[0]["id"]
+    # 6. Reviewed queue contains approved short; no YouTube job or schedule exists.
+    reviewed = client.get("/autopilot/reviewed").json()
+    assert [(item["id"], item["review_status"]) for item in reviewed] == [(short_id, "approved")]
     with db.connect() as conn:
-        conn.execute(
-            "UPDATE youtube_upload SET status = 'uploaded', youtube_video_id = ? WHERE id = ?",
-            ("TEST_YT_12345", u_id),
-        )
+        assert conn.execute("SELECT count(*) FROM youtube_schedule").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM youtube_upload").fetchone()[0] == 0
+        jobs = conn.execute("SELECT count(*) FROM jobs WHERE type LIKE 'youtube.%'").fetchone()
+        assert jobs[0] == 0
 
-    # 9. Test uploaded queue
-    upl_res = client.get("/autopilot/uploaded")
-    assert upl_res.status_code == 200
-    upl_items = upl_res.json()
-    assert len(upl_items) == 1
-    assert upl_items[0]["short_id"] == short_id
-    assert upl_items[0]["youtube_video_id"] == "TEST_YT_12345"
-    assert upl_items[0]["youtube_url"] == "https://youtube.com/shorts/TEST_YT_12345"
-    assert upl_items[0]["can_delete"] is True
+    # Direct and scheduled publishing endpoints no longer exist.
+    assert client.post(f"/autopilot/schedule-queue/{short_id}/publish-now").status_code == 404
+    assert client.post(f"/shorts/{short_id}/youtube/upload").status_code == 404
+    assert client.get("/youtube/status").status_code == 404
+    assert client.post(f"/autopilot/review-queue/{short_id}/reject").status_code == 409
+    assert client.post(
+        f"/autopilot/reviewed/{short_id}/publish", json={"youtube_url": "javascript:alert(1)"}
+    ).status_code == 422
+    assert client.post(
+        f"/autopilot/reviewed/{short_id}/publish",
+        json={"youtube_url": "https://youtube.com/shorts/TEST123"},
+    ).status_code == 200
+    published = client.get("/autopilot/reviewed").json()
+    assert published[0]["review_status"] == "published"
+    assert published[0]["youtube_url"] == "https://youtube.com/shorts/TEST123"
+    assert client.post(f"/autopilot/reviewed/{short_id}/publish", json={}).status_code == 409
 
     # 10. Test deleting short: deletes file and short row
     assert out_file.exists()
@@ -216,34 +202,9 @@ def test_autopilot_review_and_approval_flow(
 def test_autopilot_cadence_config(test_setup: tuple[TestClient, Settings]) -> None:
     client, _ = test_setup
 
-    # Fetch default config
-    cfg_res = client.get("/autopilot/config")
-    assert cfg_res.status_code == 200
-    cfg = cfg_res.json()
-    assert cfg["daily_target"] == 3
-    assert cfg["time_slots"] == ["09:30", "14:30", "19:30"]
-
-    # Update config
-    put_res = client.put(
-        "/autopilot/config",
-        json={
-            "daily_target": 4,
-            "time_slots": ["08:00", "12:00", "16:00", "20:00"],
-            "timezone": "UTC",
-        },
-    )
-    assert put_res.status_code == 200
-    updated = put_res.json()
-    assert updated["daily_target"] == 4
-    assert updated["timezone"] == "UTC"
-    assert len(updated["time_slots"]) == 4
-
-    # Verify overview picks up the new config
-    ov_res = client.get("/autopilot/overview")
-    assert ov_res.status_code == 200
-    ov = ov_res.json()
-    assert ov["daily_target"] == 4
-    assert ov["timezone"] == "UTC"
+    assert client.get("/autopilot/config").status_code == 404
+    assert client.put("/autopilot/config", json={"daily_target": 4}).status_code == 404
+    assert client.post("/autopilot/catchup", json={}).status_code == 404
 
 
 def test_autopilot_review_rejection_flow(
@@ -350,3 +311,5 @@ def test_autopilot_review_rejection_flow(
     assert db_short is not None
     assert db_short["meta"]["review"]["status"] == "rejected"
     assert db_short["meta"]["review"]["reason"] == "Audio desync in climax"
+    assert client.get("/autopilot/reviewed").json()[0]["review_status"] == "rejected"
+    assert client.post(f"/autopilot/reviewed/{short_id}/publish", json={}).status_code == 409

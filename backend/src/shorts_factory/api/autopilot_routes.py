@@ -40,7 +40,6 @@ from ..db.repos import (
     ProjectRepository,
     ShortRepository,
     SourceVideoRepository,
-    YouTubeConnectionRepository,
 )
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
@@ -240,6 +239,10 @@ class ReviewApprovePayload(BaseModel):
     privacy_status: str = "public"
 
 
+class ManualPublishPayload(BaseModel):
+    youtube_url: str | None = Field(default=None, max_length=300)
+
+
 class ReviewRejectPayload(BaseModel):
     model_config = ConfigDict(extra="ignore")
     reason: str = "Rejected by creator"
@@ -306,36 +309,30 @@ class CatchupRequest(BaseModel):
 @_router.get("/overview")
 def get_autopilot_overview() -> dict[str, Any]:
     """Retrieve aggregate counts across review queue, scheduled queue, and uploaded shorts."""
-    db = _get_db()
-    cfg = _load_publishing_config()
     review_queue = get_review_queue()
-    schedule_queue = get_schedule_queue()
-    uploaded_queue = get_uploaded_shorts()
-
-    conn_repo = YouTubeConnectionRepository(db)
-    conn = conn_repo.get()
-    yt_connected = bool(conn and conn.get("status") == "connected")
-    channel_title = conn.get("channel_title") if conn else None
-
-    paused_count = sum(1 for item in schedule_queue if item.get("schedule_state") == "paused")
+    reviewed = get_reviewed_shorts()
 
     return {
         "pending_review_count": len(review_queue),
-        "scheduled_count": len(schedule_queue),
-        "paused_count": paused_count,
-        "is_all_paused": len(schedule_queue) > 0 and paused_count == len(schedule_queue),
-        "uploaded_count": len(uploaded_queue),
-        "daily_target": cfg.daily_target,
-        "time_slots": cfg.time_slots,
-        "timezone": cfg.timezone,
-        "youtube_connected": yt_connected,
-        "channel_title": channel_title,
+        "approved_count": sum(s["review_status"] == "approved" for s in reviewed),
+        "rejected_count": sum(s["review_status"] == "rejected" for s in reviewed),
+        "published_count": sum(s["review_status"] == "published" for s in reviewed),
     }
 
 
 @_router.get("/review-queue")
 def get_review_queue() -> list[dict[str, Any]]:
     """Retrieve all rendered shorts across all projects pending creator review."""
+    return _list_review_shorts(reviewed=False)
+
+
+@_router.get("/reviewed")
+def get_reviewed_shorts() -> list[dict[str, Any]]:
+    """Retrieve manually approved, rejected and published shorts."""
+    return _list_review_shorts(reviewed=True)
+
+
+def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
     db = _get_db()
     with db.connect() as conn:
         rows = conn.execute(
@@ -349,14 +346,6 @@ def get_review_queue() -> list[dict[str, Any]]:
             LEFT JOIN source_videos sv ON sv.id = s.source_id
             WHERE s.status = 'completed'
               AND s.output_path IS NOT NULL
-              AND s.id NOT IN (
-                  SELECT short_id FROM youtube_upload WHERE status IN ('uploaded', 'published')
-              )
-              AND s.id NOT IN (
-                  SELECT short_id FROM youtube_schedule WHERE state IN
-                    ('scheduled', 'paused', 'processing', 'retry_wait',
-                     'awaiting_publish', 'published')
-              )
             ORDER BY s.created_at DESC
             """
         ).fetchall()
@@ -367,8 +356,7 @@ def get_review_queue() -> list[dict[str, Any]]:
         review = meta.get("review") or {}
         rev_status = review.get("status")
 
-        # Exclude explicitly rejected shorts
-        if rev_status == "rejected":
+        if (rev_status in ("approved", "rejected", "published")) != reviewed:
             continue
 
         # Exclude if rendered output file is missing on disk
@@ -426,6 +414,7 @@ def get_review_queue() -> list[dict[str, Any]]:
                 "video_url": f"/shorts/{r['id']}/media/video",
                 "thumbnail_url": f"/shorts/{r['id']}/media/thumbnail",
                 "review_status": rev_status or "ready_for_review",
+                "youtube_url": review.get("youtube_url"),
                 "created_at": r["created_at"],
             }
         )
@@ -437,7 +426,7 @@ def approve_and_schedule_short(
     short_id: str,
     payload: ReviewApprovePayload | None = None,
 ) -> dict[str, Any]:
-    """Approve a short and allocate the next available publishing slot."""
+    """Approve a rendered short for manual publication only."""
     db = _get_db()
     short_repo = ShortRepository(db)
     short = short_repo.get(short_id)
@@ -462,53 +451,43 @@ def approve_and_schedule_short(
     meta["category_id"] = "24"
     meta["category"] = "Entertainment"
 
-    short_repo.set_stage_output(short_id, meta=meta)
-    short = short_repo.get(short_id) or short
-
-    short = auto_approve_short_if_needed(db, short)
-
-    cfg = _load_publishing_config()
-    scheduler = _get_scheduler()
-
-    req = short.get("requirements") or {}
-    series_title = clean_series_title(short.get("source_filename") or "")
-    stype = req.get("short_type") or "highlight"
-    lang = req.get("language") or "en"
-    title = meta.get("title")
-    if not title or is_placeholder_title(title):
-        title = generate_clean_entertainment_title(
-            series_title=series_title,
-            short_type=stype,
-            language=lang,
-        )
-
-    slot = find_next_available_publishing_slot(
-        db=db,
-        config=cfg,
-        short_id=short_id,
-        title=title,
-        short_type=stype,
-        language=lang,
+    _set_review_status(
+        short_id, "approved", meta=meta, allowed=(None, "ready_for_review", "approved")
     )
+    return {"ok": True, "short_id": short_id, "review_status": "approved"}
 
-    slot_info: dict[str, Any] = slot.model_dump(mode="json")
-    try:
-        updated_slots = scheduler.schedule_slots([slot])
-        if updated_slots:
-            slot_info = updated_slots[0].model_dump(mode="json")
-    except Exception as exc:
-        log.warning(
-            "failed to register youtube schedule slot",
-            extra={"short_id": short_id, "error": str(exc)},
+
+def _set_review_status(
+    short_id: str, new_status: str, *, allowed: tuple[str | None, ...],
+    meta: dict[str, Any] | None = None, reason: str | None = None,
+    youtube_url: str | None = None,
+) -> None:
+    """Serialize review transitions; stale requests must not overwrite decisions."""
+    with _get_db().connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT status, meta_json, output_path FROM shorts WHERE id = ?", (short_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Short not found")
+        if (row["status"] != "completed" or not row["output_path"]
+                or not Path(row["output_path"]).is_file()):
+            raise HTTPException(status_code=409, detail="Rendered short is unavailable")
+        current = json.loads(row["meta_json"] or "{}")
+        review = dict(current.get("review") or {})
+        if review.get("status") not in allowed:
+            raise HTTPException(status_code=409, detail="Invalid review status transition")
+        review.update(status=new_status, updated_at=datetime.datetime.now(datetime.UTC).isoformat())
+        if reason is not None:
+            review["reason"] = reason
+        if new_status == "published":
+            review["youtube_url"] = youtube_url
+        current.update(meta or {})
+        current["review"] = review
+        conn.execute(
+            "UPDATE shorts SET meta_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(current), review["updated_at"], short_id),
         )
-        slot_info["scheduled_error"] = str(exc)
-
-    return {
-        "ok": True,
-        "short_id": short_id,
-        "review_status": "approved",
-        "scheduled_slot": slot_info,
-    }
 
 
 @_router.post("/review-queue/{short_id}/reject")
@@ -517,25 +496,29 @@ def reject_short(
     payload: ReviewRejectPayload | None = None,
 ) -> dict[str, Any]:
     """Reject a short."""
-    db = _get_db()
-    short_repo = ShortRepository(db)
-    short = short_repo.get(short_id)
-    if not short:
-        raise HTTPException(status_code=404, detail="Short not found")
-
     reason = payload.reason if payload and payload.reason else "Rejected by creator"
-    meta = dict(short.get("meta") or {})
-    review = dict(meta.get("review") or {})
-    review["status"] = "rejected"
-    review["reason"] = reason
-    review["updated_at"] = datetime.datetime.now(datetime.UTC).isoformat()
-    meta["review"] = review
-
-    short_repo.set_stage_output(short_id, meta=meta)
+    _set_review_status(
+        short_id, "rejected", allowed=(None, "ready_for_review", "rejected"), reason=reason
+    )
     return {"ok": True, "short_id": short_id, "review_status": "rejected", "reason": reason}
 
 
-@_router.get("/schedule-queue")
+@_router.post("/reviewed/{short_id}/publish")
+def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, Any]:
+    """Record creator-confirmed publication; never call YouTube or enqueue a job."""
+    url = (payload.youtube_url or "").strip() or None
+    if url:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        allowed_hosts = {"youtube.com", "www.youtube.com", "youtu.be", "m.youtube.com"}
+        if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
+                or not parsed.path.strip("/")):
+            raise HTTPException(status_code=422, detail="Provide a valid HTTPS YouTube URL")
+    _set_review_status(short_id, "published", allowed=("approved",), youtube_url=url)
+    return {"ok": True, "short_id": short_id, "review_status": "published"}
+
+
 def get_schedule_queue() -> list[dict[str, Any]]:
     """Retrieve all approved shorts scheduled for upcoming channel publishing."""
     db = _get_db()
@@ -591,7 +574,6 @@ def get_schedule_queue() -> list[dict[str, Any]]:
     return items
 
 
-@_router.post("/schedule-queue/pause-all")
 def pause_all_schedules() -> dict[str, Any]:
     """Pause all scheduled uploads across all projects so no shorts are uploaded until resumed."""
     db = _get_db()
@@ -601,7 +583,6 @@ def pause_all_schedules() -> dict[str, Any]:
     return {"ok": True, "paused_count": count}
 
 
-@_router.post("/schedule-queue/resume-all")
 def resume_all_schedules() -> dict[str, Any]:
     """Resume all paused uploads across all projects so they upload when due."""
     db = _get_db()
@@ -611,7 +592,6 @@ def resume_all_schedules() -> dict[str, Any]:
     return {"ok": True, "resumed_count": count}
 
 
-@_router.post("/schedule-queue/{short_id}/publish-now")
 def publish_now(short_id: str) -> dict[str, Any]:
     """Publish a scheduled short to YouTube immediately."""
     db = _get_db()
@@ -627,7 +607,6 @@ def publish_now(short_id: str) -> dict[str, Any]:
     return {"ok": True, "short_id": short_id, "upload": res}
 
 
-@_router.get("/uploaded")
 def get_uploaded_shorts() -> list[dict[str, Any]]:
     """Retrieve all shorts uploaded to YouTube across all projects."""
     db = _get_db()
@@ -695,14 +674,12 @@ def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
     return {"ok": True, "deleted_short_id": short_id}
 
 
-@_router.get("/config")
 def get_autopilot_config() -> dict[str, Any]:
     """Get global autonomous publishing configuration."""
     cfg = _load_publishing_config()
     return cfg.model_dump(mode="json")
 
 
-@_router.put("/config")
 def update_autopilot_config(update: AutopilotConfigUpdate) -> dict[str, Any]:
     """Update global autonomous publishing cadence."""
     cfg = PublishingSlotConfig(
@@ -752,8 +729,8 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
         daily_target=req.daily_target,
         publish_time_slots=req.publish_time_slots,
         timezone=req.timezone,
-        auto_publish=req.auto_publish,
-        playlist_id=req.playlist_id,
+        auto_publish=False,
+        playlist_id=None,
     )
     orch = _get_orchestrator()
     state = orch.initialize_run(config)
@@ -979,7 +956,6 @@ def get_autopilot_status(
     }
 
 
-@_router.post("/catchup", response_model=DailyCatchupReport)
 def trigger_daily_catchup(req: CatchupRequest) -> DailyCatchupReport:
     """Catch-up trigger endpoint."""
     scheduler = _get_scheduler()
@@ -995,7 +971,6 @@ def trigger_daily_catchup(req: CatchupRequest) -> DailyCatchupReport:
     )
 
 
-@_router.get("/calendar")
 def get_calendar(
     start_date: str | None = Query(default=None),
     days: int = Query(default=14, ge=1, le=60),

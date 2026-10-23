@@ -1,5 +1,121 @@
 # Project Status
 
+## Projects index UX refresh (2026-10-24)
+
+- `/projects` now has a compact creation form, a labeled project library with
+  result count, and aligned responsive cards with primary Open and quieter
+  Rename/Delete actions. Fixed the shared card-spacing rule shifting cards
+  inside the grid and kept rename errors next to the relevant project.
+- Create, search, sort, rename, and confirmed deletion still use their existing
+  API paths; all counts remain server-sourced.
+- Web typecheck, production build, and `git diff --check` passed. Restarted only
+  the web dev process after the build invalidated its cache; `/projects` is 200.
+
+## Generation editorial quality — three Short styles (2026-10-23)
+
+Candidate evaluation v2 now favors understandable openings and complete
+reactions/payoffs over isolated shock or mid-sentence cuts. Highlight narration
+v2 keeps the spoken joke intact; story recap narration v2 follows one causal
+through-line at a 175–205 WPM script budget rather than 240–300 WPM; series
+narration v2 gives each part its own payoff and only bridges to a supported next
+event. The series wizard search instruction no longer forces suspense. Old v1
+prompts remain available; prompt registry selects v2 for new generations.
+Direct and routed AI now share the recap budget; the timing stage uses the
+same default 175–205 WPM range instead of rejecting the new scripts at the
+global 190 WPM ceiling. Recap Piper synthesis uses a less accelerated 0.95
+length scale with 0.12s sentence pause instead of 0.80/0.08. These are
+editorial settings, not a guarantee of Shorts distribution or perceived voice
+naturalness. The local data reset left no episode renders to audition; review
+new real outputs before claiming audience improvements.
+Verification: 1047 backend tests passed, 4 skipped; focused Ruff, strict mypy
+(148 source files), frontend typecheck/build and diff checks passed. The job
+queue was idle before restarting API, worker, and web; all three restarted
+healthy. Historical rendered Shorts were not regenerated.
+
+## Local data reset (2026-10-23)
+
+At the user's request, cleared the active local database's 2 projects, 4 Shorts,
+and associated project records, and removed their media directories from
+`storage/media/projects/`. Verified the project and Short tables are empty,
+the project media directory is empty, and the API, worker, and web UI restarted.
+
+## Current update — three Short style choices (2026-10-23)
+
+Project creation now offers Story recap, Highlight moments and Multi-part
+series. Removed the four retired wizard choices and their dedicated branches;
+removed the unused Omni-Production Pack endpoint, implementation and tests.
+Shared batch pipeline and render presets referenced by existing workflows are
+preserved.
+Verification: 1045 backend tests passed, 4 skipped; Ruff, strict mypy (148
+source files), web typecheck/build passed. The live chooser shows three styles,
+the retired pack API returns 404, and all services are healthy.
+
+## Current follow-up — Shared source timeline and playable preview (2026-10-23)
+
+- Creator-confirmed step 2 order: (1) preview/cut source, (2) transcript source,
+  (3) full shared framing/canvas/logo controls, (4) all Short styles, then (5)
+  settings for the selected style (including its audio/narration). Removed the
+  redundant framing block and hidden audio-settings toggle after style choice.
+  Live DOM check confirmed the order, one timeline editor and seven styles;
+  web typecheck/build passed and API/worker/web are healthy.
+
+- Step 2 renders one timeline editor after the style-specific settings, so the
+  same cuts and video preview apply to every production style without remounting.
+- The player now uses the available width, shows preview preparation/errors,
+  and captures start/end positions to a tenth of a second.
+- For MKV/HEVC and other browser-incompatible sources, the API creates and
+  caches a low-resolution H.264/AAC MP4 proxy atomically rather than returning
+  an unplayable original when transcoding fails.
+- Verification: 1054 backend tests passed, 4 skipped (including an actual MKV
+  to cached H.264 proxy test); Ruff, strict mypy and web build/typecheck pass.
+  API, worker and web were restarted with an idle job queue.
+
+## Current phase — Project creation and guided wizard UX (2026-10-23)
+
+- Step 2 screenshot follow-up: global button `white-space: nowrap` made style
+  cards overflow and shift the page; global 100%-width radio inputs detached
+  them from subtitle text. Style buttons now wrap within their grid cells,
+  radio choices are aligned, and transcript groups are compact. Removed the
+  wizard's desktop max-width cap to use the available viewport. Browser checks
+  on the existing project confirm non-overflowing style cards and aligned
+  choices at both wide and narrow widths; frontend typecheck/build pass.
+
+- Visual recheck: removed an obsolete high-specificity sidebar rule that forced
+  a full-height 220px sidebar on phones. The shell now stacks into a horizontal
+  navigation strip, leaving full width for every wizard stage. Consolidated
+  duplicate stage panels into one compact progress card, fixed mobile series
+  and timeline grids, scrollable stage tables, and reachable action bars.
+- Verified the upload/create screens at desktop and narrow viewport sizes;
+  frontend typecheck and production build pass. The web preview was restarted
+  after the build. The local API was stopped, so populated later-stage browser
+  screenshots were not available during this visual pass.
+
+- Creating a project now opens `/projects/{id}/create`, which renders the real
+  resumable creation wizard rather than redirecting to the project overview.
+- The eight stages have a keyboard-accessible, responsive step navigator,
+  plain-language guidance, and clear action/error feedback across the flow.
+- Upload errors and file-size/empty-file limits appear before continuing;
+  optional framing/voice/audio options are collapsible. The default recap
+  style and mode now agree. The later three-style decision above supersedes
+  the seven-style selection from this earlier phase.
+- Review and final steps use manual-publishing language. Failed renders
+  offer Retry instead of a broken Download link. Project rename/delete are
+  grouped under Project options. No backend generation behavior changed.
+
+## Current change — Manual review/publishing; Offline AI removed (2026-10-23)
+
+- Autopilot now has Needs Review and Reviewed tabs; Reviewed filters Approved,
+  Rejected and Published. Downloads work for all three review outcomes.
+- Approval never schedules an upload; creator publishes outside the app and
+  records Published with an optional HTTPS YouTube URL. Transition validation
+  runs atomically against persisted review status.
+- Removed YouTube UI/configuration routes and worker uploader/poller; retired
+  Offline AI API/UI/package runner/CLI. Historical SQLite tables remain.
+- Deleted dedicated retired-module tests. Verification: 1053 passed, 4 skipped;
+  Ruff clean, strict mypy clean (149 files), web production build passed.
+  Restarted API, worker and web with an idle queue; all healthy. Removed
+  `/youtube/status` and Offline AI package endpoints return 404.
+
 ## Current Follow-up — Wizard Mode Persistence on Resume (2026-10-22)
 
 - Persist `wizard_mode` inside candidate run requirements upon moment creation.
