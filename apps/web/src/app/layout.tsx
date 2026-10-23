@@ -13,9 +13,10 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body suppressHydrationWarning>
+        <a className="skip-link" href="#main-content">Skip to content</a>
         <div className="shell">
           <Nav />
-          <main>{children}</main>
+          <main id="main-content" tabIndex={-1}>{children}</main>
         </div>
       </body>
     </html>
