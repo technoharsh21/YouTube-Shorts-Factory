@@ -2298,12 +2298,20 @@ export default function Wizard({ projectId }: { projectId: string }) {
                         🎵 Background Music:
                       </span>
                       {[
-                        { id: 'auto', label: '🤖 Auto (AI Mood Match)', title: 'AI automatically selects best track based on scene tension' },
+                        { id: 'auto', label: '🤖 Auto (AI Mood Match)', title: 'AI automatically selects best track based on scene tension and dialogue' },
                         { id: 'suspense_dark_drone', label: '⚡ Dark Tension', title: 'Deep sub-bass drone for suspense and cliffhangers' },
-                        { id: 'suspense_ticking_pulse', label: '⏱️ Ticking Pulse', title: 'Rhythmic pulse driving urgency' },
-                        { id: 'drama_melancholy_pad', label: '🎭 Drama Pad', title: 'Melancholy emotion pad' },
-                        { id: 'action_driving_synth', label: '🔥 Action Synth', title: 'Driving synth rhythm' },
-                        { id: 'neutral_warm_lofi', label: '☕ Warm Lo-Fi', title: 'Subtle ambient lofi bed' },
+                        { id: 'suspense_ticking_pulse', label: '⏱️ Ticking Pulse', title: 'Rhythmic countdown pulse driving urgency' },
+                        { id: 'suspense_mystery_dusk', label: '🌌 Mystery', title: 'Detuned shadow texture for investigation' },
+                        { id: 'action_driving_synth', label: '🔥 Action Synth', title: 'Driving synth rhythm for combat and chase' },
+                        { id: 'action_cyber_momentum', label: '💥 Cyber Combat', title: 'Aggressive tempo pulse for high-intensity action' },
+                        { id: 'drama_melancholy_pad', label: '🎭 Drama Strings', title: 'Melancholic chord swells for emotional moments' },
+                        { id: 'drama_somber_piano', label: '🥀 Somber Pad', title: 'Reflective ambiance for character downfalls' },
+                        { id: 'comedy_quirky_groove', label: '🎪 Quirky Bounce', title: 'Playful bouncy rhythm for comedic fails' },
+                        { id: 'comedy_snappy_bass', label: '🎷 Funky Groove', title: 'Lighthearted witty groove for banter' },
+                        { id: 'neutral_warm_lofi', label: '☕ Warm Lo-Fi', title: 'Subtle ambient lofi bed for explainers' },
+                        { id: 'chill_dreamy_ambient', label: '☁️ Dreamy Chill', title: 'Smooth relaxing modern texture' },
+                        { id: 'epic_heroic_rise', label: '🏆 Heroic Epic', title: 'Majestic build for victories and awakenings' },
+                        { id: 'phonk_drift_bass', label: '🎧 Phonk Drift', title: 'Dark heavy 808 bass for viral anime shorts' },
                       ].map((t) => (
                         <button
                           key={t.id}

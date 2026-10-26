@@ -687,7 +687,12 @@ def list_music_catalog() -> dict[str, Any]:
 
     lib = BGMLibrary()
     tracks = lib.list_tracks()
-    return {"tracks": tracks, "count": len(tracks)}
+    return {
+        "tracks": tracks,
+        "curated": [t for t in tracks if not t.get("is_custom")],
+        "custom": [t for t in tracks if t.get("is_custom")],
+        "count": len(tracks),
+    }
 
 
 @router.post("/music/upload")

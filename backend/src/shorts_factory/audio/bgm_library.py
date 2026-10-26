@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_MUSIC_DIR = Path("storage/media/music")
 
-BGMMood = Literal["suspense", "drama", "action", "mystery", "neutral", "comedy"]
+BGMMood = Literal[
+    "suspense", "drama", "action", "mystery", "neutral", "comedy", "epic", "chill", "phonk"
+]
 
 
 @dataclass
@@ -54,7 +56,7 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
     ),
     BGMTrackInfo(
         id="suspense_ticking_pulse",
-        title="Ticking Clock & Subtle Pulse",
+        title="Ticking Clock & Urgency Pulse",
         mood="suspense",
         intensity="medium",
         description=("Low rhythmic pulse with subtle ticking clock, driving urgency "
@@ -64,14 +66,34 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         recommended_volume=0.08,
     ),
     BGMTrackInfo(
+        id="suspense_mystery_dusk",
+        title="Eerie Shadow Investigation",
+        mood="mystery",
+        intensity="low",
+        description=("Detuned ambient suspense texture for mystery reveals, secrets, and clues."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="suspense_mystery_dusk.mp3",
+        recommended_volume=0.08,
+    ),
+    BGMTrackInfo(
         id="drama_melancholy_pad",
-        title="Dramatic Ambient Pad",
+        title="Cinematic Melancholy Strings",
         mood="drama",
         intensity="low",
         description=("Slow minor chord swells, ideal for tragic turns, emotional drama, "
                      "and heavy reveals."),
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="drama_melancholy_pad.mp3",
+        recommended_volume=0.08,
+    ),
+    BGMTrackInfo(
+        id="drama_somber_piano",
+        title="Somber Emotional Atmosphere",
+        mood="drama",
+        intensity="medium",
+        description=("Reflective harmonic bed for grief, sacrifice, and character downfalls."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="drama_somber_piano.mp3",
         recommended_volume=0.08,
     ),
     BGMTrackInfo(
@@ -86,8 +108,38 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         recommended_volume=0.12,
     ),
     BGMTrackInfo(
+        id="action_cyber_momentum",
+        title="Cyberpunk Combat Momentum",
+        mood="action",
+        intensity="high",
+        description=("Aggressive tempo pulse with percussive drive for high-intensity action."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="action_cyber_momentum.mp3",
+        recommended_volume=0.11,
+    ),
+    BGMTrackInfo(
+        id="comedy_quirky_groove",
+        title="Playful Whimsical Bounce",
+        mood="comedy",
+        intensity="medium",
+        description=("Bouncy comedic staccato rhythm for funny moments, fails, and banter."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="comedy_quirky_groove.mp3",
+        recommended_volume=0.09,
+    ),
+    BGMTrackInfo(
+        id="comedy_snappy_bass",
+        title="Funky Casual Staccato",
+        mood="comedy",
+        intensity="low",
+        description=("Lighthearted, witty bass groove for awkward encounters and jokes."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="comedy_snappy_bass.mp3",
+        recommended_volume=0.09,
+    ),
+    BGMTrackInfo(
         id="neutral_warm_lofi",
-        title="Warm Lo-Fi Ambient Pad",
+        title="Warm Lo-Fi Study Beats",
         mood="neutral",
         intensity="low",
         description=("Subtle, unobtrusive warm background bed that provides modern "
@@ -95,6 +147,36 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
         remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
         local_filename="neutral_warm_lofi.mp3",
         recommended_volume=0.09,
+    ),
+    BGMTrackInfo(
+        id="chill_dreamy_ambient",
+        title="Dreamy Cloudscape Pad",
+        mood="chill",
+        intensity="low",
+        description=("Smooth, relaxing atmospheric texture for commentary and story explainers."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="chill_dreamy_ambient.mp3",
+        recommended_volume=0.08,
+    ),
+    BGMTrackInfo(
+        id="epic_heroic_rise",
+        title="Cinematic Heroic Climax",
+        mood="epic",
+        intensity="high",
+        description=("Majestic power harmony building up for victories, awakenings, and peaks."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="epic_heroic_rise.mp3",
+        recommended_volume=0.12,
+    ),
+    BGMTrackInfo(
+        id="phonk_drift_bass",
+        title="Midnight Drift 808 Bass",
+        mood="phonk",
+        intensity="high",
+        description=("Dark heavy sub-bass drive popular for viral high-retention anime shorts."),
+        remote_url="https://raw.githubusercontent.com/rafaelreis-hotmart/Audio-Sample-files/master/sample.mp3",
+        local_filename="phonk_drift_bass.mp3",
+        recommended_volume=0.11,
     ),
 ]
 
@@ -290,8 +372,116 @@ class BGMLibrary:
                 "128k",
                 str(out_path),
             ]
+        elif mood == "mystery":
+            # Binaural shadow beating (58Hz + 62Hz detuned sine waves)
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=58:duration={dur}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=62:duration={dur}",
+                "-filter_complex",
+                "[0:a]volume=0.5[a0];[1:a]volume=0.5[a1];[a0][a1]amix=inputs=2,lowpass=f=400[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
+            ]
+        elif mood == "comedy":
+            # Playful bouncy staccato (dual-frequency tremolo)
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=330:duration={dur},tremolo=f=6.0:d=0.9",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=440:duration={dur},tremolo=f=3.0:d=0.8",
+                "-filter_complex",
+                "[0:a]volume=0.4[a0];[1:a]volume=0.4[a1];[a0][a1]amix=inputs=2,highpass=f=200[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
+            ]
+        elif mood == "epic":
+            # Power triad chord (55Hz + 82.4Hz + 110Hz fifth and octave harmony)
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=55:duration={dur}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=82.4:duration={dur}",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=110:duration={dur}",
+                "-filter_complex",
+                "[0:a]volume=0.4[a0];[1:a]volume=0.3[a1];[2:a]volume=0.3[a2];[a0][a1][a2]amix=inputs=3,lowpass=f=600[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
+            ]
+        elif mood == "phonk":
+            # Heavy saturated sub-bass pulse with rhythm
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"sine=frequency=48:duration={dur},tremolo=f=4.0:d=0.8",
+                "-f",
+                "lavfi",
+                "-i",
+                f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=180,volume=0.4",
+                "-filter_complex",
+                "[0:a]volume=0.7[a0];[1:a]volume=0.3[a1];[a0][a1]amix=inputs=2[out]",
+                "-map",
+                "[out]",
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                "128k",
+                str(out_path),
+            ]
         else:
-            # Warm lo-fi neutral ambient pad (A2 110Hz + lowpass noise)
+            # Warm lo-fi neutral ambient pad (A2 110Hz + E3 165Hz + lowpass noise)
             cmd = [
                 "ffmpeg",
                 "-y",
@@ -305,9 +495,13 @@ class BGMLibrary:
                 "-f",
                 "lavfi",
                 "-i",
-                f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=220,volume=0.2",
+                f"sine=frequency=220:duration={dur},volume=0.2",
+                "-f",
+                "lavfi",
+                "-i",
+                f"anoisesrc=d={dur}:c=pink:r=44100,lowpass=f=220,volume=0.15",
                 "-filter_complex",
-                "[0:a][1:a]amix=inputs=2[out]",
+                "[0:a][1:a][2:a]amix=inputs=3[out]",
                 "-map",
                 "[out]",
                 "-c:a",

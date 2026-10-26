@@ -11,6 +11,7 @@ as a failed job, never as fabricated placeholder text.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
@@ -64,10 +65,40 @@ def _clean_tags(raw: list[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _clean_description(desc: str) -> str:
+    """Remove artificial template section headers like 'THE HOOK:' or '1. 🔥 THE HOOK:'."""
+    cleaned_lines = []
+    for line in desc.splitlines():
+        l = re.sub(
+            r"^(?:\d+[\.\)]\s*)?(?:[^\w\s#]+\s*)?(?:THE\s+HOOK|HOOK|THE\s+STORY(?:\s*/\s*BREAKDOWN)?|THE\s+STORY|BREAKDOWN|ENGAGEMENT\s*(?:&|\+)?\s*CTA|CTA|CALL\s+TO\s+ACTION|HASHTAGS)\s*:\s*",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        ).strip()
+        cleaned_lines.append(l)
+    text = "\n".join(cleaned_lines)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text[:DESCRIPTION_MAX]
+
+
 def clamp_draft(draft: MetadataDraftModel) -> MetadataDraftModel:
     """Enforce YouTube limits deterministically (never trust the model)."""
-    title = " ".join(draft.title.split())[:TITLE_MAX].strip()
-    description = draft.description.strip()[:DESCRIPTION_MAX]
+    raw_title = " ".join(draft.title.split()).strip()
+    has_emoji = bool(re.search(r"[\U00010000-\U0010ffff]", raw_title))
+    if not has_emoji:
+        if "#shorts" in raw_title.lower():
+            raw_title = re.sub(r"(?i)\s*#shorts", " 💀 #shorts", raw_title).strip()
+        else:
+            raw_title = f"{raw_title} 💀 #shorts"
+    elif "#shorts" not in raw_title.lower():
+        raw_title = f"{raw_title} #shorts"
+
+    if len(raw_title) > TITLE_MAX:
+        budget = TITLE_MAX - len(" #shorts")
+        raw_title = f"{raw_title[:budget].rstrip()} #shorts"
+
+    title = raw_title[:TITLE_MAX].strip()
+    description = _clean_description(draft.description)
     return MetadataDraftModel(title=title, description=description,
                               tags=draft.tags)
 

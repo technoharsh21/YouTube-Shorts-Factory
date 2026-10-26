@@ -205,28 +205,22 @@ def generate_youtube_description(
         title,
         "",
     ]
-    if hook:
-        lines.append(f"🔥 {hook}")
-        lines.append("")
-    elif story_arc:
-        lines.append(f"📖 {story_arc}")
-        lines.append("")
-    else:
-        lines.append(f"Experience the top moments and scene breakdown from {clean_series}.")
+    main_body = (hook or story_arc or f"Experience the top moments and scene breakdown from {clean_series}.").strip()
+    main_body = re.sub(r"^(?:[🔥⚡💀📖🎬\s]*)(?:hook|story|highlight)?\s*:\s*", "", main_body, flags=re.IGNORECASE).strip()
+    if main_body:
+        lines.append(main_body)
         lines.append("")
 
     if payoff and payoff != hook:
-        lines.append(f"⚡ Highlight: {payoff}")
-        lines.append("")
+        clean_payoff = re.sub(r"^(?:[🔥⚡💀📖🎬\s]*)(?:payoff|highlight)?\s*:\s*", "", payoff, flags=re.IGNORECASE).strip()
+        if clean_payoff:
+            lines.append(clean_payoff)
+            lines.append("")
 
     lines.extend(
         [
-            f"📺 Series: {clean_series}",
-            f"🎙️ Audio / Language: {lang_label}",
-            f"🎬 Format: {format_label}",
-            "",
-            "💬 Join the debate: Check our pinned comment below and share your take!",
-            "➡️ Subscribe for daily animation recaps, story explainers, and epic moments!",
+            "What do you think of this moment? Drop your thoughts below! 👇",
+            "Subscribe for daily highlights and epic scenes!",
             "",
             hashtags,
         ]
@@ -289,6 +283,23 @@ def is_placeholder_title(title: str | None) -> bool:
     return bool(re.search(r"#[a-f0-9]{6,8}$", t, flags=re.IGNORECASE))
 
 
+def clean_description_text(desc: str) -> str:
+    """Remove artificial template section headers like 'THE HOOK:' or '1. 🔥 THE HOOK:'."""
+    if not desc:
+        return ""
+    cleaned_lines = []
+    for line in desc.splitlines():
+        l = re.sub(
+            r"^(?:\d+[\.\)]\s*)?(?:[^\w\s#]+\s*)?(?:THE\s+HOOK|HOOK|THE\s+STORY(?:\s*/\s*BREAKDOWN)?|THE\s+STORY|BREAKDOWN|ENGAGEMENT\s*(?:&|\+)?\s*CTA|CTA|CALL\s+TO\s+ACTION|HASHTAGS)\s*:\s*",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        ).strip()
+        cleaned_lines.append(l)
+    text = "\n".join(cleaned_lines)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()[:5000]
+
+
 def is_placeholder_description(text: str | None) -> bool:
     """Return True if description is a robotic, generic template snippet."""
     if not text or not text.strip():
@@ -332,28 +343,34 @@ def generate_clean_entertainment_title(
     Guaranteed:
     - Never uses raw ID hashes or 'Short 123'
     - High-conversion headline incorporating hook/payoff when present
-    - Series attribution and #shorts hashtag
-    - YouTube limit compliant (<= 100 characters)
+    - Viral emoji (e.g. 💀) and #shorts hashtag
+    - Strictly compliant with YouTube 100 character limit
     """
     badge, _, _ = get_short_category_label(short_type, language)
     series = series_title.strip() or "Entertainment Highlight"
 
     lead_text = clean_headline_snippet(hook or payoff or story_arc, 48)
-    if lead_text:
-        cand = f"{badge} {lead_text} | {series} #shorts"
-        if len(cand) <= 100:
-            return cand
-        cand = f"{lead_text} | {series} #shorts"
-        if len(cand) <= 100:
-            return cand
-        budget = 100 - len(f" | {series} #shorts")
-        if budget > 15:
-            return f"{clean_headline_snippet(lead_text, budget)} | {series} #shorts"
+    emoji = "💀" if not re.search(r"[\U00010000-\U0010ffff]", lead_text) else ""
+    emoji_str = f" {emoji}" if emoji else ""
 
-    cand = f"{badge} {series} #shorts"
+    if lead_text:
+        cand = f"{badge} {lead_text}{emoji_str} | {series} #shorts"
+        if len(cand) <= 100:
+            return cand
+        cand = f"{lead_text}{emoji_str} | {series} #shorts"
+        if len(cand) <= 100:
+            return cand
+        budget = 100 - len(f"{emoji_str} | {series} #shorts")
+        if budget > 15:
+            return f"{clean_headline_snippet(lead_text, budget)}{emoji_str} | {series} #shorts"
+
+    cand = f"{badge} {series} 💀 #shorts"
     if len(cand) <= 100:
         return cand
-    return f"{series[:85]} #shorts"
+    cand = f"{series} 💀 #shorts"
+    if len(cand) <= 100:
+        return cand
+    return f"{series[:80]} 💀 #shorts"
 
 
 def sanitize_short_title(raw_title: str, series_name: str, badge: str) -> str:
@@ -539,6 +556,11 @@ def build_youtube_upload_metadata(
             else:
                 final_title = f"{final_title[:92].rstrip()} #shorts"
 
+        if not re.search(r"[\U00010000-\U0010ffff]", final_title):
+            cand_emoji = re.sub(r"(?i)\s*#shorts", " 💀 #shorts", final_title).strip()
+            if len(cand_emoji) <= 100:
+                final_title = cand_emoji
+
     if override_title is not None and len(override_title.strip()) > 100:
         final_title = override_title.strip()
     else:
@@ -563,28 +585,28 @@ def build_youtube_upload_metadata(
         except Exception:
             pass
 
-    # 2. Resolve Description (Enforce 100% English)
+    # 2. Resolve Description (Enforce 100% English & clean natural formatting)
     final_description: str
     if (
         override_description is not None
         and override_description != ""
         and not contains_non_latin(override_description)
     ):
-        final_description = override_description
+        final_description = clean_description_text(override_description)
     elif (
         ai_meta.get("description")
         and str(ai_meta["description"]).strip()
         and not contains_non_latin(str(ai_meta["description"]))
         and not is_placeholder_description(str(ai_meta["description"]))
     ):
-        final_description = str(ai_meta["description"])
+        final_description = clean_description_text(str(ai_meta["description"]))
     elif (
         meta.get("description") is not None
         and str(meta.get("description")) != ""
         and not contains_non_latin(str(meta.get("description")))
         and not is_placeholder_description(str(meta.get("description")))
     ):
-        final_description = str(meta["description"])
+        final_description = clean_description_text(str(meta["description"]))
     else:
         final_description = generate_youtube_description(
             title=final_title,

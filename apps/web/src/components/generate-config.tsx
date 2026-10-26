@@ -1713,10 +1713,18 @@ export function GenerateConfigFields({
               <option value="none">🔇 None / Mute BGM</option>
               <optgroup label="Curated Royalty-Free Catalog (CC0 / YouTube Safe)">
                 <option value="suspense_dark_drone">⚡ Dark Ambient Tension Drone (Suspense)</option>
-                <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Subtle Pulse (Urgency)</option>
-                <option value="drama_melancholy_pad">🎭 Dramatic Ambient Pad (Emotion)</option>
-                <option value="action_driving_synth">🔥 Driving Action Synth Pulse (High Energy)</option>
-                <option value="neutral_warm_lofi">☕ Warm Lo-Fi Ambient Pad (Chill)</option>
+                <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Urgency Pulse (Countdown)</option>
+                <option value="suspense_mystery_dusk">🌌 Eerie Shadow Investigation (Mystery)</option>
+                <option value="action_driving_synth">🔥 Driving Action Synth Pulse (Action)</option>
+                <option value="action_cyber_momentum">💥 Cyberpunk Combat Momentum (Combat)</option>
+                <option value="drama_melancholy_pad">🎭 Cinematic Melancholy Strings (Drama)</option>
+                <option value="drama_somber_piano">🥀 Somber Emotional Atmosphere (Sad / Downfall)</option>
+                <option value="comedy_quirky_groove">🎪 Playful Whimsical Bounce (Comedy / Meme)</option>
+                <option value="comedy_snappy_bass">🎷 Funky Casual Staccato (Banter / Fun)</option>
+                <option value="neutral_warm_lofi">☕ Warm Lo-Fi Study Beats (Chill / Explainer)</option>
+                <option value="chill_dreamy_ambient">☁️ Dreamy Cloudscape Pad (Relaxing)</option>
+                <option value="epic_heroic_rise">🏆 Cinematic Heroic Climax (Epic Victory)</option>
+                <option value="phonk_drift_bass">🎧 Midnight Drift 808 Bass (Phonk / Viral)</option>
               </optgroup>
             </select>
             <div className="hint">

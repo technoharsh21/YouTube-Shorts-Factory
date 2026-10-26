@@ -651,6 +651,14 @@ Existing staged pause/resume and effects work was preserved. No services restart
 - **Word Budgeting & Natural Pacing (`narration/generate.py`, `pipeline/shorts.py`)**:
   - `target_word_budget()` calculates word count based on natural speech pacing: `round((candidate.duration_s - 0.6) * (wpm / 60.0))`.
   - Piper TTS `eff_length_scale = 0.95`, `eff_sentence_silence = 0.10s` for energetic, natural voice delivery without rushing.
+- **YouTube Metadata Optimization & Clean Formatting (`ai/metadata.py`, `ai/prompts/youtube-metadata/generate-v1.md`, `youtube/metadata_builder.py`)**:
+  - Removed artificial prompt section headers (e.g. `THE HOOK:`, `THE STORY / BREAKDOWN:`, `ENGAGEMENT & CTA:`) to produce natural, human-flowing YouTube descriptions.
+  - Added deterministic regex sanitizer (`clean_description_text`) in `clamp_draft` and `build_youtube_upload_metadata` that automatically strips any accidental template labels.
+  - Enforced high-impact emojis (e.g. `💀`, `😱`, `🔥`) and `#shorts` hashtag on all titles while strictly guaranteeing compliance with YouTube's 100-character limit (`TITLE_MAX = 100`).
+- **Royalty-Free & Copyright-Safe BGM Library Expansion (`audio/bgm_library.py`, `audio/bgm_selector.py`, `api/product_routes.py`, `wizard.tsx`, `generate-config.tsx`)**:
+  - Expanded YouTube-safe CC0/royalty-free music catalog to 13 curated genres (Suspense, Countdown Urgency, Mystery, Cyberpunk Combat, Action Synthwave, Melancholy Strings, Somber Piano, Quirky Bounce, Funky Staccato, Lo-Fi Study Beats, Dreamy Chill, Heroic Epic, Phonk Drift).
+  - Enhanced mood and scene detection (`infer_mood`, `resolve_bgm_track`) to analyze tone, spoken dialogue, and AI evaluation signals to automatically select the most appropriate song.
+  - Added procedural FFmpeg waveform synthesis for all 9 musical moods to guarantee offline fallback and zero copyright risk.
 
 ## Future implementation requirements
 

@@ -58,6 +58,10 @@ def test_bgm_selector_infer_mood():
     assert infer_mood(tone="suspense_mystery") == "suspense"
     assert infer_mood(tone="action_pulse") == "action"
     assert infer_mood(tone="story_drama") == "drama"
+    assert infer_mood(tone="comedy_funny") == "comedy"
+    assert infer_mood(tone="phonk_drift") == "phonk"
+    assert infer_mood(tone="epic_heroic") == "epic"
+    assert infer_mood(tone="chill_lofi") == "chill"
     assert (
         infer_mood(
             tone="viral_hook",
@@ -71,6 +75,13 @@ def test_bgm_selector_infer_mood():
             candidate_data={"ai_evaluation": {"editorial_notes": "Fast fight sequence"}},
         )
         == "action"
+    )
+    assert (
+        infer_mood(
+            tone="viral_hook",
+            candidate_data={"text": "Haha that is so funny, what a hilarious joke bro"},
+        )
+        == "comedy"
     )
 
 
