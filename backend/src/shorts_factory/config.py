@@ -280,6 +280,21 @@ class Settings(BaseSettings):
     thumbnail_max_bytes: int = Field(default=5_000_000, ge=10_000)
     #: Narration "hook" window for the narration-hook strategy.
     thumbnail_hook_window_s: float = Field(default=8.0, gt=0, le=60)
+    #: ``designed`` builds a source-backed collage; ``frame`` keeps the
+    #: original single-frame extraction behavior.
+    thumbnail_style: Literal["designed", "frame"] = "designed"
+    thumbnail_title_max_words: int = Field(default=6, ge=1, le=12)
+    thumbnail_title_max_chars: int = Field(default=48, ge=8, le=100)
+    thumbnail_title_font: str = Field(default="Noto Sans:style=Bold", min_length=1, max_length=100)
+    thumbnail_emoji_font: str = Field(default="Noto Color Emoji", min_length=1, max_length=100)
+
+    # Motion-aware editorial transitions. These improve pacing only; they are
+    # not a copyright/Content ID evasion feature.
+    transitions_enabled: bool = True
+    transition_intensity: Literal["minimal", "balanced", "high"] = "balanced"
+    transition_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1_000_000)
+    transition_asset_max_duration_s: float = Field(default=3.0, gt=0, le=10.0)
+    transition_max_assets: int = Field(default=30, ge=0, le=200)
 
     # YouTube OAuth + upload (Phase 8). Credentials are configuration only —
     # never committed, never logged. ``yt_client=fake`` selects the in-package

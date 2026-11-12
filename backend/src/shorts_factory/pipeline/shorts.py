@@ -984,6 +984,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     source = _source(short["source_id"], deps)
     candidate = _candidate(short["candidate_id"], deps)
+
     script_dict = short.get("narration")
     script = NarrationScript.model_validate(script_dict) if script_dict else None
 
@@ -1421,6 +1422,18 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     duration_s = float(validation.get("duration_s") or candidate.duration_s)
     script_dict = short.get("narration")
     script = NarrationScript.model_validate(script_dict) if script_dict else None
+    requirements = short.get("requirements") or {}
+    generation_config = _generation_config(short)
+    title_override = str(
+        requirements.get("hook_headline")
+        or requirements.get("text_hook")
+        or generation_config.get("hook_headline")
+        or generation_config.get("text_hook")
+        or ""
+    )
+    title_font = s.thumbnail_title_font
+    if script and script.language.startswith("hi") and title_font == "Noto Sans:style=Bold":
+        title_font = "Noto Sans Devanagari:style=Bold"
     analysis = _candidate_analysis(short, candidate.candidate_id, deps)
     paths = deps.storage.project_paths(short["project_id"])
 
@@ -1448,6 +1461,12 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             hook_window_s=s.thumbnail_hook_window_s,
             analysis=analysis,
             script=script,
+            style=s.thumbnail_style,
+            title_max_words=s.thumbnail_title_max_words,
+            title_max_chars=s.thumbnail_title_max_chars,
+            title_override=title_override,
+            title_font=title_font,
+            emoji_font=s.thumbnail_emoji_font,
             job_id=job.id,
         )
     except ThumbnailError as exc:
@@ -1596,6 +1615,18 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
     deps = _effective_deps(short, deps)
 
+    selection = _generation_config(short).get("transition_selection")
+    if selection:
+        from ..db.repos import TransitionAssetRepository
+        from ..transitions.planner import BUILTIN_TRANSITIONS
+
+        assets = TransitionAssetRepository(deps.db) if deps.db is not None else None
+        for transition_id in selection:
+            if transition_id not in BUILTIN_TRANSITIONS:
+                asset = assets.get(transition_id) if assets is not None else None
+                if asset is None or not Path(asset.storage_path).is_file():
+                    raise ValueError(f"Selected transition is unavailable: {transition_id}")
+
     # Reuse guard.
     if _STATUS_RANK.get(short["status"], -99) >= _STATUS_RANK["rendering"]:
         log.info("render stage already done", extra={"context": {"short": short["id"]}})
@@ -1693,6 +1724,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     end_s=sp.source_end_s,
                     layout=_resolve_shot_layout(sp.crop_strategy.value, profile.layout),
                     transition=sp.transition_out,
+                    purpose=sp.purpose.value,
                     punch_in_scale=sp.punch_in_scale,
                 )
                 for sp in director_plan.shots
@@ -1708,10 +1740,89 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                             end_s=round(sp.start_s + max(0.5, (sp.end_s - sp.start_s) * scale), 3),
                             layout=sp.layout,
                             transition=sp.transition,
+                            purpose=sp.purpose,
+                            transition_asset_id=sp.transition_asset_id,
+                            transition_asset_path=sp.transition_asset_path,
                             punch_in_scale=sp.punch_in_scale,
                         )
                         for sp in shot_specs
                     ]
+            transition_decisions: list[dict[str, Any]] = []
+            if len(shot_specs) > 1 and deps.settings.transitions_enabled:
+                from ..db.repos import TransitionAssetRepository
+                from ..transitions.planner import assign_transitions, choose_transition_styles
+
+                local_analysis = _candidate_analysis(short, candidate.candidate_id, deps)
+                motion_score = (
+                    local_analysis.signals.motion_score if local_analysis is not None else None
+                )
+                action_scores: list[float | None] = [None] * (len(shot_specs) - 1)
+                vlm_artifact = deps.artifacts.latest_for_source(
+                    short["source_id"], "vlm-scene-index")
+                if (
+                    vlm_artifact
+                    and vlm_artifact.storage_path
+                    and Path(vlm_artifact.storage_path).is_file()
+                ):
+                    try:
+                        from ..vlm.scene_indexer import VLMSceneIndexDocument
+
+                        vlm_doc = VLMSceneIndexDocument.model_validate_json(
+                            Path(vlm_artifact.storage_path).read_text(encoding="utf-8"))
+                        if vlm_doc.model != "fallback":
+                            for index, next_shot in enumerate(shot_specs[1:]):
+                                matching = vlm_doc.find_scenes_covering(
+                                    next_shot.start_s, next_shot.end_s)
+                                if matching:
+                                    action_scores[index] = max(
+                                        scene.action_intensity for scene in matching)
+                    except (OSError, ValueError):
+                        action_scores = [None] * (len(shot_specs) - 1)
+                assets = TransitionAssetRepository(deps.db).list() if deps.db is not None else []
+                assets = [asset for asset in assets if Path(asset.storage_path).is_file()]
+                selected_styles = _generation_config(short).get("transition_selection")
+                shot_specs, decisions = assign_transitions(
+                    shot_specs,
+                    intensity=deps.settings.transition_intensity,
+                    motion_score=motion_score,
+                    boundary_action_scores=action_scores,
+                    assets=assets,
+                    selected=selected_styles,
+                )
+                if selected_styles and decisions:
+                    choice_key = stable_fingerprint({
+                        "selected": selected_styles,
+                        "decisions": [dataclasses.asdict(item) for item in decisions],
+                    })
+                    saved = (short.get("meta") or {}).get("transition_style_plan") or {}
+                    saved_choices = saved.get("choices") if saved.get("key") == choice_key else None
+                    provider = None
+                    if saved_choices is None and deps.settings.ai_provider not in ("", "none"):
+                        with contextlib.suppress(Exception):
+                            provider = make_provider(
+                                deps.settings.ai_provider, model=deps.settings.ai_model,
+                                base_url=deps.settings.ai_base_url,
+                                api_key=deps.settings.ai_api_key.get_secret_value()
+                                if deps.settings.ai_api_key else None,
+                            )
+                    decisions, origin = choose_transition_styles(
+                        decisions, selected_styles, provider, saved=saved_choices,
+                    )
+                    if origin == "cached":
+                        origin = saved.get("origin", "fallback")
+                    else:
+                        deps.shorts.set_stage_output(short["id"], meta={"transition_style_plan": {
+                            "key": choice_key, "origin": origin,
+                            "choices": [{"boundary_index": item.boundary_index,
+                                         "transition": item.transition} for item in decisions],
+                        }})
+                    shot_specs = [
+                        dataclasses.replace(shot, transition=next(
+                            (item.transition for item in decisions if item.boundary_index == index),
+                            shot.transition,
+                        )) for index, shot in enumerate(shot_specs)
+                    ]
+                transition_decisions = [dataclasses.asdict(decision) for decision in decisions]
             # A single-shot plan is exactly the legacy behavior: render it the
             # original single-window way (byte-identical output + fingerprint).
             wants_smart = wants_smart or any(s.layout is LayoutName.SMART for s in shot_specs)
@@ -1723,6 +1834,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "director_fingerprint": (
                     director_plan.fingerprint() if len(shot_specs) > 1 else ""
                 ),
+                "transition_decisions": transition_decisions,
             }
         except Exception:  # noqa: BLE001 — corrupt plan → render without shots
             director_shots = None
@@ -1936,6 +2048,58 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
     render_end_s = candidate.start_s + eff_duration_s
 
+    effect_overlays: list[tuple[Path, float]] = []
+    effect_meta: dict[str, Any] = {}
+    effect_assets: dict[str, Any] = {}
+    effect_ids = gen_cfg.get("effect_selection") or []
+    if effect_ids:
+        from ..db.repos import TransitionAssetRepository
+        from ..render.effects import place_effects, validate_placements
+
+        if deps.db is None:
+            raise ValueError("Effect library is unavailable")
+        repo = TransitionAssetRepository(deps.db)
+        for asset_id in effect_ids:
+            asset = repo.get(asset_id)
+            if asset is None or not Path(asset.storage_path).is_file():
+                raise ValueError(f"Selected effect is unavailable: {asset_id}")
+            effect_assets[asset_id] = asset
+        effect_duration = eff_duration_s / effective_speed
+        saved = (short.get("meta") or {}).get("effect_plan") or {}
+        placements = None
+        if saved.get("asset_ids") == effect_ids and saved.get("duration_s") == effect_duration:
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                placements = validate_placements(
+                    saved.get("placements"), effect_ids, effect_duration,
+                )
+        if placements is not None:
+            origin = saved.get("origin", "fallback")
+        else:
+            provider = None
+            if deps.settings.ai_provider not in ("none", ""):
+                with contextlib.suppress(Exception):
+                    provider = make_provider(
+                        deps.settings.ai_provider, model=deps.settings.ai_model,
+                        base_url=deps.settings.ai_base_url,
+                        api_key=deps.settings.ai_api_key.get_secret_value()
+                        if deps.settings.ai_api_key else None,
+                    )
+            placements, origin = place_effects(effect_ids, effect_duration, provider, {
+                "effects": [{"id": asset.id, "name": asset.name, "category": asset.category}
+                            for asset in effect_assets.values()],
+                "shots": [{"duration_s": round((shot.end_s - shot.start_s) / effective_speed, 3),
+                           "purpose": shot.purpose} for shot in director_shots or []],
+            })
+            deps.shorts.set_stage_output(short["id"], meta={"effect_plan": {
+                "asset_ids": effect_ids, "duration_s": effect_duration,
+                "placements": placements, "origin": origin,
+            }})
+        effect_overlays = [
+            (Path(effect_assets[item["asset_id"]].storage_path), item["start_s"])
+            for item in placements
+        ]
+        effect_meta = {"effect_placements": placements, "effect_placement_origin": origin}
+
     # Full fingerprint covers render config + audio mix + source + range.
     # The plan fingerprint is added ONLY when a valid plan is used, so
     # centered renders (Phase 4, or smart-without-plan fallback — identical
@@ -1946,11 +2110,17 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         "source_sha256": source["sha256"],
         "range": [candidate.start_s, render_end_s],
     }
+    if effect_overlays:
+        fp_payload["effects"] = {
+            "placements": effect_meta["effect_placements"],
+            "checksums": {key: asset.checksum_sha256 for key, asset in effect_assets.items()},
+        }
     if plan is not None:
         fp_payload["reframing"] = plan.fingerprint
     # Phase AI Director: director plan fingerprint joins the render fingerprint
     if director_shots is not None:
         fp_payload["director"] = director_meta.get("director_fingerprint", "")
+        fp_payload["transitions"] = director_meta.get("transition_decisions", [])
     # Captions join the render fingerprint ONLY when enabled AND applied,
     # so a captions-off render keeps its exact Phase 5 fingerprint (and its
     # cached artifact) — the same promise Phase 5 makes for vision-off.
@@ -1979,6 +2149,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 **encoder_meta,
                 **director_meta,
                 **watermark_meta,
+                **effect_meta,
             },
         )
         deps.shorts.set_status(short["id"], "rendering")
@@ -2004,6 +2175,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             subtitle_font_dir=deps.settings.caption_font_dir or None,
             layout=layout_to_render,
             shots=director_shots,
+            effect_overlays=effect_overlays,
         )
     except RenderError as exc:
         deps.shorts.set_status(short["id"], "failed", f"render: {exc}")
@@ -2027,6 +2199,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             **encoder_meta,
             **director_meta,
             **watermark_meta,
+            **effect_meta,
         },
     )
     deps.shorts.set_stage_output(
@@ -2040,6 +2213,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             **encoder_meta,
             **director_meta,
             **watermark_meta,
+            **effect_meta,
         },
     )
     deps.shorts.set_status(short["id"], "rendering")

@@ -1,5 +1,15 @@
 # Architecture
 
+## Motion-aware transition subsystem (2026-10-26)
+
+`transitions/planner.py` sits between validated `DirectorPlan` parsing and
+`ShotRenderSpec` execution. It consumes typed evidence and returns immutable,
+allowlisted decisions. `transition_assets` (schema v17) stores global overlay
+metadata while bytes live under `storage/media/transitions/`. The API owns
+upload validation/lifecycle; `render/vertical.py` owns FFmpeg input indexing,
+boundary timing and compositing. Missing custom bytes never invalidate the
+built-in transition fallback.
+
 ## Active publication boundary (2026-10-23)
 
 The API exposes `/autopilot/review-queue`, `/autopilot/reviewed`, review

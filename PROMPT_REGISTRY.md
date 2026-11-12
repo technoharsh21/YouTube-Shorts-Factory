@@ -40,7 +40,7 @@ When changing a prompt:
 
 | ID | Version | File | Used by |
 |---|---|---|---|
-| `moment-selection/evaluate` | 2 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v2.md` | candidate `evaluate` stage (all providers) |
+| `moment-selection/evaluate` | 3 | `backend/src/shorts_factory/ai/prompts/moment-selection/evaluate-v3.md` | candidate `evaluate` stage (all providers) |
 | `moment-narration/generate` | 1 | `backend/src/shorts_factory/ai/prompts/moment-narration/generate-v1.md` | short `narrate` stage (all providers) |
 | `moment-narration/anime-recap` | 2 | `backend/src/shorts_factory/ai/prompts/moment-narration/anime-recap-v2.md` | episode recap narration stage |
 | `moment-narration/viral-hook` | 2 | `backend/src/shorts_factory/ai/prompts/moment-narration/viral-hook-v2.md` | highlight narration stage |

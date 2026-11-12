@@ -135,6 +135,15 @@ def _cand(
     )
 
 
+def test_requested_moment_types_prioritize_matches_and_fill() -> None:
+    high = _cand("high", 0, 20, score=0.95)
+    funny = _cand("funny", 20, 40, score=0.75)
+    funny.ai_evaluation = {"content_type_scores": {"funny": 0.9},
+                           "type_evidence": {"funny": "a joke"}}
+    result = rank_candidates([high, funny], requested_count=2, moment_types=["funny"])
+    assert result.selected_ids == ["funny", "high"]
+
+
 # ---------------------------------------------------------------------------
 # §2 ShortRequirements validation
 # ---------------------------------------------------------------------------
@@ -282,6 +291,33 @@ class TestWindows:
         # One window covering [0, 40], not two.
         assert len(wins) == 1
         assert wins[0].end_s == pytest.approx(40.0)
+
+    def test_duration_bounds_survive_snap_and_tail_merge(self) -> None:
+        cfg = WindowConfig(target_duration_s=30, min_duration_s=20, max_duration_s=30,
+                           overlap_s=0, scene_snap_s=1)
+        doc = _transcript([
+            {"id": "s1", "start": 0, "end": 29.5, "text": "a"},
+            {"id": "s2", "start": 29.5, "end": 38, "text": "b"},
+        ])
+        scenes = ScenesDocument(
+            source_sha256="a" * 64, threshold=27, min_scene_len=15,
+            source_duration_s=70, created_at=datetime.now(UTC),
+            scenes=[SceneItem(id="sc1", start=0, end=30.3, duration=30.3)],
+        )
+        wins = generate_windows(doc, scenes, cfg)
+        assert len(wins) == 1
+        assert wins[0].start_s == 0
+        assert wins[0].end_s == pytest.approx(29.5)
+
+    def test_requested_minimum_is_not_halved(self) -> None:
+        from shorts_factory.config import Settings
+        from shorts_factory.pipeline.candidates import _window_config
+
+        cfg = _window_config(Settings(_env_file=None), ShortRequirements(
+            min_duration_s=20, max_duration_s=30,
+        ))
+        assert cfg.min_duration_s == 20
+        assert cfg.max_duration_s == 30
 
 
 # ---------------------------------------------------------------------------

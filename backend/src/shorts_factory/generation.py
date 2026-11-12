@@ -117,6 +117,8 @@ class GenerationConfig(BaseModel):
     # ── Generation options ────────────────────────────────────────────────
     #: AI Director editorial planning on/off (default = server setting).
     ai_director_enabled: bool | None = None
+    transition_selection: list[str] | None = Field(default=None, min_length=1, max_length=39)
+    effect_selection: list[str] | None = Field(default=None, min_length=1, max_length=10)
     #: Channel branding watermark burn on/off and opacity override (0.05 - 1.0).
     watermark_enabled: bool | None = None
     watermark_opacity: float | None = Field(default=None, ge=0.05, le=1.0)

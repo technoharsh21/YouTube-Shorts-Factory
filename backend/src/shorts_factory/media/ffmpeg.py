@@ -61,6 +61,7 @@ class VideoStreamInfo:
     frame_rate: float | None
     bitrate: int | None  # bits per second, when available
     start_time_s: float | None
+    has_alpha: bool = False
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,7 @@ class FFmpegService:
                     frame_rate=_parse_fraction(s.get("avg_frame_rate")),
                     bitrate=int(s["bit_rate"]) if s.get("bit_rate") not in (None, "N/A") else None,
                     start_time_s=_parse_fraction(s.get("start_time")),
+                    has_alpha=str((s.get("tags") or {}).get("alpha_mode", "0")) == "1",
                 )
         return None
 

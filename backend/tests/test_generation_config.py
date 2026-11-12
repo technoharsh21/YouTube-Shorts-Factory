@@ -409,6 +409,22 @@ def test_create_short_persists_config(client: TestClient) -> None:
     assert gen["source_audio_volume"] == 0.5
 
 
+def test_create_short_validates_and_persists_transition_selection(client: TestClient) -> None:
+    ids = _seed(client)
+    body = {"candidate_id": ids["candidate_id"]}
+    bad = client.post("/shorts/", json={**body, "config": {"transition_selection": ["bad"]}})
+    assert bad.status_code == 422
+    bad_effect = client.post("/shorts/", json={**body, "config": {"effect_selection": ["bad"]}})
+    assert bad_effect.status_code == 422
+    good = client.post("/shorts/", json={
+        **body, "config": {"transition_selection": ["fade", "dissolve"]},
+    })
+    assert good.status_code == 202, good.text
+    assert good.json()["short"]["requirements"][GENERATION_KEY]["transition_selection"] == [
+        "fade", "dissolve",
+    ]
+
+
 def test_create_short_rejects_bad_choices(client: TestClient) -> None:
     ids = _seed(client)
     base = {"candidate_id": ids["candidate_id"]}

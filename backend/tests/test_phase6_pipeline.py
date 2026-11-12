@@ -643,6 +643,9 @@ class TestThumbnailHandler:
         assert thumb.get("strategy") in ("visual-peak", "narration-hook", "midpoint")
         assert thumb.get("width") == 180
         assert thumb.get("height") == 320
+        assert thumb.get("style") == "designed"
+        assert thumb.get("title_source") in {"editorial-hook", "narration-hook", "none"}
+        assert len(thumb.get("support_timestamps_s", [])) == 2
         path = thumb.get("path")
         assert path and Path(path).is_file()
         # JPEG SOI magic.

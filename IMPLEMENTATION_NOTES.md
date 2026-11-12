@@ -1,5 +1,39 @@
 # Implementation Notes
 
+## Motion-aware transition planner and overlays (2026-10-26)
+
+`transitions/planner.py` ranks DirectorPlan boundaries using VLM action scores
+when a non-fallback scene index overlaps the next shot, otherwise the candidate's
+local `motion_score`; purpose and source discontinuity add deterministic context.
+It emits only `fade`, `dissolve`, `smoothleft`, or `circleopen`. Balanced mode
+selects at most half and excludes adjacent boundaries. Decisions enter render
+metadata and the fingerprint.
+
+Schema v17 adds `transition_assets`. `/transitions/upload` streams at most
+`SSF_TRANSITION_UPLOAD_MAX_BYTES`, allows WEBM/MOV only, then requires a valid
+video stream, duration within `SSF_TRANSITION_ASSET_MAX_DURATION_S`, and an
+alpha pixel format. Renderer inputs remain argv-only. Overlay inputs are scaled,
+cropped, trimmed and timestamp-aligned over the built-in xfade; a missing asset
+path simply leaves the built-in transition.
+
+## Designed thumbnail composition (2026-10-26)
+
+`thumbnails/design.py` uses the already-installed OpenCV package to compose one
+hero frame and two nearby support frames into the requested output dimensions.
+`normalize_title()` preserves Unicode while removing control characters and
+enforcing word/character caps. Explicit `hook_headline`/`text_hook` copy wins;
+`title_from_script()` falls back to the narration hook (or first validated
+segment) and never invents copy. Pillow renders adaptive bold text and joined
+emoji clusters separately through fontconfig-resolved Noto fonts.
+`ensure_thumbnail()` includes style, title, title source, both fonts, support
+timestamps, render SHA and output settings in the fingerprint, extracts source
+frames through the existing accurate FFmpeg path, removes temporary JPEGs, then
+runs the existing codec/dimension/size validation against the composed result.
+Set `SSF_THUMBNAIL_STYLE=frame` to retain the Phase 6 single-frame path.
+`GET /shorts/{id}/media/thumbnail?download=1` reuses `_media_file`, so download
+and inline preview share the same media-root confinement and missing-file
+behavior; only the attachment header differs.
+
 ## Shared cut/preview behavior (2026-10-23)
 
 `Wizard` keeps one `timelineCuts` state and renders one `TimelineSectionEditor`

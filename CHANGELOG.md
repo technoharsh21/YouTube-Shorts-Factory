@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-11-12
+
+- Hide ink-named uploaded overlays from the second-step transition and visual effects choices.
+
+## 2026-11-03
+
+- Respect selected subtitle tracks when an audio transcript is cached, and
+  recognize Hindi danda punctuation when grouping captions.
+
+## Motion-aware transition library (2026-10-26)
+
+- Add balanced transition planning from shot purpose, source discontinuity,
+  local motion, and optional VLM action intensity. Outputs are restricted to
+  four application-owned FFmpeg transitions and recorded with evidence.
+- Add schema v17 global transition assets plus secure WEBM/MOV upload, list,
+  confined preview, and lifecycle deletion APIs. Custom alpha overlays are
+  category-matched and aligned to planned shot boundaries.
+- Add a Settings library with licensing confirmation, upload category, preview,
+  and deletion. Native FFmpeg built-ins require no downloaded asset.
+- Explicit boundary: pacing and viewer experience only, never Content ID or
+  copyright-enforcement avoidance.
+- Verification: 1064 backend tests passed, 4 skipped; strict mypy (152 source
+  files), focused Ruff, frontend typecheck/build, real FFmpeg alpha-overlay
+  render, and diff checks passed.
+
+## Source-backed designed thumbnails (2026-10-26)
+
+- Replace plain screenshot thumbnails with an optional local OpenCV composition:
+  one hero frame, two supporting frames, contrast treatment, and outlined title
+  text derived from the validated narration hook.
+- Keep thumbnail pixels grounded in the completed render; no cloud image API or
+  generative image model is required. Preserve `frame` mode as a fallback.
+- Fingerprint and persist style, title, title source, and supporting timestamps;
+  validate the final JPEG through the existing thumbnail quality gate.
+- Verification at completion: 1055 backend tests passed, 4 skipped; strict mypy and focused
+  Ruff passed. Full Ruff remains blocked by 16 pre-existing errors in unrelated
+  AI metadata, BGM selection, and retired YouTube metadata modules.
+- Improve title hierarchy with adaptive Unicode wrapping, a translucent
+  outlined card, yellow lead line, white supporting lines, and a dedicated
+  `Noto Color Emoji` badge. Explicit editorial hook copy now wins over the
+  narration fallback; Hindi titles select Noto Sans Devanagari automatically.
+- Add path-confined thumbnail attachment downloads and show Download Thumbnail
+  beside existing MP4 downloads on Short detail, wizard completion, and
+  Autopilot screens.
+
 ## Viewer-focused generation for three styles (2026-10-23)
 
 - Select self-contained highlights with an interesting opening and complete
@@ -1996,3 +2041,22 @@ Added:
 - reproducibility metadata
 - storage cleanup
 - reference repositories
+# Duration range correction (2026-11-05)
+
+- Restore saved wizard duration settings, submit each selected candidate with its original run bounds, and enforce requested bounds on newly generated candidate windows.
+# Editorial transition picker (in progress, 2026-11-05)
+
+- Add a multi-select transition picker to Create, store selections for generation, constrain automatic transition assignment, and protect referenced uploaded transitions from deletion.
+# Editorial effects (2026-11-05)
+
+- Add shared overlay upload and effect selection to Create, zoom/color controls, validated AI-assisted overlay placement with deterministic fallback, and effect compositing for single- and multi-shot renders.
+# Transparent WebM compatibility (2026-11-05)
+
+- Accept WebM alpha metadata and use alpha-capable VP8/VP9 decoding for visual overlays and transitions.
+# Local starter overlays (2026-11-05)
+
+- Added two creator-approved Mixkit ink overlays to the local media library with opt-in automatic placement and provenance; verified Create-screen previews in a browser.
+# Moment types and transition previews (2026-11-06)
+
+- Added selectable highlight/series moment types, evidence-grounded tags, preference-aware ranking, and five-star quality indicators.
+- Added new FFmpeg transitions, real video previews, and validated AI-assisted selection with deterministic fallback.

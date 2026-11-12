@@ -9,7 +9,10 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
+import cv2
+import numpy as np
 import pytest
 
 from shorts_factory.narration.model import NarrationScript, NarrationSegment
@@ -41,11 +44,18 @@ from shorts_factory.subtitles.validate import (
     assert_caption_document_renderable,
     validate_caption_document,
 )
-from shorts_factory.thumbnails.extract import crop_geometry, extract_thumbnail
+from shorts_factory.thumbnails.design import (
+    compose_designed_thumbnail,
+    split_title_emojis,
+    support_timestamps,
+    title_from_script,
+)
+from shorts_factory.thumbnails.extract import ThumbnailError, crop_geometry, extract_thumbnail
 from shorts_factory.thumbnails.selection import (
     EDGE_GUARD_S,
     select_thumbnail_timestamp,
 )
+from shorts_factory.thumbnails.service import ensure_thumbnail
 
 # ---------------------------------------------------------------------------
 # CaptionStyle & CaptionGroupingConfig fingerprints
@@ -710,6 +720,97 @@ class TestThumbnailSelection:
         assert sel.evidence
 
 
+class TestThumbnailDesign:
+    def test_title_uses_bounded_narration_hook(self) -> None:
+        script = NarrationScript(
+            script_id="s1", candidate_id="c1", project_id="p1",
+            source_id="src1", language="en", narration_disabled=False,
+            segments=[
+                NarrationSegment(
+                    segment_id="context", text="Less important context",
+                    role="context", relative_start_s=1.0,
+                    relative_end_s=2.0),
+                NarrationSegment(
+                    segment_id="hook", text="You won't believe this impossible ending today",
+                    role="hook", relative_start_s=0.0,
+                    relative_end_s=1.0),
+            ],
+            estimated_duration_s=2.0, candidate_duration_s=2.0,
+            origin="generated",
+        )
+
+        title = title_from_script(script, max_words=5, max_chars=32)
+
+        assert title == "YOU WON'T BELIEVE THIS"
+        assert len(title.split()) <= 5
+        assert len(title) <= 32
+
+    def test_title_absent_without_usable_narration(self) -> None:
+        assert title_from_script(None) == ""
+
+    def test_title_preserves_unicode_and_emoji(self) -> None:
+        script = NarrationScript(
+            script_id="s1", candidate_id="c1", project_id="p1",
+            source_id="src1", language="en", narration_disabled=False,
+            segments=[NarrationSegment(
+                segment_id="hook", text="🔥 Café hero saves everyone",
+                role="hook", relative_start_s=0.0, relative_end_s=1.0,
+            )],
+            estimated_duration_s=1.0, candidate_duration_s=1.0,
+            origin="generated",
+        )
+
+        assert title_from_script(script) == "🔥 CAFÉ HERO SAVES EVERYONE"
+
+    def test_split_title_emojis_keeps_joined_cluster(self) -> None:
+        text, emojis = split_title_emojis("WOW 🔥 FAMILY 👨‍👩‍👧‍👦")
+
+        assert text == "WOW FAMILY"
+        assert emojis == ["🔥", "👨‍👩‍👧‍👦"]
+
+    def test_support_timestamps_are_bounded(self) -> None:
+        before, after = support_timestamps(0.25, 1.0)
+        assert 0.0 <= before < after <= 1.0
+
+    def test_compose_designed_thumbnail(self, tmp_path: Path) -> None:
+        frames: list[Path] = []
+        for index, color in enumerate(((30, 40, 220), (40, 210, 60), (220, 80, 30))):
+            path = tmp_path / f"frame-{index}.jpg"
+            assert cv2.imwrite(str(path), np.full((240, 320, 3), color, dtype=np.uint8))
+            frames.append(path)
+        out = tmp_path / "designed.jpg"
+
+        compose_designed_thumbnail(
+            frame_paths=frames,
+            out_path=out,
+            target_width=360,
+            target_height=640,
+            title="A BETTER THUMBNAIL 🔥",
+        )
+
+        image = cv2.imread(str(out))
+        assert image is not None
+        assert image.shape[:2] == (640, 360)
+        assert out.read_bytes()[:2] == b"\xff\xd8"
+
+    def test_unknown_style_is_rejected(self, tmp_path: Path) -> None:
+        render = tmp_path / "render.mp4"
+        render.write_bytes(b"not-read-before-style-validation")
+        with pytest.raises(ThumbnailError, match="unsupported thumbnail style"):
+            ensure_thumbnail(
+                ffmpeg=MagicMock(),
+                artifact_repo=MagicMock(),
+                renders_dir=tmp_path,
+                source_id="source",
+                project_id="project",
+                short_id="short",
+                candidate_id="candidate",
+                render_path=render,
+                duration_s=1.0,
+                style="unknown",
+            )
+
+
 # ---------------------------------------------------------------------------
 # Thumbnail extraction (crop geometry — pure; FFmpeg requires real file)
 # ---------------------------------------------------------------------------
@@ -831,6 +932,12 @@ class TestExtractThumbnailRealFFmpeg:
         assert any("1280" in i for i in issues)
 
 
+def test_hindi_sentence_endings() -> None:
+    assert _ends_sentence("है।")
+    assert _ends_sentence('है॥"')
+    assert not _ends_sentence("है,")
+
+
 def test_split_overlong_word() -> None:
     from shorts_factory.subtitles.grouping import split_overlong_word
 
@@ -909,4 +1016,3 @@ def test_group_timed_words_handles_overlong_words() -> None:
         doc, grouping=cfg, style=style, canvas_width=1080, canvas_height=1920
     )
     assert issues == []
-

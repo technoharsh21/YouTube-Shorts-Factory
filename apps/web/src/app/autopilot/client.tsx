@@ -106,6 +106,7 @@ export default function AutopilotClient() {
               {short.youtube_url && <a href={short.youtube_url} target="_blank" rel="noopener noreferrer">View on YouTube ↗</a>}
               <div className="btn-row">
                 <a className="btn secondary sm" download href={`${API_URL}${short.video_url}?download=1`}>Download MP4 ⤓</a>
+                <a className="btn secondary sm" download href={`${API_URL}${short.thumbnail_url}?download=1`}>Download Thumbnail ⤓</a>
                 <Link className="btn secondary sm" href={`/shorts/${short.id}`}>Details ↗</Link>
                 {tab === 'review' && <>
                   <button type="button" className="danger sm" disabled={busy === short.id} onClick={() => void decide(short, 'reject')}>Reject</button>

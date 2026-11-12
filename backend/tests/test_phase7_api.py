@@ -528,6 +528,24 @@ def test_media_thumbnail_404_not_found(client: TestClient, completed_short: dict
     assert r.status_code == 404
 
 
+def test_media_thumbnail_download(
+    client: TestClient, db: Database, settings: Settings, completed_short: dict,
+) -> None:
+    thumbnail = settings.resolved_media_root() / "test-thumbnail.jpg"
+    thumbnail.parent.mkdir(parents=True, exist_ok=True)
+    thumbnail.write_bytes(b"\xff\xd8thumbnail\xff\xd9")
+    ShortRepository(db).set_stage_output(
+        completed_short["id"], meta={"thumbnail": {"path": str(thumbnail)}})
+
+    response = client.get(
+        f"/shorts/{completed_short['id']}/media/thumbnail?download=1")
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="short-{completed_short["id"]}-thumbnail.jpg"'
+    )
+
+
 def test_media_video_404_outside_root(client: TestClient, db: Database,
                                       completed_short: dict) -> None:
     """Path traversal attempt is an honest 404, not served."""

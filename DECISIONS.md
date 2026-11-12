@@ -1,5 +1,14 @@
 # Architecture Decisions
 
+## ADR-028 - Motion-aware transitions and global overlay library
+
+Accepted 2026-10-26. See
+`docs/adr/ADR-028-motion-aware-transition-library.md`. Transition planning is
+deterministic and allowlisted even when VLM action evidence is available.
+Built-in FFmpeg transitions are always the fallback; optional global WEBM/MOV
+overlays must be transparent, bounded, probed, checksummed, and lawfully usable.
+This feature improves pacing and must not be represented as Content ID evasion.
+
 ## Creator decision — three Short styles (2026-10-23)
 
 The project wizard offers recap, highlight moments and multi-part series.
@@ -224,9 +233,11 @@ sentence-break preference) — the AI does not pick timestamps here either.
 `SSF_CAPTIONS_ENABLED=false` (default) reproduces Phase 5 output byte-
 identically: the caption job skips+chains without touching the render, and
 the render fingerprint includes caption config only when captions are on.
-Thumbnails are extracted frames only (FFmpeg single-frame JPEG); selection
-is evidence-ranked (visual-peak → narration-hook → midpoint) — no AI
-chooses frames, no AI text or imagery is ever composited. ASS/SRT files are
+Thumbnail selection is evidence-ranked (visual-peak → narration-hook →
+midpoint). As amended on 2026-10-26, `designed` mode composes three extracted
+render frames and bounded validated narration-hook text locally; `frame` mode
+retains the original single-frame JPEG. No generative model invents imagery or
+copy. ASS/SRT files are
 built entirely from validated pydantic `CaptionDocument`/`CaptionStyle`
 models — callers never pass raw ASS text; the `ass` FFmpeg filter is
 appended only when `subtitle_ass_path` is non-None.

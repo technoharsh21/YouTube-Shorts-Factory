@@ -122,8 +122,10 @@ Latest verified fixes and existing-episode review: `docs/AUDIT_FIX_PROGRESS.md`.
    checklist, **Approve**. Approval is server-enforced — critical checklist
    items must be true.
 6. **Download / open the MP4**: on the short page use *Open Video* or
-   *Download MP4* (served from the path-confined media endpoint,
-   `GET /shorts/{id}/media/video?download=1`).
+   *Download MP4*. When a thumbnail exists, *Download Thumbnail* is shown
+   beside it. Both files use path-confined media endpoints:
+   `GET /shorts/{id}/media/video?download=1` and
+   `GET /shorts/{id}/media/thumbnail?download=1`.
 
 Where artifacts live:
 
@@ -132,6 +134,21 @@ Where artifacts live:
 | Final MP4 | `storage/media/projects/<project>/renders/short_<id>.mp4` |
 | Narration WAV, captions (`.ass`/`.srt`), thumbnail | under `storage/media/projects/<project>/` |
 | Database | `storage/shorts_factory.db` (SQLite, WAL) |
+
+Thumbnail generation is local and disabled by default. Set
+`SSF_THUMBNAILS_ENABLED=true`; the default `SSF_THUMBNAIL_STYLE=designed`
+combines three real frames from the completed Short with bounded title text
+from an editorial hook or its narration hook. Unicode titles use a configurable
+bold font and emoji render through a separate color-emoji font. Use
+`SSF_THUMBNAIL_STYLE=frame` for the original single-frame behavior. No cloud
+image generator or synthetic imagery is used.
+
+Motion-aware transitions are enabled for multi-shot DirectorPlan renders. The
+default balanced policy uses optional VLM action evidence plus local motion and
+shot purpose, while restricting output to native FFmpeg effects. Settings also
+provides a global library for creator-owned transparent WEBM/MOV overlays.
+Built-ins require no asset download. This feature is for pacing, not Content ID
+or copyright-matching avoidance.
 
 ## Tests / lint / types / build
 

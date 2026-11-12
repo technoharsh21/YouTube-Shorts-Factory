@@ -84,6 +84,11 @@ type CandidateRun = {
   created_at: string;
   counts?: { ranked?: number; selected?: number; shortage?: number; duplicates?: number };
   requirements?: {
+    min_duration_s?: number;
+    max_duration_s?: number;
+    transition_selection?: string[] | null;
+    effect_selection?: string[] | null;
+    moment_types?: string[];
     narration_preference?: 'any' | 'narrated' | 'original_audio';
     /** Wizard mode stored so the correct Pick/Studio screen is restored on resume. */
     wizard_mode?: string;
@@ -99,10 +104,30 @@ type Candidate = {
   status: string;
   final_score: number | null;
   rank: number | null;
-  ai_evaluation: { reasoning?: string } | null;
+  ai_evaluation: { reasoning?: string; content_type_scores?: Record<string, number>; type_evidence?: Record<string, string>; type_evidence_source?: Record<string, string>; visual_evidence_available?: boolean } | null;
   /** Set client-side: created_at of the run this candidate came from. */
   _runAt?: string;
+  _minDuration?: number;
+  _maxDuration?: number;
 };
+
+const MOMENT_TYPES = [
+  ['funny', 'Funny'], ['emotional', 'Emotional'], ['action', 'Action'],
+  ['suspense', 'Suspense'], ['inspiring', 'Inspiring'], ['surprise', 'Surprise / Reveal'],
+] as const;
+
+function MomentLabels({ candidate }: { candidate: Candidate }) {
+  const evaluation = candidate.ai_evaluation;
+  const stars = candidate.final_score == null ? null : Math.max(1, Math.min(5, Math.round(candidate.final_score * 5)));
+  const labels = MOMENT_TYPES.filter(([id]) => (evaluation?.content_type_scores?.[id] ?? 0) >= 0.7 && evaluation?.type_evidence?.[id]);
+  return <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+    {stars != null && <span aria-label={`${stars} out of 5 stars`} title="Overall quality">{'★'.repeat(stars)}{'☆'.repeat(5 - stars)}</span>}
+    {labels.map(([id, label]) => <Chip key={id}>{label} · {evaluation?.type_evidence_source?.[id] === 'visual_summary' ? 'visual' : 'dialogue'}</Chip>)}
+    {!labels.length && <span className="hint">Type not established</span>}
+    {!evaluation && <span className="hint">AI evaluation unavailable</span>}
+    {evaluation && evaluation.visual_evidence_available === false && <span className="hint">Visual analysis unavailable</span>}
+  </span>;
+}
 
 type Review = {
   status: string;
@@ -117,7 +142,7 @@ type ShortFull = {
   candidate_id?: string;
   created_at: string;
   review?: Review | null;
-  meta?: { review?: Review } | null;
+  meta?: { review?: Review; thumbnail?: { path?: string } } | null;
 };
 
 /* ── Constants ───────────────────────────────────────────────────────────── */
@@ -332,6 +357,31 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [count, setCount] = useState(5);
   const [minS, setMinS] = useState(30);
   const [maxS, setMaxS] = useState(60);
+  const [momentTypes, setMomentTypes] = useState<string[]>([]);
+  const [transitionSelection, setTransitionSelection] = useState<string[]>([]);
+  const [effectSelection, setEffectSelection] = useState<string[]>([]);
+  useEffect(() => {
+    if (!source) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`transition-selection:${source.id}`) ?? '[]');
+      setTransitionSelection(Array.isArray(saved) ? saved.filter((id) => typeof id === 'string') : []);
+      const effects = JSON.parse(sessionStorage.getItem(`effect-selection:${source.id}`) ?? '[]');
+      setEffectSelection(Array.isArray(effects) ? effects.filter((id) => typeof id === 'string') : []);
+      const types = JSON.parse(sessionStorage.getItem(`moment-types:${source.id}`) ?? '[]');
+      setMomentTypes(Array.isArray(types) ? types.filter((id) => typeof id === 'string') : []);
+    } catch {
+      setTransitionSelection([]);
+      setEffectSelection([]);
+    }
+  }, [source]);
+  const transitions = useApi<{
+    enabled: boolean;
+    builtins: { id: string; name: string }[];
+    assets: { id: string; name: string; file_url: string }[];
+  }>('/transitions');
+  const [transitionCategory, setTransitionCategory] = useState('neutral');
+  const [transitionUploadError, setTransitionUploadError] = useState<string | null>(null);
+  const [transitionUploading, setTransitionUploading] = useState(false);
 
   // Episodic Series options & studio state
   const [seriesPartsCount, setSeriesPartsCount] = useState<number>(3);
@@ -394,6 +444,36 @@ export default function Wizard({ projectId }: { projectId: string }) {
 
   const gen = useGenerateConfigForm();
 
+  useEffect(() => {
+    if (!source || gen.optionsLoading) return;
+    try {
+      const raw = sessionStorage.getItem(`visual-effects:${source.id}`);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      gen.setForm((form) => ({ ...form,
+        ...(typeof saved.zoom_effect === 'boolean' ? {
+          zoom_effect: saved.zoom_effect, zoom_scale: saved.zoom_effect ? 1.06 : 1,
+        } : {}),
+        ...(typeof saved.color_grade_enabled === 'boolean' ? {
+          color_grade_enabled: saved.color_grade_enabled,
+        } : {}),
+      }));
+    } catch { /* storage unavailable */ }
+  }, [source?.id, gen.optionsLoading, gen.setForm]);
+
+  function setVisualEffect(key: 'zoom_effect' | 'color_grade_enabled', value: boolean) {
+    gen.setForm((form) => ({ ...form, [key]: value,
+      ...(key === 'zoom_effect' ? { zoom_scale: value ? 1.06 : 1 } : {}),
+    }));
+    if (source) {
+      try {
+        const storageKey = `visual-effects:${source.id}`;
+        const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? '{}');
+        sessionStorage.setItem(storageKey, JSON.stringify({ ...saved, [key]: value }));
+      } catch { /* storage unavailable */ }
+    }
+  }
+
   const handleSelectStyle = (st: WizardStyleOption) => {
     setSelectedStyleId(st.id);
     setMode(st.mode);
@@ -445,7 +525,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
     const lists = await Promise.allSettled(
       completed.map((r) =>
         api<Candidate[]>(`/candidate-runs/${r.id}/candidates`)
-          .then((cs) => (Array.isArray(cs) ? cs : []).map((c) => ({ ...c, _runAt: r.created_at })))),
+          .then((cs) => (Array.isArray(cs) ? cs : []).map((c) => ({
+            ...c, _runAt: r.created_at,
+            _minDuration: r.requirements?.min_duration_s,
+            _maxDuration: r.requirements?.max_duration_s,
+          })))),
     );
     const all = lists.flatMap((l) => (l.status === 'fulfilled' && Array.isArray(l.value) ? l.value : []));
     const latest = all
@@ -470,6 +554,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
       ]);
       const shorts = Array.isArray(rawShorts) ? rawShorts : [];
       const runs = Array.isArray(rawRuns) ? rawRuns : [];
+      const latestRun = runs.reduce<CandidateRun | null>(
+        (latest, run) => !latest || run.created_at > latest.created_at ? run : latest, null,
+      );
+      if (latestRun?.requirements?.min_duration_s != null) setMinS(latestRun.requirements.min_duration_s);
+      if (latestRun?.requirements?.max_duration_s != null) setMaxS(latestRun.requirements.max_duration_s);
+      if (latestRun?.requirements?.transition_selection) {
+        setTransitionSelection(latestRun.requirements.transition_selection);
+      }
+      if (latestRun?.requirements?.effect_selection) setEffectSelection(latestRun.requirements.effect_selection);
+      if (latestRun?.requirements?.moment_types) setMomentTypes(latestRun.requirements.moment_types);
       const mine = shorts
         .filter((s) => s && s.source_id === src.id)
         .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
@@ -782,6 +876,26 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
   }
 
+  async function uploadTransition(file: File) {
+    setTransitionUploadError(null);
+    setTransitionUploading(true);
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      body.append('category', transitionCategory);
+      const response = await fetch(`${API_URL}/transitions/upload`, { method: 'POST', body });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(typeof data.detail === 'string' ? data.detail : 'Upload failed');
+      }
+      await transitions.refresh();
+    } catch (error) {
+      setTransitionUploadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setTransitionUploading(false);
+    }
+  }
+
   async function startAnalyze() {
     if (!source) return;
     setError(null);
@@ -825,7 +939,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
               intro_skip_s: introSkipS,
               outro_skip_s: outroSkipS,
               timeline_cuts: timelineCuts,
-              ...(gen.build({ skipDuration: true }) ? { config: gen.build({ skipDuration: true }) } : {}),
+              config: {
+                ...gen.build({ skipDuration: true }),
+                ...(transitionSelection.length ? { transition_selection: transitionSelection } : {}),
+                ...(effectSelection.length ? { effect_selection: effectSelection } : {}),
+              },
             },
           },
         );
@@ -858,6 +976,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
             count: isSeries ? Math.max(seriesPartsCount * 2, 6) : count,
             min_duration_s: minS,
             max_duration_s: maxS,
+            moment_types: momentTypes,
+            ...(transitionSelection.length ? { transition_selection: transitionSelection } : {}),
+            ...(effectSelection.length ? { effect_selection: effectSelection } : {}),
             intro_skip_s: introSkipS,
             outro_skip_s: outroSkipS,
             timeline_cuts: timelineCuts,
@@ -894,9 +1015,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setBusy(true);
     try {
       const base = gen.build({ skipDuration: true }) ?? {};
-      const cfg = { ...base, min_duration_s: minS, max_duration_s: maxS };
       const created: string[] = [];
       for (const candidateId of selectedIds) {
+        const candidate = candidates.find((c) => c.id === candidateId);
+        const cfg = {
+          ...base,
+          ...(transitionSelection.length ? { transition_selection: transitionSelection } : {}),
+          ...(effectSelection.length ? { effect_selection: effectSelection } : {}),
+          min_duration_s: candidate?._minDuration ?? minS,
+          max_duration_s: candidate?._maxDuration ?? maxS,
+        };
         const resp = await api<{ short: { id: string } }>('/shorts/', {
           method: 'POST',
           json: { candidate_id: candidateId, config: cfg },
@@ -1008,6 +1136,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
             `PART ${partNum}`;
         const cfg = {
           ...base,
+          ...(transitionSelection.length ? { transition_selection: transitionSelection } : {}),
+          ...(effectSelection.length ? { effect_selection: effectSelection } : {}),
           hook_headline: headline,
           hook_x: gen.form.hook_x ?? 540,
           hook_y: gen.form.hook_y ?? 154,
@@ -1491,10 +1621,85 @@ export default function Wizard({ projectId }: { projectId: string }) {
               />
             </section>
 
+            <fieldset className="gen-config-group">
+              <legend>Transitions</legend>
+              <p className="hint">Choose transitions for suitable scene changes. Leave all unchecked for automatic defaults.</p>
+              <p className="hint">Built-in previews use the same transitions as the render. Upload a transparent WEBM or MOV (up to 3 seconds) for use as a transition or visual effect.</p>
+              <label>Transition style{' '}
+                <select value={transitionCategory} onChange={(e) => setTransitionCategory(e.target.value)}>
+                  <option value="neutral">Neutral</option><option value="action">Action</option><option value="soft">Soft</option>
+                </select>
+              </label>{' '}
+              <label>Upload overlay{' '}
+                <input type="file" accept=".webm,.mov" disabled={transitionUploading} onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void uploadTransition(file);
+                }} />
+              </label>
+              {transitionUploading && <p className="hint">Uploading transition…</p>}
+              {transitionUploadError && <p role="alert">{transitionUploadError}</p>}
+              {transitions.data && !transitions.data.enabled && <p>Transitions are disabled in settings.</p>}
+              {transitions.error && <p role="alert">Could not load the transition library.</p>}
+              {[...(transitions.data?.builtins ?? []), ...(transitions.data?.assets ?? []).filter((asset) => !/\bink\b/i.test(asset.name))].map((item) => (
+                <label key={item.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
+                  {'file_url' in item && <video src={`${API_URL}${item.file_url}`} muted loop autoPlay playsInline width={120} />}
+                  {!('file_url' in item) && <video src={`${API_URL}/transitions/demo/${encodeURIComponent(item.id)}`} muted loop autoPlay playsInline width={120} />}
+                  <span><input type="checkbox" checked={transitionSelection.includes(item.id)}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                        ? [...transitionSelection, item.id] : transitionSelection.filter((id) => id !== item.id);
+                      setTransitionSelection(next);
+                      try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                    }} /> {item.name}</span>
+                </label>
+              ))}
+            </fieldset>
+
+            <fieldset className="gen-config-group">
+              <legend>Visual effects</legend>
+              <p className="hint">Choose optional built-in effects for the finished video.</p>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                <label><span aria-hidden="true" className="transition-demo effect-demo-zoom"><span /></span>
+                  <input type="checkbox" checked={Boolean(gen.form.zoom_effect)} onChange={(e) =>
+                    setVisualEffect('zoom_effect', e.target.checked)} /> Subtle zoom</label>
+                <label><span aria-hidden="true" className="transition-demo effect-demo-color"><span /></span>
+                  <input type="checkbox" checked={Boolean(gen.form.color_grade_enabled)} onChange={(e) =>
+                    setVisualEffect('color_grade_enabled', e.target.checked)} /> Color enhancement</label>
+              </div>
+              <p className="hint">Built-in previews are illustrations.</p>
+              <p className="hint">Choose up to 10 uploaded transparent video overlays from the shared library.</p>
+              {(transitions.data?.assets ?? []).filter((asset) => !/\bink\b/i.test(asset.name)).map((asset) => (
+                <label key={asset.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
+                  <video src={`${API_URL}${asset.file_url}`} muted loop autoPlay playsInline width={120} />
+                  <span><input type="checkbox" checked={effectSelection.includes(asset.id)}
+                    disabled={!effectSelection.includes(asset.id) && effectSelection.length >= 10}
+                    onChange={(e) => {
+                      const next = e.target.checked ? [...effectSelection, asset.id] : effectSelection.filter((id) => id !== asset.id);
+                      setEffectSelection(next);
+                      try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                    }} /> {asset.name}</span>
+                </label>
+              ))}
+            </fieldset>
+
             <fieldset className="gen-config-group wizard-transcript">
               <legend>2. Spoken words and captions</legend>
               {subtitleStep(sub.data)}
             </fieldset>
+
+            {mode !== 'recap' && <fieldset className="gen-config-group">
+              <legend>Moment types</legend>
+              <p className="hint">Choose any types to prioritize. Leave all unchecked for all engaging moments.</p>
+              {MOMENT_TYPES.map(([id, label]) => <label key={id} style={{ display: 'inline-flex', gap: 6, marginRight: 16 }}>
+                <input type="checkbox" checked={momentTypes.includes(id)} onChange={(event) => {
+                  const next = event.target.checked ? [...momentTypes, id] : momentTypes.filter((type) => type !== id);
+                  setMomentTypes(next);
+                  try { sessionStorage.setItem(`moment-types:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                }} /> {label}
+              </label>)}
+              <p className="hint">Visual tags use existing visual analysis when available; otherwise discovery uses dialogue.</p>
+            </fieldset>}
 
             {gen.optionsLoading && <p className="hint">Loading framing options…</p>}
             <GenerateConfigFields
@@ -2521,6 +2726,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                                       Rank #{cand.rank ?? '—'}
                                     </span>
                                   </div>
+                                  <MomentLabels candidate={cand} />
 
                                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                                     <button
@@ -2894,6 +3100,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                                     ? [...prev, c.id]
                                     : prev.filter((x) => x !== c.id))} />
                               <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
+                              <MomentLabels candidate={c} />
                               <span style={{ minWidth: 110 }}>
                                 {c.final_score != null
                                   ? <ScoreBar value={c.final_score} label="score" />
@@ -3193,9 +3400,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
                           : <Badge status={s?.status ?? 'pending'} />}</td>
                         <td className="btn-row">
                           {s?.status === 'completed' ? (
-                            <a className="btn sm" href={mediaUrl(`/shorts/${id}/media/video?download=1`)}>
-                              Download
-                            </a>
+                            <>
+                              <a className="btn sm" href={mediaUrl(`/shorts/${id}/media/video?download=1`)}>
+                                Download Video
+                              </a>
+                              {s.meta?.thumbnail?.path ? (
+                                <a className="btn sm secondary" href={mediaUrl(`/shorts/${id}/media/thumbnail?download=1`)}>
+                                  Download Thumbnail
+                                </a>
+                              ) : null}
+                            </>
                           ) : s?.status === 'failed' ? (
                             <button type="button" className="sm" onClick={() => void retryShort(id)}>Retry render</button>
                           ) : null}

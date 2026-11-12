@@ -1578,3 +1578,16 @@ dialog.gen-config-dialog {
 .workflow-step.clickable:hover .workflow-step-label {
   color: var(--text);
 }
+.transition-demo { position: relative; display: block; width: 120px; height: 68px; overflow: hidden; background: #344b72; border-radius: 6px; }
+.transition-demo > span { display: block; width: 100%; height: 100%; background: #c3775b; animation: transition-demo-fade 3s infinite; }
+.transition-demo-smoothleft > span { animation-name: transition-demo-slide; }
+.transition-demo-circleopen > span { animation-name: transition-demo-circle; }
+@keyframes transition-demo-fade { 0%, 20%, 100% { opacity: 0; } 55%, 75% { opacity: 1; } }
+@keyframes transition-demo-slide { 0%, 20%, 100% { transform: translateX(100%); } 55%, 75% { transform: translateX(0); } }
+@keyframes transition-demo-circle { 0%, 20%, 100% { clip-path: circle(0%); } 55%, 75% { clip-path: circle(75%); } }
+@media (prefers-reduced-motion: reduce) { .transition-demo > span { animation: none; } }
+.effect-demo-zoom > span { animation: effect-demo-zoom 3s infinite; background: radial-gradient(circle, #ffdc9a 12%, #83627e 14%, #344b72 60%); }
+.effect-demo-color > span { animation: effect-demo-color 3s infinite; background: linear-gradient(135deg, #d4a26b, #486a8b); }
+@keyframes effect-demo-zoom { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.3); } }
+@keyframes effect-demo-color { 0%, 100% { filter: saturate(.7); } 50% { filter: saturate(1.6) contrast(1.15); } }
+@media (prefers-reduced-motion: reduce) { .effect-demo-zoom > span, .effect-demo-color > span { animation: none; } }

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegError, FFmpegService, MediaInfo
@@ -62,7 +62,10 @@ class ShotRenderSpec:
     #: Layout strategy for this shot.
     layout: LayoutName
     #: Transition OUT of this shot. "" = cut.
-    transition: Literal["", "fade", "dissolve"] = ""
+    transition: str = ""
+    purpose: str = "action"
+    transition_asset_id: str | None = None
+    transition_asset_path: str | None = None
     #: Punch-in scale (1.0 = no zoom, 2.0 = 2× zoom in).
     punch_in_scale: float = 1.0
 
@@ -262,6 +265,44 @@ def _smart_crop_filters(plan: ReframingPlan, start_s: float) -> list[str]:
     return [f"crop={plan.crop_width}:{plan.crop_height}:x='{x_expr}':y='{y_expr}'"]
 
 
+def _append_effect_overlays(
+    graph: str, overlays: list[tuple[Path, float]], first_input: int, cfg: RenderConfig,
+) -> tuple[str, str]:
+    """Append timestamped local overlays using only application-built filters."""
+    import math
+
+    joined = "[v]"
+    statements = [graph]
+    for index, (_, start_s) in enumerate(overlays):
+        if not math.isfinite(start_s) or start_s < 0:
+            raise RenderError("invalid effect timestamp")
+        layer = f"[effect{index}]"
+        output = f"[effect_out{index}]"
+        statements.append(
+            f"[{first_input + index}:v]scale={cfg.width}:{cfg.height}:"
+            f"force_original_aspect_ratio=increase,crop={cfg.width}:{cfg.height},"
+            f"format=rgba,setpts=PTS-STARTPTS+{start_s:.3f}/TB{layer}"
+        )
+        statements.append(f"{joined}{layer}overlay=0:0:eof_action=pass:repeatlast=0{output}")
+        joined = output
+    return ";".join(statements), joined
+
+
+def _overlay_input_args(ffmpeg: FFmpegService, path: Path) -> list[str]:
+    """Use libvpx decoders for WebM alpha, which native VPx decoders drop."""
+    if not path.is_file():
+        raise RenderError(f"overlay missing: {path.name}")
+    if path.suffix.lower() == ".webm":
+        try:
+            video = ffmpeg.probe(path).video
+        except FFmpegError as exc:
+            raise RenderError(f"cannot probe overlay: {path.name}") from exc
+        if video and video.codec in ("vp8", "vp9"):
+            decoder = "libvpx" if video.codec == "vp8" else "libvpx-vp9"
+            return ["-c:v", decoder, "-i", str(path)]
+    return ["-i", str(path)]
+
+
 def render_vertical(
     ffmpeg: FFmpegService,
     *,
@@ -276,6 +317,7 @@ def render_vertical(
     subtitle_font_dir: str | None = None,
     layout: LayoutName | None = None,
     shots: list[ShotRenderSpec] | None = None,
+    effect_overlays: list[tuple[Path, float]] | None = None,
 ) -> Path:
     """Render the selected candidate window as a 9:16 H.264/AAC MP4.
 
@@ -343,6 +385,7 @@ def render_vertical(
             shots,
             subtitle_filter,
             plan,
+            effect_overlays,
         )
 
     args: list[str] = [
@@ -381,17 +424,23 @@ def render_vertical(
         watermark_idx = 1 if template_idx is None else 2
         args += ["-i", str(cfg.watermark_path)]
 
-    audio_idx = 1 + (1 if template_idx is not None else 0) + (1 if watermark_idx is not None else 0)
+    overlay_idx = 1 + (1 if template_idx is not None else 0) + (
+        1 if watermark_idx is not None else 0
+    )
+    for overlay_path, _ in effect_overlays or []:
+        args += _overlay_input_args(ffmpeg, overlay_path)
+    audio_idx = overlay_idx + len(effect_overlays or [])
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
 
     out_duration_s = duration_s / cfg.video_speed if cfg.video_speed > 0 else duration_s
     graph = build_filter_graph(cfg, effective_layout, crop_filters, subtitle_filter, watermark_idx)
+    graph, output_label = _append_effect_overlays(graph, effect_overlays or [], overlay_idx, cfg)
     args += [
         "-filter_complex",
         graph,
         "-map",
-        "[v]",
+        output_label,
         "-r",
         str(cfg.fps),
         *cfg.video_args(),
@@ -445,6 +494,7 @@ def _render_multi_shot(
     shots: list[ShotRenderSpec],
     subtitle_filter: str | None,
     plan: ReframingPlan | None = None,
+    effect_overlays: list[tuple[Path, float]] | None = None,
 ) -> Path:
     """Render an editorial multi-shot Short in ONE FFmpeg pass.
 
@@ -537,6 +587,7 @@ def _render_multi_shot(
         )
 
     # ── join the timeline ──────────────────────────────────────────────
+    transition_overlays: list[tuple[Path, float]] = []
     if len(shots) == 1:
         joined = "[sv0]"
         total_s = seg_lens[0]
@@ -552,12 +603,32 @@ def _render_multi_shot(
                     f"{left}[sv{i}]xfade=transition={_xfade_expr(transition)}"
                     f":duration={t}:offset={offset}{out}"
                 )
+                overlay_path = shots[i - 1].transition_asset_path
+                if overlay_path and Path(overlay_path).is_file():
+                    transition_overlays.append((Path(overlay_path), offset))
                 total_s = round(total_s + seg_lens[i] - t, 3)
             else:
                 statements.append(f"{left}[sv{i}]concat=n=2:v=1:a=0{out}")
                 total_s = round(total_s + seg_lens[i], 3)
             left = out
         joined = left
+
+        for overlay_number, (_, start_s) in enumerate(transition_overlays):
+            input_index = len(shots) + overlay_number
+            overlay_label = f"tx{overlay_number}"
+            output_label = f"vtx{overlay_number}"
+            statements.append(
+                f"[{input_index}:v]scale={cfg.width}:{cfg.height}:"
+                "force_original_aspect_ratio=increase,"
+                f"crop={cfg.width}:{cfg.height},format=rgba,"
+                f"trim=duration={t:.3f},setpts=PTS-STARTPTS+{start_s:.3f}/TB"
+                f"[{overlay_label}]"
+            )
+            statements.append(
+                f"{joined}[{overlay_label}]overlay=0:0:eof_action=pass:shortest=0"
+                f"[{output_label}]"
+            )
+            joined = f"[{output_label}]"
 
     # Speed shift: accelerate the joined timeline so all cuts and transitions stay in lockstep
     if cfg.video_speed != 1.0 and cfg.video_speed > 0:
@@ -572,7 +643,7 @@ def _render_multi_shot(
     # name and FFmpeg fails with ``No such filter: ''``.
     watermark_idx: int | None = None
     if cfg.watermark_path and Path(cfg.watermark_path).is_file():
-        watermark_idx = len(shots)
+        watermark_idx = len(shots) + len(transition_overlays)
         statements.append(
             f"[{watermark_idx}:v]scale={cfg.watermark_w}:-2,format=rgba,"
             f"colorchannelmixer=aa={cfg.watermark_opacity:.2f}[wm]"
@@ -590,18 +661,26 @@ def _render_multi_shot(
     args: list[str] = ["-hide_banner", "-loglevel", "error"]
     for shot, seg_len in zip(shots, seg_lens, strict=True):
         args += ["-ss", f"{shot.start_s:.3f}", "-t", f"{seg_len:.3f}", "-i", str(source_path)]
+    for input_overlay_path, _ in transition_overlays:
+        args += ["-stream_loop", "-1", *_overlay_input_args(ffmpeg, input_overlay_path)]
     if watermark_idx is not None:
         args += ["-i", str(cfg.watermark_path)]
 
-    audio_index = len(shots) + (1 if watermark_idx is not None else 0)
+    effect_index = len(shots) + len(transition_overlays) + (1 if watermark_idx is not None else 0)
+    for overlay_path, _ in effect_overlays or []:
+        args += _overlay_input_args(ffmpeg, overlay_path)
+    audio_index = effect_index + len(effect_overlays or [])
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
 
+    graph, output_label = _append_effect_overlays(
+        ";".join(statements), effect_overlays or [], effect_index, cfg,
+    )
     args += [
         "-filter_complex",
-        ";".join(statements),
+        graph,
         "-map",
-        "[v]",
+        output_label,
         "-r",
         str(cfg.fps),
         *cfg.video_args(),
@@ -650,7 +729,17 @@ def _render_multi_shot(
 
 def _xfade_expr(transition: str) -> str:
     """Map our transition name to the FFmpeg ``xfade`` transition name."""
-    return {"fade": "fade", "dissolve": "dissolve"}.get(transition, "fade")
+    return {
+        "fade": "fade",
+        "dissolve": "dissolve",
+        "smoothleft": "smoothleft",
+        "circleopen": "circleopen",
+        "smoothright": "smoothright",
+        "wipeup": "wipeup",
+        "fadeblack": "fadeblack",
+        "zoomin": "zoomin",
+        "radial": "radial",
+    }.get(transition, "fade")
 
 
 def validate_render(

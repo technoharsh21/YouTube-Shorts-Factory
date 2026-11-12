@@ -1165,6 +1165,14 @@ export default function ShortDetailClient({
             >
               Download MP4
             </a>
+            {thumbnail ? (
+              <a
+                className="btn secondary sm"
+                href={`${API}/shorts/${shortId}/media/thumbnail?download=1`}
+              >
+                Download Thumbnail
+              </a>
+            ) : null}
           </div>
           {thumbnail ? (
             <img

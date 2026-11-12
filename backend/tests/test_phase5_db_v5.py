@@ -69,7 +69,7 @@ def test_fresh_db_is_v5(tmp_path) -> None:
     # v9 (batch tables) is additive — the v5 rebuild behaviour is unchanged.
     # v10 (vision_analysis) is additive — the v5 rebuild behaviour is unchanged.
     # v11 (shorts 'directing' status) rebuilds shorts only — untouched here.
-    assert LATEST_SCHEMA_VERSION == 16
+    assert LATEST_SCHEMA_VERSION == 17
     assert db.is_healthy()
 
 
@@ -118,7 +118,7 @@ def test_v4_to_v5_preserves_rows(tmp_path) -> None:
     # v7 (external_job) and v8 (offline_job) and v9 (batch tables) are additive.
     # v10 (vision_analysis) is additive.
     assert db.migrate() == LATEST_SCHEMA_VERSION
-    assert LATEST_SCHEMA_VERSION == 16
+    assert LATEST_SCHEMA_VERSION == 17
 
     with db.connect() as conn:
         run = conn.execute(

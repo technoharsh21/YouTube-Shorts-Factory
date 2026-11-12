@@ -751,11 +751,31 @@ def _build_migrations() -> dict[int, str]:
 
     PRAGMA foreign_keys=ON;
     """,
+    17: """
+    -- Global creator-supplied transition overlay library.
+    CREATE TABLE IF NOT EXISTS transition_assets (
+        id               TEXT PRIMARY KEY,
+        name             TEXT NOT NULL,
+        category         TEXT NOT NULL CHECK (category IN ('action','soft','neutral')),
+        filename         TEXT NOT NULL,
+        storage_path     TEXT NOT NULL,
+        width            INTEGER NOT NULL,
+        height           INTEGER NOT NULL,
+        duration_s       REAL NOT NULL,
+        codec            TEXT NOT NULL,
+        pix_fmt          TEXT NOT NULL,
+        file_size_bytes  INTEGER NOT NULL,
+        checksum_sha256  TEXT NOT NULL,
+        created_at       TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ix_transition_assets_created
+        ON transition_assets(created_at);
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 16  # Pausable upload schedules
+LATEST_SCHEMA_VERSION = 17  # Global transition overlay library
 
 
 

@@ -188,6 +188,9 @@ def generate_windows(
             end_s = win_segments[-1].end
         if duration_limit is not None and end_s > duration_limit:
             end_s = duration_limit
+        if end_s - start_s > config.max_duration_s:
+            start_s = win_segments[0].start
+            end_s = min(win_segments[-1].end, duration_limit or win_segments[-1].end)
 
         # If snapped window touches a cut, clamp edges away from cut
         for c in cuts:
@@ -248,6 +251,8 @@ def generate_windows(
             merged
             and w.duration_s < config.min_duration_s
             and not w.generation_config.get("segment_exceeds_max")
+            and max(merged[-1].end_s, w.end_s) - merged[-1].start_s <= config.max_duration_s
+            and not _cuts_intersect(merged[-1].start_s, max(merged[-1].end_s, w.end_s))
         ):
             prev = merged[-1]
             prev.segments = prev.segments + w.segments

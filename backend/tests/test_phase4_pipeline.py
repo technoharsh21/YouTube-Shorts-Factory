@@ -22,6 +22,7 @@ from shorts_factory.db.repos import (
     ProjectRepository,
     ShortRepository,
     SourceVideoRepository,
+    TransitionAssetRepository,
 )
 from shorts_factory.jobs.queue import JobQueue
 from shorts_factory.media.ffmpeg import FFmpegService
@@ -776,6 +777,43 @@ def test_full_chain_completes(db, short_row, settings, storage, source6s):
     s = ShortRepository(db).get(short_row["id"])
     assert s["status"] == "completed"
     assert s["meta"]["validation"]["codec"] == "h264"
+
+
+def test_selected_effect_renders_and_records_ai_placement(
+    db, short_row, settings, storage, source6s, tmp_path, monkeypatch,
+):
+    overlay = tmp_path / "effect.webm"
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i",
+        "color=c=yellow@0.5:s=64x64:d=1:r=10,format=yuva420p",
+        "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", str(overlay),
+    ], check=True, capture_output=True)
+    TransitionAssetRepository(db).create(
+        id="tx_test", name="Glow", category="neutral", filename=overlay.name,
+        storage_path=str(overlay), width=64, height=64, duration_s=1.0,
+        codec="vp9", pix_fmt="yuva420p", file_size_bytes=overlay.stat().st_size,
+        checksum_sha256=sha256_file(overlay),
+    )
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE shorts SET requirements_json = json_set(requirements_json, "
+            "'$.generation.effect_selection', json('[\"tx_test\"]')) WHERE id = ?",
+            (short_row["id"],),
+        )
+    provider = MagicMock()
+    provider.complete.return_value = '{"placements":[{"asset_id":"tx_test","start_s":1.0}]}'
+    monkeypatch.setattr("shorts_factory.pipeline.shorts.make_provider", lambda *a, **kw: provider)
+    deps = make_deps(db, storage, settings.model_copy(update={"ai_provider": "mock"}))
+    deps.db = db
+    _advance(db, short_row["id"], "composing")
+    q = mock_queue()
+    job_id = real_job_id(db, settings, short_row["id"], "render")
+    _h_render(make_job(short_row["id"], job_id), q, deps)
+    short = ShortRepository(db).get(short_row["id"])
+    assert short["status"] == "rendering"
+    assert Path(short["output_path"]).is_file()
+    assert short["meta"]["effect_placement_origin"] == "ai"
+    assert short["meta"]["effect_placements"] == [{"asset_id": "tx_test", "start_s": 1.0}]
 
 
 # ---------------------------------------------------------------------------

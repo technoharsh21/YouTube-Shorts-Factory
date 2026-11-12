@@ -373,20 +373,6 @@ def handle_transcribe(
     transcriber = FasterWhisperTranscriber(deps.settings)
     fp = transcriber.config_fingerprint()
     existing = deps.artifacts.latest_for_source(sid, ARTIFACT_KIND["transcribe"])
-    if (existing and existing.meta.get("fingerprint") == fp
-            and _checksum_ok(audio_path, audio_artifact.checksum_sha256 or "")
-            and _checksum_ok(Path(existing.storage_path), existing.checksum_sha256 or "")):
-        doc = json.loads(Path(existing.storage_path).read_text())
-        log.info("transcribe reused",
-                  extra={"context": {"source": sid, "artifact": existing.id}})
-        _report(queue, job.id, "transcribe", 1.0)
-        _chain(queue, sid, proj_id, "transcribe",
-               job.input.get("pipeline", False))
-        queue.complete(job.id, {"source_id": sid, "skipped": False,
-                                "language": doc.get("language", ""),
-                                "segments": len(doc.get("segments", []))})
-        return
-
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f"{sid}.transcript.json.part")
@@ -419,6 +405,20 @@ def handle_transcribe(
                 " (or method=transcription for audio)")
             return
         sel = auto_selection(tracks)
+
+    if ((sel is None or sel.method == "transcription")
+            and existing and existing.meta.get("fingerprint") == fp
+            and _checksum_ok(audio_path, audio_artifact.checksum_sha256 or "")
+            and _checksum_ok(Path(existing.storage_path), existing.checksum_sha256 or "")):
+        doc = json.loads(Path(existing.storage_path).read_text(encoding="utf-8"))
+        log.info("transcribe reused",
+                 extra={"context": {"source": sid, "artifact": existing.id}})
+        _report(queue, job.id, "transcribe", 1.0)
+        _chain(queue, sid, proj_id, "transcribe", job.input.get("pipeline", False))
+        queue.complete(job.id, {"source_id": sid, "skipped": False,
+                                "language": doc.get("language", ""),
+                                "segments": len(doc.get("segments", []))})
+        return
 
     if (sel is not None and sel.method == "subtitle_track"
             and sel.track is not None and src_file.is_file()):

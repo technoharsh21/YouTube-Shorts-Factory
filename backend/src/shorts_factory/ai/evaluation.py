@@ -30,6 +30,30 @@ log = get_logger("ai.evaluation")
 MAX_PROMPT_CHARS = 24_000
 
 
+def ground_type_evidence(
+    evaluation: dict[str, Any], transcript: str, visual_context: str = "",
+) -> dict[str, Any]:
+    """Keep only exact evidence quotes from supplied transcript or visual summaries."""
+    transcript = " ".join(transcript.casefold().split())
+    visual = " ".join(visual_context.casefold().split())
+    allowed = {"funny", "emotional", "action", "suspense", "inspiring", "surprise"}
+    evidence = {
+        kind: quote for kind, quote in evaluation.get("type_evidence", {}).items()
+        if kind in allowed and 4 <= len(quote.strip()) <= 200
+        and (" ".join(quote.casefold().split()) in transcript
+             or (visual and " ".join(quote.casefold().split()) in visual))
+    }
+    return {
+        **evaluation,
+        "visual_evidence_available": bool(visual),
+        "type_evidence": evidence,
+        "type_evidence_source": {
+            kind: "transcript" if " ".join(quote.casefold().split()) in transcript
+            else "visual_summary" for kind, quote in evidence.items()
+        },
+    }
+
+
 @dataclass
 class EvalOutcome:
     """Result of evaluating ONE batch of candidates."""
@@ -156,7 +180,10 @@ def evaluate_batch(
         "model": provider_model or provider.name,
         "attempts": outcome.attempts,
         "prompt_chars_sent": outcome.prompt_chars_sent,
-        "visual_understanding": "unavailable — transcript-only evaluation "
-                                "(visual_interest recorded as null)",
+        "visual_understanding": (
+            "supplied visual summaries where available; visual_interest remains null"
+            if context_text and any(context_text.values())
+            else "unavailable — transcript-only evaluation (visual_interest recorded as null)"
+        ),
     }
     return outcome

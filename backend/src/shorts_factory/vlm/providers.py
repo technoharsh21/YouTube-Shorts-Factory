@@ -155,10 +155,10 @@ def _load_image_bytes(path: Path) -> tuple[bytes, int, int]:
 
     # Fallback: use PIL if available
     try:
-        from PIL import Image  # type: ignore[import-not-found]
+        from PIL import Image
 
-        with Image.open(path) as img:
-            w, h = img.size
+        with Image.open(path) as pil_image:
+            w, h = pil_image.size
         return raw, w, h
     except ImportError:
         # Last resort: struct-based PNG dimension read

@@ -27,7 +27,7 @@ from .model import CaptionTimingOrigin
 
 _WORD_RE = re.compile(r"\S+")
 
-SENTENCE_END = (".", "!", "?", "…")
+SENTENCE_END = (".", "!", "?", "…", "।", "॥")
 
 
 @dataclass(frozen=True)

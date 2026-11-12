@@ -1,5 +1,68 @@
 # Project Status
 
+## Shorts quality research (2026-11-12)
+
+Added `docs/shorts-quality-research.md`, an unapproved improvement inventory
+based on sampled reference frames, current code and YouTube analytics guidance.
+Audio review and representative generated-output comparisons remain open.
+The user approved an original-scene baseline using the season 1 pilot; project
+`cb56973bb65f43639c046e31c7b06f69` has been imported and local analysis started.
+Video and frames must stay local; transcript-only external use is permitted,
+subject to the user's preference for free processing and cost identification.
+Local analysis and a Gemini text-only candidate run completed; five raw
+candidate excerpts in `/tmp/opencode/baseline-01.mp4` through `baseline-05.mp4`
+await user review. They are not finished application renders.
+The user confirmed all five are suitable and approved opening/ending refinement
+first, followed by music, captions/framing and discovery. Draft plan:
+`docs/superpowers/plans/2026-11-12-original-scene-boundaries.md`. Implementation
+has not started; candidate persistence and downstream timing integration need
+further tracing. Preserve user-staged changes.
+
+## Hindi transcript and caption review (2026-11-03)
+
+Audio transcript cache reuse now respects the chosen subtitle track, including
+when switching to a Hindi track. Caption grouping recognizes Devanagari danda
+and double danda as sentence endings. Verified 118 focused backend tests,
+including real FFmpeg extraction of a Hindi sidecar, focused Ruff and strict
+mypy. Recognition accuracy and visual rendering still need real Hindi media.
+
+## Motion-aware transitions (2026-10-26)
+
+Multi-shot Shorts now receive deterministic, balanced transitions at meaningful
+boundaries. Optional VLM action intensity is preferred when available; local
+motion, shot purpose and source discontinuity provide the offline fallback.
+Balanced mode affects at most half of boundaries and avoids adjacent effects.
+
+The global Settings library accepts creator-owned transparent WEBM/MOV overlays
+up to configured byte, duration and count limits. Files are randomly named,
+FFprobed, alpha-validated, checksummed and deleted with their DB record. Real
+FFmpeg coverage verifies a custom VP9 alpha overlay over `smoothleft`. This is an
+editorial pacing feature, not fingerprint or Content ID bypass functionality.
+Verification: 1064 backend tests passed, 4 skipped; strict mypy (152 source
+files), focused Ruff, frontend typecheck/build, real FFmpeg overlay render and
+`git diff --check` passed.
+
+## Source-backed designed thumbnails (2026-10-26)
+
+The thumbnail sidecar can now create a full-canvas designed image locally from
+three frames of the completed Short. It uses the evidence-selected frame as the
+hero, nearby frames as supporting tiles, and a bounded narration-hook title with
+high-contrast outlined typography. The existing single-frame extractor remains
+available through `SSF_THUMBNAIL_STYLE=frame`; designed mode is the default when
+thumbnail generation is enabled. No generated imagery, external image service,
+or new dependency was added. Artifact metadata records the style, title source,
+and supporting timestamps for reproducibility.
+Verification at completion: 1055 backend tests passed, 4 skipped; strict mypy and focused
+Ruff passed. Full Ruff reports 16 unrelated pre-existing violations outside
+the thumbnail change.
+Title rendering now uses Pillow with configurable Noto text and color-emoji
+fonts. It preserves Unicode and joined emoji sequences, prioritizes explicit
+`hook_headline`/`text_hook` copy, and records both font choices and title source
+in artifact metadata and fingerprints.
+Thumbnail JPEGs can now be downloaded with `?download=1`, which sets a safe
+`Content-Disposition` filename. All UI locations that already expose MP4
+downloads also expose the thumbnail action when thumbnail data is available.
+
 ## Projects index UX refresh (2026-10-24)
 
 - `/projects` now has a compact creation form, a labeled project library with
@@ -1357,3 +1420,32 @@ Not started — awaiting explicit instruction. Candidates from
 metadata generation, VLM production wiring, YouTube real verification,
 analytics, storage cleanup, project rename/delete, NVENC enablement, MCP.
 Also open: offline defense-10 manifest-SHA bootstrap fix (KNOWN_ISSUES).
+# Duration range correction (2026-11-05)
+
+- Wizard resumes the saved candidate-run duration and uses each candidate's run bounds when creating highlights. Newly generated candidates are filtered to the requested bounds; scene snapping and tail merging no longer expand a window past its maximum. Existing runs retain their saved candidates; regenerate moments to apply the new filtering.
+- Verified candidate, timeline-cut and generation-config tests (114 passed, 1 skipped), web typecheck/build and targeted Ruff checks.
+# Editorial transitions — phase 1 in progress (2026-11-05)
+
+- The Create configuration screen now offers illustrated built-in transition previews and previews of uploaded library assets, with multiple selection for recap, highlights, and series. Choices are stored on candidate runs/Shorts and constrain the transition planner. Uploaded assets referenced by runs or Shorts are protected against deletion; missing selected assets fail rendering.
+- Targeted verification: 118 tests passed, 1 skipped; web typecheck and targeted Ruff checks passed. The development server's build directory was not overwritten.
+- Still needed: browser verification and full phase-1 edge-case coverage; effect overlay upload/rendering, AI placement, and approved external starter assets remain future phases. Asset validation and deletion protection should be reviewed for concurrent run creation.
+# Editorial effects and transitions update (2026-11-05)
+
+- Create step 2 now accepts transparent WEBM/MOV uploads into the shared transition library and lets creators select uploaded overlays, zoom, color enhancement, and transitions. Existing library overlays can be selected as either effects or transitions. Selections are retained across reloads in the same browser tab and associated with new Shorts.
+- Selected overlays render over single- and multi-shot videos. The configured AI provider can suggest bounded placements from selected asset IDs and shot purposes; invalid/unavailable AI falls back to deterministic placement. Placements and origin are recorded, reused on retries, and included in render fingerprints with asset checksums. Assets referenced by runs/Shorts cannot be deleted through the library API.
+- Verification: targeted backend suite 156 passed / 1 skipped; pipeline/director suite 76 passed / 3 skipped; web typecheck and targeted Ruff passed. Real FFmpeg tests cover both multi-shot and single-shot overlays, including a frame comparison. No production build was run against the active development server's `.next` directory; browser end-to-end and a full AI-provider render remain unverified.
+- Downloadable starter assets remain pending: no individual external asset and terms have been identified and approved. Built-in previews are illustrations; uploads require transparent WEBM/MOV of up to 3 seconds under the current library limits.
+# Overlay compatibility verification (2026-11-05)
+
+- Corrected valid VP8/VP9 WebM alpha detection and configured libvpx decoders so FFmpeg preserves alpha during effect and transition compositing. A real encoded transparent VP9 WebM now passes the upload API; a pipeline integration test renders a selected effect using a mocked structured AI response and checks persisted placement provenance.
+- Starter pack research reviewed Wikimedia Commons and Mixkit; no suitable, approved, short alpha overlay collection with verified asset-level reuse terms was identified. The only explicitly transparent CC0 Commons result found was a 180-second mathematical animation, outside the 3-second limit and unsuitable as a general-purpose effect. No third-party files were downloaded.
+# Starter overlays and browser check (2026-11-05)
+
+- The creator approved two specific Mixkit ink videos for local use; both were downloaded through the provider's normal download controls, converted to 2.5-second alpha WebM overlays, and added to the local shared library as `starter_mixkit_487` and `starter_mixkit_508`. Source, author, derivative hashes, terms and transformation are recorded in `PROVENANCE.md`; assets are not distributed in the repository. Default automatic transition planning excludes starter assets unless selected.
+- A headless browser opened the existing Create screen, checked step-2 controls and same-tab reload persistence, and verified both new previews loaded. Targeted transition/effects/pipeline suite: 33 passed; targeted Ruff passed. Running API/worker processes predate the code changes and must be restarted before generation uses the updated implementation. A real external AI-provider render remains unverified.
+# Moment types and transition selection (2026-11-06)
+
+- Create step 2 supports selecting funny, emotional, action, suspense, inspiring and surprise/reveal for highlight and series runs. Matching candidates with validated quoted evidence rank ahead of other scored candidates, and remaining slots are filled normally. Pick screens display whole-star quality ratings, grounded type labels, and evidence availability.
+- Evaluation prompt v3 requests verbatim evidence; only matching transcript or same-source VLM summaries are accepted. When VLM is enabled, discovery reuses or attempts to generate a non-fallback visual index; on failure it remains transcript-only. Failed AI evaluations retain candidates for deterministic scoring.
+- Expanded FFmpeg transition choices with generated video demos. Selected built-in transition styles can be chosen by the configured AI over deterministically selected boundaries; invalid/unavailable output falls back to deterministic selection, with cached decisions for retries. Restart API and worker to load changes.
+- Verification: 163 targeted backend tests passed, 1 skipped; targeted Ruff and web typecheck passed. A browser smoke test using a synthetic source verified highlight type controls and preview elements. All nine transition demos were generated by FFmpeg in API tests. A live-provider generation and browser playback against the restarted API remain unverified; production build was not run against the active development server's `.next` directory.

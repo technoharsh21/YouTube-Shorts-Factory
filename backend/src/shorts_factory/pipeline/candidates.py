@@ -34,6 +34,7 @@ from ..jobs.queue import JobQueue
 from ..jobs.runner import JobCancelledError, PipelineRunner
 from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
+from ..media.hashing import sha256_file
 from ..media.scenes import ScenesDocument
 from ..media.transcript import TranscriptDocument
 from ..models import Job
@@ -202,7 +203,7 @@ def _window_config(
     # they never widen past global settings. Clamping keeps WindowConfig's
     # min < max, min <= target <= max, overlap < min invariants satisfied.
     wmax = min(req.max_duration_s, cfg.max_duration_s)
-    wmin = min(req.min_duration_s, wmax / 2.0)
+    wmin = req.min_duration_s if req.min_duration_s < wmax else wmax / 2.0
     target = min(max(cfg.target_duration_s, wmin), wmax)
     overlap = min(cfg.overlap_s, max(wmin - 0.5, 0.0))
     return windows.WindowConfig(
@@ -324,7 +325,10 @@ def handle_generate(
 
     req = ShortRequirements.model_validate(run["requirements"])
     wcfg = _window_config(deps.settings, req)
-    wins = windows.generate_windows(transcript, scenes, wcfg)
+    wins = [
+        win for win in windows.generate_windows(transcript, scenes, wcfg)
+        if req.min_duration_s <= win.duration_s <= req.max_duration_s
+    ]
 
     # Build provenance for source analysis version tracking
     t_art = deps.artifacts.latest_for_source(run["source_id"], "transcript")
@@ -447,7 +451,7 @@ def handle_evaluate(
     ai_fallback_enabled=true. Falls back to original behavior when
     only one provider is configured or routing is disabled.
     """
-    from ..ai.evaluation import EvalOutcome, evaluate_batch
+    from ..ai.evaluation import EvalOutcome, evaluate_batch, ground_type_evidence
     from ..ai.providers import make_provider
     from ..ai.routed_evaluation import RoutedEvalOutcome
 
@@ -511,6 +515,46 @@ def handle_evaluate(
         return
 
     # Batch candidates (one evaluation call covers multiple candidates)
+    visual_context: dict[str, str] = {}
+    if deps.settings.vlm_enabled:
+        artifact = deps.artifacts.latest_for_source(run["source_id"], "vlm-scene-index")
+        try:
+            from ..vlm.scene_indexer import VLMSceneIndexDocument, index_source_scenes_with_vlm
+
+            doc = None
+            if artifact and artifact.storage_path:
+                doc = VLMSceneIndexDocument.model_validate_json(
+                    Path(artifact.storage_path).read_text(encoding="utf-8"))
+                if doc.model == "fallback" or doc.source_sha256 != run["source_sha256"]:
+                    doc = None
+            if doc is None and deps.storage is not None:
+                source = deps.sources.get(run["source_id"])
+                scenes = _load_scenes(deps, run["source_id"])
+                if source and source.sha256 and scenes and Path(source.storage_path).is_file():
+                    art_dir = deps.storage.project_paths(run["project_id"]).analysis / "vlm-moments"
+                    doc = index_source_scenes_with_vlm(
+                        Path(source.storage_path), scenes, source_id=run["source_id"],
+                        project_id=run["project_id"], source_sha256=source.sha256,
+                        artifact_dir=art_dir, settings=deps.settings,
+                    )
+                    if doc and doc.model != "fallback":
+                        art_dir.mkdir(parents=True, exist_ok=True)
+                        index_path = art_dir / "vlm_scene_index.json"
+                        index_path.write_text(doc.model_dump_json(), encoding="utf-8")
+                        deps.artifacts.record(
+                            source_id=run["source_id"], project_id=run["project_id"],
+                            kind="vlm-scene-index", storage_path=str(index_path),
+                            meta={"model": doc.model, "source_sha256": doc.source_sha256},
+                            checksum_sha256=sha256_file(index_path),
+                            size_bytes=index_path.stat().st_size, job_id=job.id,
+                        )
+            if doc and doc.model != "fallback" and doc.source_sha256 == run["source_sha256"]:
+                for candidate in cands:
+                    scenes = doc.find_scenes_covering(candidate.start_s, candidate.end_s)
+                    visual_context[candidate.candidate_id] = " ".join(
+                        s.visual_summary for s in scenes if s.visual_summary)[:4000]
+        except Exception as exc:  # noqa: BLE001 — transcript-only fallback is intentional
+            log.warning("moment visual context unavailable: %s", type(exc).__name__)
     batch_size = deps.settings.ai_eval_batch_size
     evaluated = 0
     failures = 0
@@ -528,6 +572,7 @@ def handle_evaluate(
                 outcome = evaluate_batch_routed(
                     batch, req, router,
                     max_retries=deps.settings.ai_max_retries,
+                    context_text=visual_context,
                 )
             except Exception:  # noqa: BLE001
                 # Router failed, fall back to direct evaluation
@@ -535,12 +580,14 @@ def handle_evaluate(
                     batch, req, provider,
                     provider_model=deps.settings.ai_model,
                     max_retries=deps.settings.ai_max_retries,
+                    context_text=visual_context,
                 )
         else:
             outcome = evaluate_batch(
                 batch, req, provider,
                 provider_model=deps.settings.ai_model,
                 max_retries=deps.settings.ai_max_retries,
+                context_text=visual_context,
             )
 
         # Record AI job provenance
@@ -565,7 +612,8 @@ def handle_evaluate(
             c = next((x for x in cands if x.candidate_id == cid), None)
             if c is None:
                 continue
-            c.ai_evaluation = ev.model_dump()
+            c.ai_evaluation = ground_type_evidence(
+                ev.model_dump(), c.text, visual_context.get(cid, ""))
             c.status = "evaluated"
             deps.candidates.update(c)
             evaluated += 1
@@ -573,7 +621,7 @@ def handle_evaluate(
             c = next((x for x in cands if x.candidate_id == cid), None)
             if c is None:
                 continue
-            c.status = "rejected"
+            c.status = "proposed"
             c.rejection_reason = f"eval_failed: {reason}"
             deps.candidates.update(c)
             failures += 1
@@ -754,7 +802,7 @@ def handle_rank(
             if c.status == "duplicate":
                 deps.candidates.update(c)
 
-    result = ranking.rank_candidates(cands, req.count)
+    result = ranking.rank_candidates(cands, req.count, moment_types=req.moment_types)
     for c in result.ranked:
         deps.candidates.update(c)
 

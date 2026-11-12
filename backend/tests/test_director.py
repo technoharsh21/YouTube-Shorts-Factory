@@ -931,6 +931,26 @@ class TestMultiShotFilterGraph:
         # cross-fade starts exactly where the planned shot ends.
         assert "offset=3.0" in graph
 
+    def test_uploaded_transition_overlay_is_aligned_to_boundary(self, tmp_path):
+        overlay = tmp_path / "flash.webm"
+        overlay.write_bytes(b"asset")
+        first = ShotRenderSpec(
+            start_s=0.0,
+            end_s=3.0,
+            layout=LayoutName.FULL_BLEED,
+            transition="smoothleft",
+            transition_asset_id="tx_flash",
+            transition_asset_path=str(overlay),
+        )
+
+        ff, _ = self._render(tmp_path, [first, _spec(3.0, 6.0)])
+        graph = _graph_of(ff)
+
+        assert "xfade=transition=smoothleft" in graph
+        assert "setpts=PTS-STARTPTS+3.000/TB[tx0]" in graph
+        assert "[sv_end][tx0]overlay=0:0" in graph
+        assert str(overlay) in ff.argv
+
     def test_centered_shots_get_unique_labels(self, tmp_path):
         ff, _ = self._render(
             tmp_path,

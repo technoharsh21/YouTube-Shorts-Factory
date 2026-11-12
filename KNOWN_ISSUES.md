@@ -1,5 +1,14 @@
 # Known Issues
 
+## Hindi transcription and captions
+
+- Hindi ASR accuracy and rendered glyph shaping have not been evaluated against
+  a real Hindi speech sample in the 2026-11-03 review. Whisper model size,
+  language detection, audio quality and installed Devanagari fonts affect results.
+- Caption grouping splits overlong words by Unicode code point; unusually long
+  Devanagari words may be broken inside a character cluster. This needs a
+  grapheme-aware layout solution and real rendering verification.
+
 ## Generation audit follow-ups — corrected (2026-10-21)
 
 The original audit findings are historical. Corrections and evidence are in

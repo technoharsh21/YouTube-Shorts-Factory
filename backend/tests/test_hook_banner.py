@@ -427,7 +427,7 @@ def test_evaluate_prompt_spec_editorial_rubrics() -> None:
     assert "EDITORIAL SCORING CRITERIA FOR VIRAL SHORT-FORM RETENTION" in spec.body
     assert "ELITE HOOK" in spec.body
     assert "relevance_score" in spec.body
-    assert spec.version == 2
+    assert spec.version == 3
     assert "reaction/punchline" in spec.body
 
 

@@ -512,6 +512,34 @@ def test_transcribe_explicit_transcription_skips_tracks(
     assert q.complete.call_args[0][1]["skipped"] is False
 
 
+def test_switch_from_cached_audio_to_hindi_subtitles(
+        pdeps, db, proj, subbed_mkv, tmp_path) -> None:
+    from shorts_factory.db.repos import SourceVideoRepository
+    from shorts_factory.pipeline.stages import handle_transcribe
+
+    video = tmp_path / "movie.mkv"
+    shutil.copy(subbed_mkv, video)
+    (tmp_path / "movie.hin.srt").write_text(
+        "1\n00:00:00,200 --> 00:00:01,200\nनमस्ते दुनिया।\n", encoding="utf-8")
+    src = _seed_video(db, pdeps, video, proj)
+    sources = SourceVideoRepository(db)
+    sources.set_subtitle_selection(src.id, {"method": "transcription", "auto": False})
+    with patch("shorts_factory.pipeline.stages.FasterWhisperTranscriber",
+               return_value=_FakeTranscriber()), patch(
+                   "shorts_factory.pipeline.stages._checksum_ok", return_value=True):
+        handle_transcribe(_job(src.id, proj), _mock_q(), pdeps)
+        track = find_track(detect_subtitle_tracks(sources.get(src.id)), "ext:movie.hin.srt")
+        assert track is not None
+        sources.set_subtitle_selection(
+            src.id, SubtitleSelection(method="subtitle_track", track=track).model_dump(mode="json"))
+        q = _mock_q()
+        handle_transcribe(_job(src.id, proj), q, pdeps)
+    q.fail.assert_not_called()
+    assert q.complete.call_args[0][1]["track_id"] == "ext:movie.hin.srt"
+    artifact = pdeps.artifacts.latest_for_source(src.id, "transcript")
+    assert "नमस्ते दुनिया।" in Path(artifact.storage_path).read_text(encoding="utf-8")
+
+
 def test_transcribe_auto_broken_track_falls_back_to_whisper(
         pdeps, db, proj, subbed_mkv) -> None:
     """AUTO choice + extraction failure → whisper fallback (old behavior)."""

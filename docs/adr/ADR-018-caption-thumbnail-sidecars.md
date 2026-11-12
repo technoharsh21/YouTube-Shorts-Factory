@@ -58,6 +58,20 @@ Add two **sidecar job types** — `caption` and `thumbnail` — to
 - Stores `strategy`, `path`, `width`, `height`, `generated` in
   `short.meta.thumbnail`.
 
+#### 2026-10-26 amendment: designed source-backed output
+
+- `SSF_THUMBNAIL_STYLE=designed` (default) composes the selected hero frame,
+  two nearby support frames, and bounded narration-hook title text locally via
+  OpenCV. `frame` preserves the original single-frame behavior.
+- No generative image model creates pixels or copy. The narration may have AI
+  provenance, but its validated hook is sanitized and length-bounded before
+  deterministic rendering.
+- Style, title, title source, and support timestamps join the artifact
+  fingerprint and metadata, so configuration changes cannot reuse stale files.
+- Title rendering preserves Unicode through Pillow, resolves configurable text
+  and color-emoji fonts with fontconfig, and keeps joined emoji clusters intact.
+  Explicit editorial hook fields take precedence over narration fallback.
+
 ### Render integration
 
 - `render_vertical()` gains optional `subtitle_ass_path` and
@@ -77,7 +91,7 @@ job does any work, no ASS filter appears in the render graph, and Phase 5
 output is byte-identical (proven by `TestCaptionsOffPhase5Compat` in
 `test_phase6_pipeline.py` and by SHA comparison in the E2E script).
 
-`SSF_THUMBNAILS_ENABLED=true` by default; a thumbnail failure fails its job
+`SSF_THUMBNAILS_ENABLED=false` by default; a thumbnail failure fails its job
 without touching the short.
 
 ## Consequences

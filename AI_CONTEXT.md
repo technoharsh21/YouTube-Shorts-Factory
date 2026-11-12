@@ -1,5 +1,15 @@
 # AI Context
 
+## Motion-aware transitions - 2026-10-26
+
+`transitions/planner.py` treats VLM action intensity as untrusted numeric
+evidence and deterministically maps it, local motion, shot purpose and source
+gap to an allowlisted FFmpeg transition. Balanced mode caps effects at half of
+boundaries and prevents adjacent transitions. Global creator-supplied alpha
+WEBM/MOV assets may overlay matching action/soft/neutral boundaries after strict
+upload validation. No model-provided filter string reaches FFmpeg. The feature
+must never be used or described as Content ID/copyright-matching avoidance.
+
 ## Current generation editorial update — 2026-10-23
 
 For the wizard's three styles, the active candidate evaluator and recap,
@@ -245,11 +255,16 @@ written from those models only — callers never pass raw format text.
 word timings inside window, safe-area). `SSF_CAPTIONS_ENABLED=false`
 (default): caption job skips+chains, render graph is exact Phase 5, render
 fingerprint excludes caption config → byte-identical (proven by
-`TestCaptionsOffPhase5Compat`). Thumbnails: extracted single-frame JPEG only
-(FFmpeg argv, Python centre crop); evidence-ranked selection visual-peak
-(Phase 5 tracked-subject area) → narration-hook → midpoint; no AI frame
-choice, no AI text/imagery. API: `GET/POST /shorts/{id}/captions`,
-`GET /shorts/{id}/thumbnail`; Shorts page shows Captions + Thumbnail columns.
+`TestCaptionsOffPhase5Compat`). Thumbnails use evidence-ranked selection
+visual-peak (Phase 5 tracked-subject area) → narration-hook → midpoint. The
+default `designed` style locally composes that hero frame plus two nearby
+render frames and bounded copy from explicit editorial hook fields or the
+validated narration hook. Pillow renders Unicode text and separate color emoji
+with configurable fontconfig families; `frame`
+retains the original single-frame JPEG. No generative image model invents
+pixels or title copy. API: `GET/POST /shorts/{id}/captions`,
+`GET /shorts/{id}/thumbnail`; `/shorts/{id}/media/thumbnail?download=1`
+returns a path-confined JPEG attachment. Shorts page shows Captions + Thumbnail columns.
 Real 10-scenario synthetic E2E (real vision+plan+ffmpeg): 9/10 visual-peak,
 1/10 narration-hook (no-subject); SHA differs for all 10; avg caption render
 overhead ~40 ms. Suite 402 (1 skipped), mypy strict 74 files.

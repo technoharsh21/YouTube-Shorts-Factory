@@ -1,5 +1,18 @@
 # Quality Model
 
+## Transition quality (2026-10-26)
+
+- **Evidence before effect** - VLM action intensity is used when available;
+  local motion, purpose and source discontinuity are deterministic fallback.
+- **Balanced pacing** - at most half of eligible boundaries transition and no
+  two selected boundaries are adjacent; single-shot output is unchanged.
+- **Typed allowlist** - only fade, dissolve, smooth-left and circle-open reach
+  FFmpeg. Raw AI strings and filter expressions are rejected by construction.
+- **Asset validation** - custom overlays must decode, contain alpha, fit byte,
+  duration and count bounds, and remain confined to global media storage.
+- **Honest goal** - transitions support comprehension and pacing; no quality
+  claim is made about algorithmic distribution or copyright matching.
+
 ## Editorial guidance for the three wizard styles (2026-10-23)
 
 - Highlights: prefer an opening viewers can understand without the episode,
@@ -130,7 +143,7 @@ an LLM's judgement of "good enough":
 
 ## Thumbnail quality (Phase 6, 2026-10-09)
 
-The thumbnail is always a real frame from the rendered video — never a
+The thumbnail always uses real frames from the rendered video — never a
 synthetic or AI-generated image. Selection is evidence-ranked:
 
 1. **visual-peak** — largest tracked-subject area from Phase 5 analysis
@@ -141,9 +154,15 @@ synthetic or AI-generated image. Selection is evidence-ranked:
 3. **midpoint** — `duration / 2` when neither source of evidence exists;
    evidence: `duration_s` only.
 
-After extraction the JPEG is validated: correct dimensions, JPEG SOI magic
-present, size within `thumbnail_max_bytes`. A thumbnail that fails any
-check fails its job, never the short.
+In `designed` mode the selected frame is the hero image, two bounded nearby
+timestamps provide support tiles, and title copy comes only from the validated
+editorial hook or narration hook after deterministic control-character,
+character and word limits. Unicode text is adaptively wrapped to at most three
+lines; emoji clusters are rendered separately using a color-emoji font. `frame` mode keeps
+the original single-frame output. After composition the JPEG is validated:
+correct dimensions and codec, JPEG boundary magic present, and size within
+`thumbnail_max_bytes`. A thumbnail that fails any check fails its job, never
+the short.
 
 ## Review quality gate (Phase 7, 2026-10-29)
 

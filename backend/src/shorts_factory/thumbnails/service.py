@@ -20,6 +20,12 @@ from ..media.ffmpeg import FFmpegService
 from ..media.hashing import sha256_file, stable_fingerprint
 from ..narration.model import NarrationScript
 from ..vision.model import VisionAnalysis
+from .design import (
+    compose_designed_thumbnail,
+    normalize_title,
+    support_timestamps,
+    title_from_script,
+)
 from .extract import ThumbnailError, extract_thumbnail, validate_thumbnail_file
 from .selection import ThumbnailSelection, select_thumbnail_timestamp
 
@@ -38,6 +44,12 @@ class ThumbnailArtifacts:
     size_bytes: int
     checksum_sha256: str
     reused: bool
+    style: str
+    title: str
+    title_source: str
+    support_timestamps_s: tuple[float, ...]
+    title_font: str
+    emoji_font: str
 
 
 def thumbnail_fingerprint(
@@ -47,6 +59,12 @@ def thumbnail_fingerprint(
     target_width: int,
     target_height: int,
     jpeg_quality: int,
+    style: str,
+    title: str,
+    title_source: str,
+    support_timestamps_s: tuple[float, ...],
+    title_font: str,
+    emoji_font: str,
 ) -> str:
     return stable_fingerprint({
         "schema": 1,
@@ -55,6 +73,12 @@ def thumbnail_fingerprint(
         "timestamp_s": selection.timestamp_s,
         "target": [target_width, target_height],
         "jpeg_quality": jpeg_quality,
+        "style": style,
+        "title": title,
+        "title_source": title_source,
+        "support_timestamps_s": support_timestamps_s,
+        "title_font": title_font,
+        "emoji_font": emoji_font,
     })
 
 
@@ -76,21 +100,45 @@ def ensure_thumbnail(
     hook_window_s: float = 8.0,
     analysis: VisionAnalysis | None = None,
     script: NarrationScript | None = None,
+    style: str = "designed",
+    title_max_words: int = 6,
+    title_max_chars: int = 48,
+    title_override: str = "",
+    title_font: str = "Noto Sans:style=Bold",
+    emoji_font: str = "Noto Color Emoji",
     job_id: str | None = None,
 ) -> ThumbnailArtifacts:
     """Produce (or reuse) the validated JPEG thumbnail for one short."""
     render_path = Path(render_path)
     if not render_path.is_file():
         raise ThumbnailError(f"render not found: {render_path}")
+    if style not in {"designed", "frame"}:
+        raise ThumbnailError(f"unsupported thumbnail style: {style}")
 
     selection = select_thumbnail_timestamp(
         duration_s=duration_s, analysis=analysis, script=script,
         hook_window_s=hook_window_s)
+    editorial_title = normalize_title(
+        title_override, max_words=title_max_words, max_chars=title_max_chars,
+    ) if style == "designed" and title_override else ""
+    title = editorial_title or (
+        title_from_script(
+            script, max_words=title_max_words, max_chars=title_max_chars,
+        ) if style == "designed" else ""
+    )
+    title_source = (
+        "editorial-hook" if editorial_title
+        else "narration-hook" if title
+        else "none"
+    )
+    support = support_timestamps(selection.timestamp_s, duration_s) if style == "designed" else ()
     render_sha = sha256_file(render_path)
     fp = thumbnail_fingerprint(
         render_sha256=render_sha, selection=selection,
         target_width=target_width, target_height=target_height,
-        jpeg_quality=jpeg_quality)
+        jpeg_quality=jpeg_quality, style=style, title=title,
+        title_source=title_source, support_timestamps_s=support, title_font=title_font,
+        emoji_font=emoji_font)
 
     for existing in reversed(
             artifact_repo.list_for_source(source_id, KIND_THUMBNAIL)):
@@ -107,19 +155,59 @@ def ensure_thumbnail(
                 height=int(existing.meta.get("height") or target_height),
                 size_bytes=p.stat().st_size,
                 checksum_sha256=existing.checksum_sha256
-                or sha256_file(p), reused=True)
+                or sha256_file(p), reused=True,
+                style=str(existing.meta.get("style") or style),
+                title=str(existing.meta.get("title") or title),
+                title_source=str(existing.meta.get("title_source") or title_source),
+                support_timestamps_s=tuple(
+                    float(t) for t in existing.meta.get("support_timestamps_s", support)
+                ),
+                title_font=str(existing.meta.get("title_font") or title_font),
+                emoji_font=str(existing.meta.get("emoji_font") or emoji_font))
 
     renders_dir.mkdir(parents=True, exist_ok=True)
     out = renders_dir / f"{short_id}.thumb-{fp[:12]}.jpg"
-    extract_thumbnail(
-        ffmpeg,
-        video_path=render_path,
-        timestamp_s=selection.timestamp_s,
-        out_path=out,
-        target_width=target_width,
-        target_height=target_height,
-        jpeg_quality=jpeg_quality,
-    )
+    if style == "designed":
+        frame_paths = [
+            out.with_name(f".{out.stem}.source-{index}.jpg")
+            for index in range(3)
+        ]
+        try:
+            for timestamp, frame_path in zip(
+                (selection.timestamp_s, *support), frame_paths, strict=True,
+            ):
+                extract_thumbnail(
+                    ffmpeg,
+                    video_path=render_path,
+                    timestamp_s=timestamp,
+                    out_path=frame_path,
+                    target_width=target_width,
+                    target_height=target_height,
+                    jpeg_quality=jpeg_quality,
+                )
+            compose_designed_thumbnail(
+                frame_paths=frame_paths,
+                out_path=out,
+                target_width=target_width,
+                target_height=target_height,
+                title=title,
+                jpeg_quality=jpeg_quality,
+                title_font=title_font,
+                emoji_font=emoji_font,
+            )
+        finally:
+            for frame_path in frame_paths:
+                frame_path.unlink(missing_ok=True)
+    else:
+        extract_thumbnail(
+            ffmpeg,
+            video_path=render_path,
+            timestamp_s=selection.timestamp_s,
+            out_path=out,
+            target_width=target_width,
+            target_height=target_height,
+            jpeg_quality=jpeg_quality,
+        )
     issues = validate_thumbnail_file(
         ffmpeg, out, target_width=target_width, target_height=target_height,
         max_bytes=max_bytes)
@@ -148,6 +236,12 @@ def ensure_thumbnail(
             "width": target_width,
             "height": target_height,
             "render_sha256": render_sha,
+            "style": style,
+            "title": title,
+            "title_source": title_source,
+            "support_timestamps_s": list(support),
+            "title_font": title_font,
+            "emoji_font": emoji_font,
         },
     )
     log.info("thumbnail generated", extra={"context": {
@@ -157,7 +251,9 @@ def ensure_thumbnail(
         path=out, fingerprint=fp, selection=selection,
         width=target_width, height=target_height,
         size_bytes=out.stat().st_size, checksum_sha256=checksum,
-        reused=False)
+        reused=False, style=style, title=title,
+        title_source=title_source, support_timestamps_s=support, title_font=title_font,
+        emoji_font=emoji_font)
 
 
 def thumbnail_meta(arts: ThumbnailArtifacts) -> dict[str, Any]:
@@ -175,4 +271,10 @@ def thumbnail_meta(arts: ThumbnailArtifacts) -> dict[str, Any]:
         "size_bytes": arts.size_bytes,
         "checksum_sha256": arts.checksum_sha256,
         "reused": arts.reused,
+        "style": arts.style,
+        "title": arts.title,
+        "title_source": arts.title_source,
+        "support_timestamps_s": list(arts.support_timestamps_s),
+        "title_font": arts.title_font,
+        "emoji_font": arts.emoji_font,
     }

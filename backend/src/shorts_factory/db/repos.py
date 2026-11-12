@@ -9,7 +9,7 @@ from __future__ import annotations
 import builtins
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1648,3 +1648,70 @@ class BackgroundTemplateRepository:
             )
             return cur.rowcount > 0
 
+
+@dataclass(frozen=True)
+class TransitionAsset:
+    id: str
+    name: str
+    category: str
+    filename: str
+    storage_path: str
+    width: int
+    height: int
+    duration_s: float
+    codec: str
+    pix_fmt: str
+    file_size_bytes: int
+    checksum_sha256: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _row_to_transition_asset(row: Any) -> TransitionAsset:
+    return TransitionAsset(**dict(row))
+
+
+class TransitionAssetRepository:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(self, **values: Any) -> TransitionAsset:
+        now = _utcnow_iso()
+        with self._db.connect() as conn:
+            conn.execute(
+                "INSERT INTO transition_assets ("
+                "id,name,category,filename,storage_path,width,height,duration_s,"
+                "codec,pix_fmt,file_size_bytes,checksum_sha256,created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    values["id"], values["name"], values["category"], values["filename"],
+                    values["storage_path"], values["width"], values["height"],
+                    values["duration_s"], values["codec"], values["pix_fmt"],
+                    values["file_size_bytes"], values["checksum_sha256"], now,
+                ),
+            )
+        asset = self.get(str(values["id"]))
+        if asset is None:
+            raise RuntimeError("failed to read created transition asset")
+        return asset
+
+    def get(self, asset_id: str) -> TransitionAsset | None:
+        with self._db.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM transition_assets WHERE id = ?", (asset_id,),
+            ).fetchone()
+        return _row_to_transition_asset(row) if row else None
+
+    def list(self) -> list[TransitionAsset]:
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM transition_assets ORDER BY created_at DESC, id"
+            ).fetchall()
+        return [_row_to_transition_asset(row) for row in rows]
+
+    def delete(self, asset_id: str) -> bool:
+        with self._db.connect() as conn:
+            result = conn.execute("DELETE FROM transition_assets WHERE id = ?", (asset_id,))
+            return result.rowcount > 0

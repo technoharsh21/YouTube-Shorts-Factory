@@ -24,6 +24,7 @@ dependencies = [
   "opencv-python-headless>=4.10",
   # Required by FastAPI for multipart/form-data (browser file uploads).
   "python-multipart>=0.0.9",
+  "pillow>=11",
 ]
 
 [project.optional-dependencies]

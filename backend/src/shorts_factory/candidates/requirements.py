@@ -126,6 +126,9 @@ class ShortRequirements(BaseModel):
     timeline_cuts: list[TimelineCut] = Field(default_factory=list)
     #: Content type slug (extensible). See KNOWN_CONTENT_TYPES.
     content_type: str = "interesting"
+    moment_types: list[
+        Literal["funny", "emotional", "action", "suspense", "inspiring", "surprise"]
+    ] = Field(default_factory=list, max_length=6)
     language: str = Field(default="en", min_length=2, max_length=10)
     #: Specific character / person / subject the user cares about.
     subject: str = ""
@@ -138,6 +141,8 @@ class ShortRequirements(BaseModel):
     production_style: str = ""
     series_badge: str = ""
     series_context: SeriesContext | None = None
+    transition_selection: list[str] | None = Field(default=None, min_length=1, max_length=39)
+    effect_selection: list[str] | None = Field(default=None, min_length=1, max_length=10)
     #: Things the user explicitly does not want (e.g. "long exposition").
     exclude: list[str] = Field(default_factory=list, max_length=20)
     #: Relative signal weights for deterministic candidate scoring. The

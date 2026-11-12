@@ -9,6 +9,7 @@ callers report the shortage explicitly (never pad the list).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +31,7 @@ class RankingResult:
 def rank_candidates(
     candidates: list[Candidate],
     requested_count: int,
+    moment_types: Sequence[str] | None = None,
 ) -> RankingResult:
     """Assign ranks 1..N over scoreable candidates; select top-N.
 
@@ -45,9 +47,19 @@ def rank_candidates(
         c for c in candidates
         if c.final_score is None and c.status != "duplicate"
     ]
+    def matches(c: Candidate) -> bool:
+        evaluation = c.ai_evaluation or {}
+        evidence = evaluation.get("type_evidence") or {}
+        scores = evaluation.get("content_type_scores") or {}
+        return any(
+            isinstance(evidence.get(kind), str) and bool(evidence[kind].strip())
+            and isinstance(scores.get(kind), (int, float)) and scores[kind] >= 0.7
+            for kind in moment_types or []
+        )
+
     ordered = sorted(
         scoreable,
-        key=lambda c: (-c.final_score, c.start_s, c.candidate_id),  # type: ignore[operator]
+        key=lambda c: (not matches(c), -c.final_score, c.start_s, c.candidate_id),  # type: ignore[operator]
     )
     for pos, c in enumerate(ordered, start=1):
         c.rank = pos
@@ -68,6 +80,6 @@ def rank_candidates(
         result.reported_shortage = True
     result.details = {
         "unranked_no_evaluation": [c.candidate_id for c in unranked],
-        "tie_break_rule": "final_score desc, start_s asc, candidate_id asc",
+        "tie_break_rule": "selected type match, final_score desc, start_s asc, candidate_id asc",
     }
     return result

@@ -1037,6 +1037,12 @@ def _candidate_response(c: Candidate) -> CandidateResponse:
 def start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
     """Create + enqueue a candidate run. Requires completed analysis."""
     assert _db is not None and _queue is not None
+    with _db.transaction():
+        return _start_candidate_run(body)
+
+
+def _start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
+    assert _db is not None and _queue is not None
     src = SourceVideoRepository(_db).get(body.source_id)
     if src is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
@@ -1064,6 +1070,11 @@ def start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=json.loads(exc.json())
         ) from exc
+
+    if req.transition_selection is not None or req.effect_selection is not None:
+        _merge_generation({}, GenerationConfig(
+            transition_selection=req.transition_selection, effect_selection=req.effect_selection,
+        ))
 
     runs = CandidateRunRepository(_db)
     # Idempotent join: an unfinished run with the same fingerprint continues.
@@ -1485,6 +1496,22 @@ def _merge_generation(
     assert _settings is not None
     if config is None:
         return dict(base_requirements)
+    if config.transition_selection is not None or config.effect_selection is not None:
+        from ..db.repos import TransitionAssetRepository
+        from ..transitions.planner import BUILTIN_TRANSITIONS
+
+        assert _db is not None
+        assets = TransitionAssetRepository(_db)
+        for transition_id in config.transition_selection or []:
+            asset = assets.get(transition_id) if transition_id not in BUILTIN_TRANSITIONS else None
+            if transition_id not in BUILTIN_TRANSITIONS and (
+                asset is None or not Path(asset.storage_path).is_file()
+            ):
+                raise HTTPException(status_code=422, detail=f"Unknown transition: {transition_id}")
+        for effect_id in config.effect_selection or []:
+            asset = assets.get(effect_id)
+            if asset is None or not Path(asset.storage_path).is_file():
+                raise HTTPException(status_code=422, detail=f"Unknown effect: {effect_id}")
     try:
         # Exercises voice/preset resolution (raises GenerationConfigError
         # for unknown ids) without keeping the derived copy.
@@ -2371,11 +2398,16 @@ def short_media_video(short_id: str, download: bool = False) -> FileResponse:
 
 
 @_shorts.get("/{short_id}/media/thumbnail")
-def short_media_thumbnail(short_id: str) -> FileResponse:
-    """The thumbnail JPEG for the review UI."""
+def short_media_thumbnail(short_id: str, download: bool = False) -> FileResponse:
+    """The thumbnail JPEG for preview or path-confined download."""
     short = _load_short(short_id)
     thumb = (short.get("meta") or {}).get("thumbnail") or {}
-    return _media_file(short, thumb.get("path"), "image/jpeg")
+    return _media_file(
+        short,
+        thumb.get("path"),
+        "image/jpeg",
+        download_name=f"short-{short_id}-thumbnail.jpg" if download else None,
+    )
 
 
 # Wire sub-routers into main
@@ -2392,12 +2424,14 @@ router.include_router(_shorts)
 from . import (  # noqa: F401, E402
     batch_routes,  # noqa: F401, E402
     openshorts_routes,
+    transition_routes,
 )
 
 router.include_router(openshorts_routes._os)
 router.include_router(openshorts_routes._os_jobs)
 router.include_router(openshorts_routes._os_projects)
 router.include_router(batch_routes.router)
+router.include_router(transition_routes.router)
 
 # Phase 12: VLM semantic understanding
 from . import vlm_routes  # noqa: F401, E402

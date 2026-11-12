@@ -1,5 +1,33 @@
 # Provenance Specification
 
+## Local Mixkit starter overlays (2026-11-05)
+
+The creator approved these two clips for this local installation. They were
+downloaded using Mixkit's normal download controls; their individual pages
+label them as Mixkit Stock Video Free License for commercial or personal use.
+Mixkit's [user terms](https://mixkit.co/terms/) also restrict making items
+available to third parties as a stock/inventory collection. These converted
+assets are stored in the local media library and are not bundled with this repo.
+
+| Library ID | Source | Creator | Derived SHA-256 |
+| --- | --- | --- | --- |
+| `starter_mixkit_487` | [Black and white ink underwater](https://mixkit.co/free-stock-video/black-and-white-ink-underwater-487/) | franklandgrave | `a20020252cec08929c8e8e2adcb1bc668e799ae5abce3a1fbc5806da5ff0a917` |
+| `starter_mixkit_508` | [White and black ink underwater](https://mixkit.co/free-stock-video/white-and-black-ink-underwater-508/) | franklandgrave | `c9c7b36d7cb2ae63a2c1b43e28b8870d9d1201c148dd35e69a6989deb56c97ac` |
+
+Each derivative is a 2.5-second excerpt starting at 2 seconds, scaled to 540px
+wide, with near-white keyed transparent and encoded VP9 WebM. They are
+opt-in: automatic default transition selection excludes `starter_` assets.
+
+## Motion-aware transition provenance (2026-10-26)
+
+Each selected boundary records index, allowlisted transition, category, score,
+reason, evidence source (`vlm-action` or `local-motion-purpose`) and optional
+uploaded asset ID. These decisions enter both render metadata and fingerprint.
+Uploaded assets record server-generated ID/name, category, dimensions, duration,
+codec, alpha pixel format, byte size, SHA-256 and creation time. Files are never
+downloaded automatically from third parties; built-ins are native FFmpeg xfade
+effects and custom files are supplied under the creator's lawful-use assertion.
+
 Every generated Short must have a traceable provenance record.
 
 Minimum chain:
@@ -169,10 +197,12 @@ shorts.meta_json.captions: {enabled, source, caption_count,
 rendered MP4 (Phase 4/5) + optional Phase 5 VisionAnalysis
   ↓ select_thumbnail_timestamp (visual-peak → narration-hook → midpoint;
      evidence recorded, never AI-chosen)
-thumbnail JPEG written to renders/ (FFmpeg argv, validated JPEG)
+  ↓ frame mode: one FFmpeg-extracted frame
+    designed mode: hero + two nearby frames + bounded editorial/narration hook copy
+thumbnail JPEG written to renders/ (local OpenCV composition, validated JPEG)
   ↓
-shorts.meta_json.thumbnail: {generated, path, strategy, width, height,
-  selection_evidence}
+shorts.meta_json.thumbnail: {generated, path, strategy, style, title,
+  title_source, support_timestamps_s, width, height, selection_evidence}
 ```
 
 - `word_timing_derived` records whether word timings came from
@@ -184,8 +214,10 @@ shorts.meta_json.thumbnail: {generated, path, strategy, width, height,
 - Thumbnail strategy is recorded with its evidence (frame id + area ratio
   for visual-peak; segment id + window for narration-hook) so "why this
   frame" is answerable from metadata alone without re-running selection.
-- No AI picks caption timestamps or thumbnail frames. No AI-generated text
-  or imagery is ever composited into a thumbnail.
+- No AI picks caption timestamps or thumbnail frames. Narration can have AI
+  provenance, but thumbnail copy is bounded text from its validated hook; no
+  image model generates or alters thumbnail imagery. Font families and title
+  source are fingerprinted and recorded with the artifact.
 
 ## Implemented chain (Phase 7, 2026-10-29) — review decision + versions
 

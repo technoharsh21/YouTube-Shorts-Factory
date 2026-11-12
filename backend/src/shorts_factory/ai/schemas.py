@@ -41,6 +41,7 @@ class AIEvaluation(BaseModel):
     #: Content-type slugs → score. Keys outside the requested set are kept
     #: (extensibility) but validated as 0..1.
     content_type_scores: dict[str, float] = Field(default_factory=dict)
+    type_evidence: dict[str, str] = Field(default_factory=dict)
     hook_strength: float | None = None
     #: ALWAYS null in Phase 3 unless a visual model is configured —
     #: recorded as a limitation, never invented (spec §12).

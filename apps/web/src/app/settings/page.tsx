@@ -726,6 +726,139 @@ function ChannelBrandingCard() {
   );
 }
 
+type TransitionAsset = {
+  id: string;
+  name: string;
+  category: 'action' | 'soft' | 'neutral';
+  file_url: string;
+  duration_s: number;
+  width: number;
+  height: number;
+  file_size_bytes: number;
+};
+
+type TransitionLibrary = {
+  enabled: boolean;
+  intensity: string;
+  builtins: Array<{ id: string; name: string }>;
+  assets: TransitionAsset[];
+};
+
+function TransitionLibraryCard() {
+  const library = useApi<TransitionLibrary>('/transitions');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState<TransitionAsset['category']>('neutral');
+  const [licensed, setLicensed] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || !licensed) return;
+    setUploading(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      body.append('name', name.trim() || file.name.replace(/\.[^.]+$/, ''));
+      body.append('category', category);
+      const response = await fetch(`${API_URL}/transitions/upload`, { method: 'POST', body });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        throw new Error(failure.detail || 'Transition upload failed');
+      }
+      setMessage(`${file.name} added to the global transition library.`);
+      setName('');
+      void library.refresh();
+    } catch (uploadError: unknown) {
+      setError(uploadError instanceof Error ? uploadError.message : 'Transition upload failed');
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  const remove = async (asset: TransitionAsset) => {
+    setError(null);
+    setMessage(null);
+    try {
+      await api(`/transitions/${asset.id}`, { method: 'DELETE' });
+      setMessage(`${asset.name} deleted.`);
+      void library.refresh();
+    } catch (deleteError: unknown) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Delete failed');
+    }
+  };
+
+  return (
+    <Card title="Motion-Aware Transitions">
+      <p className="muted" style={{ marginTop: 0 }}>
+        Balanced mode uses scene purpose, local motion, and available VLM action evidence to place
+        transitions at meaningful cuts. This improves pacing only; it does not bypass Content ID.
+      </p>
+      <p style={{ fontSize: 12 }}>
+        Built in: {(library.data?.builtins ?? []).map((item) => item.name).join(', ') || 'Loading…'} ·{' '}
+        Mode: <strong>{library.data?.intensity ?? 'balanced'}</strong>
+      </p>
+      {error ? <ErrorState error={{ message: error }} /> : null}
+      {message ? <p style={{ color: '#22c55e', fontSize: 12 }}>{message}</p> : null}
+
+      <div className="btn-row" style={{ alignItems: 'end', flexWrap: 'wrap', marginBottom: 16 }}>
+        <label style={{ minWidth: 180 }}>
+          <span className="label">Display name</span>
+          <input value={name} onChange={(event) => setName(event.target.value)} maxLength={100} />
+        </label>
+        <label>
+          <span className="label">Best for</span>
+          <select value={category} onChange={(event) => setCategory(event.target.value as TransitionAsset['category'])}>
+            <option value="action">Action / high motion</option>
+            <option value="soft">Soft / emotional</option>
+            <option value="neutral">Neutral reveal</option>
+          </select>
+        </label>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".webm,.mov,video/webm,video/quicktime"
+          onChange={(event) => void upload(event)}
+          style={{ display: 'none' }}
+        />
+        <ActionButton onClick={() => inputRef.current?.click()} disabled={!licensed || uploading}>
+          {uploading ? 'Uploading…' : 'Upload Transition'}
+        </ActionButton>
+      </div>
+      <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, marginBottom: 16 }}>
+        <input type="checkbox" checked={licensed} onChange={(event) => setLicensed(event.target.checked)} />
+        <span>I own or have permission to use this transition asset.</span>
+      </label>
+      <p className="hint">
+        Upload a transparent WEBM or MOV, no longer than 3 seconds and under 50 MB. Opaque or
+        unreadable files are rejected. Built-in transitions require no downloaded asset.
+      </p>
+
+      {(library.data?.assets ?? []).length ? (
+        <table>
+          <thead><tr><th>Preview</th><th>Name</th><th>Category</th><th>Details</th><th /></tr></thead>
+          <tbody>
+            {library.data?.assets.map((asset) => (
+              <tr key={asset.id}>
+                <td><video muted loop controls width={90} src={`${API_URL}${asset.file_url}`} /></td>
+                <td>{asset.name}</td>
+                <td><Badge status="READY" label={asset.category} /></td>
+                <td className="mono">{asset.width}×{asset.height} · {asset.duration_s}s · {fmtBytes(asset.file_size_bytes)}</td>
+                <td><ActionButton variant="danger" onClick={() => void remove(asset)}>Delete</ActionButton></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : <p className="muted">No custom transition overlays uploaded. Built-ins remain active.</p>}
+    </Card>
+  );
+}
+
 /* ── page ──────────────────────────────────────────────────────────────── */
 
 export default function SettingsPage() {
@@ -755,6 +888,10 @@ export default function SettingsPage() {
 
       <div style={{ marginBottom: 24 }}>
         <ChannelBrandingCard />
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <TransitionLibraryCard />
       </div>
 
       <StorageManagerCard

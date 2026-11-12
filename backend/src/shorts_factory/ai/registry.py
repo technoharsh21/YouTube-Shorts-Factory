@@ -89,7 +89,7 @@ def load_prompt(relative_path: str) -> PromptSpec:
 
 
 #: The prompt used by the Phase 3 evaluation stage.
-EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v2.md"
+EVALUATE_PROMPT_PATH = "moment-selection/evaluate-v3.md"
 NARRATE_PROMPT_PATH = "moment-narration/generate-v3.md"
 VIRAL_HOOK_PROMPT_PATH = "moment-narration/viral-hook-v2.md"
 EPISODIC_SERIES_PROMPT_PATH = "moment-narration/episodic-series-v2.md"

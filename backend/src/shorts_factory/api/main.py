@@ -94,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .product_routes import init_product_routes
         from .storage_routes import init_storage_routes
         from .template_routes import init_template_routes
+        from .transition_routes import init_transition_routes
         from .vlm_routes import init_vlm_routes
         init_vlm_routes(db, settings)
         init_ai_routes(settings, db)
@@ -101,6 +102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_autopilot_service(db, queue, settings, storage)
         init_storage_routes(db, storage, settings)
         init_template_routes(db, storage, settings)
+        init_transition_routes(db, storage, settings)
         init_branding_routes(db, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
