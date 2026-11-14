@@ -15,6 +15,7 @@ never the first to reject malformed metadata (spec §11).
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -30,6 +31,19 @@ MAX_TAG_LEN = 30
 MAX_TAGS_COMBINED_LEN = 299
 
 PrivacyStatus = Literal["public", "unlisted", "private"]
+
+
+def style_generated_title(raw_title: str) -> str:
+    """Apply the channel's generated-title suffix within YouTube's limit."""
+    title = " ".join(raw_title.split()).strip()
+    title = re.sub(r"(?i)\s*#(?:shorts|viral)\b", "", title).strip()
+    if not re.search(r"[\U00010000-\U0010ffff]", title):
+        title = f"{title} 🗿🔥"
+    suffix = " #shorts #viral"
+    budget = MAX_TITLE_LEN - len(suffix)
+    if len(title) > budget:
+        title = title[:budget].rstrip(" -_|,.;:")
+    return f"{title}{suffix}"
 
 
 class UploadMetadata(BaseModel):

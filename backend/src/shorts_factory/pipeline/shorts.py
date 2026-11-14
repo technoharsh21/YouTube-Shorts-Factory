@@ -63,7 +63,7 @@ from ..subtitles.model import CaptionError
 from ..subtitles.service import captions_meta, ensure_captions
 from ..thumbnails.extract import ThumbnailError
 from ..thumbnails.service import ensure_thumbnail, thumbnail_meta
-from ..tts.engine import TTSConfig, make_tts
+from ..tts.engine import TTSConfig, make_tts, script_tts_fingerprint
 from ..vision.model import ReframingPlan
 
 log = get_logger("pipeline.shorts")
@@ -182,6 +182,28 @@ def _candidate(candidate_id: str, deps: ShortDeps) -> Candidate:
     if c is None:
         raise ValueError(f"candidate {candidate_id} not found")
     return c
+
+
+def _short_candidate(short: dict[str, Any], deps: ShortDeps) -> Candidate:
+    candidate = _candidate(short["candidate_id"], deps)
+    return _apply_boundary_refinement(candidate, short)
+
+
+def _apply_boundary_refinement(candidate: Candidate, short: dict[str, Any]) -> Candidate:
+    refinement = (short.get("meta") or {}).get("boundary_refinement") or {}
+    if (refinement.get("status") != "refined"
+            or refinement.get("candidate_id") != candidate.candidate_id):
+        return candidate
+    try:
+        values = candidate.model_dump()
+        values.update({
+            "start_s": refinement["start_s"], "end_s": refinement["end_s"],
+            "duration_s": refinement["end_s"] - refinement["start_s"],
+            "transcript_segment_ids": refinement["segment_ids"], "text": refinement["text"],
+        })
+        return Candidate.model_validate(values)
+    except (KeyError, TypeError, ValueError):
+        return candidate
 
 
 def _requirements(short: dict[str, Any], deps: ShortDeps) -> ShortRequirements:
@@ -423,8 +445,58 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         _chain(queue, short, "direct")
         return
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     reqs = _requirements(short, deps)
+
+    if (candidate.generation_method != "visual_window"
+            and reqs.narration_preference == "original_audio"
+            and "boundary_refinement" not in (short.get("meta") or {})):
+        from ..candidates.refinement import suggest_refinement
+        from ..media.transcript import TranscriptDocument
+
+        refinement: dict[str, Any] = {
+            "status": "fallback", "reason": "transcript or provider unavailable",
+        }
+        transcript_path = _artifact_for(short["source_id"], "transcript", deps)
+        if transcript_path and deps.settings.ai_provider not in ("", "none"):
+            try:
+                transcript = TranscriptDocument.model_validate_json(transcript_path.read_text())
+                provider = make_provider(
+                    deps.settings.ai_provider, model=deps.settings.ai_model,
+                    base_url=deps.settings.ai_base_url,
+                    api_key=(deps.settings.ai_api_key.get_secret_value()
+                             if deps.settings.ai_api_key else None),
+                )
+                if provider is not None:
+                    refinement = suggest_refinement(transcript, candidate, reqs, provider)
+                    if refinement.get("status") == "refined":
+                        from ..candidates.dedup import (
+                            candidate_overlaps_scene,
+                            get_existing_scene_ranges,
+                        )
+
+                        existing = get_existing_scene_ranges(
+                            deps.candidates._db, source_id=short["source_id"],
+                            source_sha256=candidate.source_sha256, exclude_short_id=short["id"],
+                        )
+                        for scene in existing:
+                            before, _ = candidate_overlaps_scene(
+                                candidate.start_s, candidate.end_s, scene.start_s, scene.end_s,
+                            )
+                            after, _ = candidate_overlaps_scene(
+                                refinement["start_s"], refinement["end_s"],
+                                scene.start_s, scene.end_s,
+                            )
+                            if after and not before:
+                                refinement = {
+                                    "status": "fallback", "reason": "new duplicate overlap",
+                                }
+                                break
+            except Exception:  # noqa: BLE001 - preserve original candidate on failure
+                refinement = {"status": "fallback", "reason": "refinement unavailable"}
+        deps.shorts.set_stage_output(short["id"], meta={"boundary_refinement": refinement})
+        short = _short(short["id"], deps)
+        candidate = _short_candidate(short, deps)
 
     # Load scenes document for the director
     scenes = None
@@ -446,7 +518,8 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     origin = "default"
     director_note = ""
 
-    if deps.settings.ai_director_enabled and deps.settings.ai_provider not in ("none", ""):
+    if (candidate.generation_method != "visual_window" and deps.settings.ai_director_enabled
+            and deps.settings.ai_provider not in ("none", "")):
         # Same router as every other AI stage — routing, fallback chain,
         # health and provenance are not re-implemented here.
         router = None
@@ -548,10 +621,13 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if short["status"] in ("failed", "cancelled"):
         raise ValueError(f"short {short['id']} in terminal state {short['status']}")
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     reqs = _requirements(short, deps)
 
     outcome_attempts = 0
+    if (candidate.generation_method == "visual_window"
+            and reqs.narration_preference != "original_audio"):
+        raise ValueError("visual-only candidates require original audio; no narration evidence")
     if reqs.narration_preference == "original_audio":
         script = disabled_narration(candidate, reqs)
     else:
@@ -669,7 +745,8 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if short["status"] in ("failed", "cancelled"):
         raise ValueError(f"short {short['id']} in terminal state {short['status']}")
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
+    reqs = _requirements(short, deps)
     script_dict = short.get("narration")
 
     if script_dict is None:
@@ -691,6 +768,11 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         candidate.generation_method == "episode_recap"
         or gen_cfg.get("preset") in ("episode_recap", "anime_recap")
         or gen_cfg.get("production_style") in ("anime_recap", "story_explainer")
+    )
+    is_viral_hook = (
+        reqs.tone == "viral_hook"
+        or gen_cfg.get("preset") == "viral_hook"
+        or gen_cfg.get("production_style") in ("viral_hook", "viral")
     )
     words_per_minute = deps.settings.narration_words_per_minute
     max_words_per_minute = deps.settings.narration_max_words_per_minute
@@ -723,7 +805,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     timing_meta: dict[str, Any] = {"timing_wpm": timed.words_per_minute}
     short.get("meta") or {}
-    if is_recap:
+    if is_recap or is_viral_hook:
         from ..director.semantic_matcher import build_semantic_recap_director_plan
         from ..media.scenes import ScenesDocument
         from ..media.transcript import TranscriptDocument
@@ -804,7 +886,7 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                         job_id=job.id,
                     )
             except Exception as exc:
-                log.warning("recap scene index unavailable (%s)", type(exc).__name__)
+                log.warning("narration scene index unavailable (%s)", type(exc).__name__)
 
         try:
             plan = build_semantic_recap_director_plan(
@@ -818,8 +900,8 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             )
             timing_meta["director_plan"] = plan.model_dump(mode="json")
         except Exception as exc:
-            log.warning("semantic recap director plan failed: %s", exc)
-            if candidate.generation_config.get("timeline_cuts"):
+            log.warning("narration-aligned director plan failed: %s", exc)
+            if is_recap and candidate.generation_config.get("timeline_cuts"):
                 error = "recap cannot honor the excluded source intervals"
                 deps.shorts.set_status(short["id"], "failed", error)
                 queue.complete(job.id, {"status": "failed", "error": error})
@@ -878,7 +960,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         return
 
     tts_adapter = make_tts(deps.settings.tts_provider)
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     short_meta = short.get("meta") or {}
     gen_cfg = _generation_config(short)
     is_recap = (
@@ -894,10 +976,10 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         in ("viral_hook", "viral", "hook")
     )
     if is_recap:
-        eff_length_scale = 0.95
+        eff_length_scale = deps.settings.piper_length_scale if gen_cfg.get("speech_rate") else 0.95
         eff_sentence_silence = 0.12
     elif is_viral_hook:
-        eff_length_scale = 0.95
+        eff_length_scale = deps.settings.piper_length_scale if gen_cfg.get("speech_rate") else 0.95
         eff_sentence_silence = 0.10
     else:
         eff_length_scale = deps.settings.piper_length_scale
@@ -911,7 +993,18 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         length_scale=eff_length_scale,
         sentence_silence=eff_sentence_silence,
     )
-    fp = cfg.fingerprint(script.full_text)
+    from ..generation import generation_from_requirements
+    from ..tts.pronunciation import speech_script
+
+    generation = generation_from_requirements(short.get("requirements"))
+    try:
+        rules = (generation.pronunciation_rules or {}) if generation else {}
+        spoken_script = speech_script(script, rules)
+    except ValueError as exc:
+        deps.shorts.set_status(short["id"], "failed", f"TTS pronunciation: {exc}")
+        queue.complete(job.id, {"status": "failed", "error": "invalid pronunciation output"})
+        return
+    fp = script_tts_fingerprint(cfg, spoken_script)
 
     # Reuse: check artifact meta fingerprint matches.
     existing_art = _artifact_for(short["source_id"], ARTIFACT_KIND["tts"], deps, fingerprint=fp)
@@ -934,7 +1027,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     from ..tts.engine import synthesize_script
 
     try:
-        synthesize_script(tts_adapter, script, wav_path, cfg)
+        synthesize_script(tts_adapter, spoken_script, wav_path, cfg)
     except Exception as exc:
         deps.shorts.set_status(short["id"], "failed", f"TTS: {exc}")
         queue.complete(job.id, {"status": "failed", "error": str(exc)})
@@ -983,7 +1076,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         raise ValueError(f"short {short['id']} in terminal state {short['status']}")
 
     source = _source(short["source_id"], deps)
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
 
     script_dict = short.get("narration")
     script = NarrationScript.model_validate(script_dict) if script_dict else None
@@ -1039,22 +1132,33 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     candidate_dict = candidate.model_dump(mode="json") if hasattr(candidate, "model_dump") else {}
     auto_bgm = "auto" if (is_original_voice and _has_audio(source)) else None
-    resolved_path, _ = resolve_bgm_track(
+    if bgm_spec and not Path(bgm_spec).is_absolute() and (paths.root / bgm_spec).is_file():
+        bgm_spec = str(paths.root / bgm_spec)
+    resolved_path, bgm_track_info = resolve_bgm_track(
         bgm_spec if bgm_spec else auto_bgm,
         tone=gen_cfg.get("tone") or req_dict.get("tone"),
         candidate_data=candidate_dict,
     )
     if resolved_path and resolved_path.is_file():
         bgm_wav = resolved_path
+        if bgm_track_info is not None:
+            deps.shorts.set_stage_output(short["id"], meta={"music_credit": {
+                "track_id": bgm_track_info.id, "title": bgm_track_info.title,
+                "license": bgm_track_info.license, "attribution": bgm_track_info.attribution,
+            }})
+    elif bgm_spec == "auto" or (not bgm_spec and auto_bgm):
+        deps.shorts.set_stage_output(short["id"], meta={
+            "music_status": "No suitable music was available; continuing without music.",
+        })
     elif bgm_spec:
         candidate_bgm = Path(bgm_spec)
         if not candidate_bgm.is_absolute():
             candidate_bgm = paths.root / candidate_bgm
         if candidate_bgm.is_file():
             bgm_wav = candidate_bgm
-    elif (paths.root / "bgm.wav").is_file():
+    elif not auto_bgm and (paths.root / "bgm.wav").is_file():
         bgm_wav = paths.root / "bgm.wav"
-    elif (paths.root / "music" / "bgm.wav").is_file():
+    elif not auto_bgm and (paths.root / "music" / "bgm.wav").is_file():
         bgm_wav = paths.root / "music" / "bgm.wav"
 
     bgm_vol = float(
@@ -1079,7 +1183,7 @@ def _h_compose(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         source_volume=source_vol,
         narration_volume=narration_vol,
         bgm_volume=bgm_vol,
-        ducking=profile.audio_mix.ducking
+        ducking=(profile.audio_mix.ducking or (bgm_wav is not None and bgm_vol > 0.0))
         if (source_vol > 0.0 or (bgm_wav is not None and bgm_vol > 0.0))
         else False,
         ducking_threshold=0.06 if is_dramatic else 0.08,
@@ -1209,7 +1313,7 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         deps.shorts.set_status(short["id"], "failed", f"caption: {reason}")
         queue.complete(job.id, {"status": "failed", "error": reason})
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     script_dict = short.get("narration")
     script = NarrationScript.model_validate(script_dict) if script_dict else None
 
@@ -1249,20 +1353,28 @@ def _h_caption(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         from ..media.transcript import TranscriptDocument
 
         art = deps.artifacts.latest_for_source(short["source_id"], "transcript")
-        if art is None or not art.storage_path or not Path(art.storage_path).is_file():
+        if (candidate.generation_method == "visual_window" and art is not None
+                and art.meta.get("skip_reason") == "no audio"):
+            transcript = TranscriptDocument(
+                source_sha256=candidate.source_sha256, source_duration_s=candidate.end_s,
+                created_at=datetime.now(UTC), skipped=True, skip_reason="no audio", segments=[],
+            )
+            timing_fp = stable_fingerprint({"source": candidate.source_sha256, "silent": True})
+        elif art is None or not art.storage_path or not Path(art.storage_path).is_file():
             fail(
                 "caption source is 'source' but the source has no "
                 "transcript artifact — run source analysis first"
             )
             return
-        try:
-            transcript = TranscriptDocument.model_validate_json(
-                Path(art.storage_path).read_text(encoding="utf-8")
-            )
-        except Exception as exc:  # noqa: BLE001 — corrupt transcript artifact
-            fail(f"transcript artifact unreadable: {exc}")
-            return
-        timing_fp = str(art.meta.get("fingerprint") or sha256_file(Path(art.storage_path)))
+        else:
+            try:
+                transcript = TranscriptDocument.model_validate_json(
+                    Path(art.storage_path).read_text(encoding="utf-8")
+                )
+            except Exception as exc:  # noqa: BLE001 — corrupt transcript artifact
+                fail(f"transcript artifact unreadable: {exc}")
+                return
+            timing_fp = str(art.meta.get("fingerprint") or sha256_file(Path(art.storage_path)))
 
     paths = deps.storage.project_paths(short["project_id"])
     eff_duration_s = _get_effective_recap_duration(short, candidate, deps)
@@ -1416,7 +1528,7 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         queue.fail(job.id, "thumbnail: rendered output missing")
         return
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     meta = short.get("meta") or {}
     validation = meta.get("validation") or {}
     duration_s = float(validation.get("duration_s") or candidate.duration_s)
@@ -1646,7 +1758,7 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         raise ValueError(f"short {short['id']} in terminal state {short['status']}")
 
     source = _source(short["source_id"], deps)
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
 
     # Locate composed mix WAV.
     mix_wav: Path | None = None
@@ -1778,15 +1890,19 @@ def _h_render(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                                         scene.action_intensity for scene in matching)
                     except (OSError, ValueError):
                         action_scores = [None] * (len(shot_specs) - 1)
-                assets = TransitionAssetRepository(deps.db).list() if deps.db is not None else []
-                assets = [asset for asset in assets if Path(asset.storage_path).is_file()]
+                transition_assets = (
+                    TransitionAssetRepository(deps.db).list() if deps.db is not None else []
+                )
+                transition_assets = [
+                    asset for asset in transition_assets if Path(asset.storage_path).is_file()
+                ]
                 selected_styles = _generation_config(short).get("transition_selection")
                 shot_specs, decisions = assign_transitions(
                     shot_specs,
                     intensity=deps.settings.transition_intensity,
                     motion_score=motion_score,
                     boundary_action_scores=action_scores,
-                    assets=assets,
+                    assets=transition_assets,
                     selected=selected_styles,
                 )
                 if selected_styles and decisions:
@@ -2238,7 +2354,7 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     if short["status"] == "rendering":
         deps.shorts.set_status(short["id"], "validating")
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
 
     if not short.get("output_path"):
         deps.shorts.set_status(short["id"], "failed", "no output path from render")
@@ -2350,7 +2466,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     )
     narration_text = str(narration.get("full_text") or meta.get("script") or "").strip()
 
-    candidate = _candidate(short["candidate_id"], deps)
+    candidate = _short_candidate(short, deps)
     transcript_text = str(candidate.text or "").strip()
 
     # For original-audio shorts without synthetic narration voiceover,

@@ -28,7 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .candidates.requirements import SeriesContext, TimelineCut
 
@@ -94,6 +94,7 @@ class GenerationConfig(BaseModel):
     #: "en_US-ryan-high"). Resolved against the voices directory at the API
     #: boundary — unknown voices are a 422, never a silent fallback.
     narration_voice: str | None = None
+    pronunciation_rules: dict[str, str] | None = Field(default=None, max_length=20)
     #: Language the narration script (and therefore the burned captions)
     #: must be written in — e.g. "en", "hi". Merged into the short's stored
     #: ``requirements.language``, which the narration + director prompts
@@ -164,6 +165,23 @@ class GenerationConfig(BaseModel):
     contrast: float | None = Field(default=None, ge=0.5, le=2.0)
     #: Custom saturation multiplier (default 1.05 when color grade enabled).
     saturation: float | None = Field(default=None, ge=0.5, le=2.0)
+
+    @field_validator("pronunciation_rules")
+    @classmethod
+    def _pronunciation_rules(cls, rules: dict[str, str] | None) -> dict[str, str] | None:
+        if rules is None:
+            return None
+        normalized: dict[str, str] = {}
+        for name, spoken in rules.items():
+            name, spoken = name.strip(), spoken.strip()
+            if (not name or not spoken or len(name) > 80 or len(spoken) > 80
+                    or any(ord(char) < 32 for char in name + spoken)):
+                raise ValueError(
+                    "pronunciation names and spellings must be 1–80 printable characters")
+            if any(existing.casefold() == name.casefold() for existing in normalized):
+                raise ValueError("duplicate pronunciation name")
+            normalized[name] = spoken
+        return normalized
 
     @model_validator(mode="after")
     def _coherent(self) -> GenerationConfig:

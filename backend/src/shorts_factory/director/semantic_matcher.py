@@ -193,17 +193,17 @@ def build_semantic_recap_director_plan(
                     remaining.append((cut.end_s, right))
         allowed_ranges = remaining
 
-    total_duration_s = sum(
-        max(
-            1.0,
-            (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0))
-            - (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0)),
+    segment_durations: list[float] = []
+    for i, seg in enumerate(segments):
+        start_s = seg.relative_start_s
+        end_s = (
+            segments[i + 1].relative_start_s
+            if i + 1 < len(segments)
+            else seg.relative_end_s
         )
-        if (getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0))
-        > (getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0))
-        else 5.0
-        for seg in segments
-    )
+        fallback_s = candidate.duration_s / len(segments)
+        segment_durations.append(round(max(1.0, end_s - start_s or fallback_s), 3))
+    total_duration_s = sum(segment_durations)
 
     t_segs = (
         [
@@ -226,12 +226,7 @@ def build_semantic_recap_director_plan(
     num_segs = len(segments)
 
     for i, seg in enumerate(segments):
-        st_s = getattr(seg, "relative_start_s", 0.0) or getattr(seg, "start_s", 0.0)
-        en_s = getattr(seg, "relative_end_s", 0.0) or getattr(seg, "end_s", 0.0)
-        shot_dur = (
-            round(en_s - st_s, 3) if en_s > st_s else round(candidate.duration_s / num_segs, 3)
-        )
-        shot_dur = max(2.0, shot_dur)
+        shot_dur = segment_durations[i]
         eligible = [(left, right) for left, right in allowed_ranges
                     if right - left >= shot_dur]
         if not eligible:

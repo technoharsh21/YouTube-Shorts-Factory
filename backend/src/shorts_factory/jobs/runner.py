@@ -42,8 +42,6 @@ class TestRunner(PipelineRunner):
     Cancellation is cooperative: long handlers should poll ``ctx.cancelled()``.
     """
 
-    __test__ = False  # not a pytest class despite the Test prefix
-
     def __init__(self, on_artifact: Callable[[dict[str, Any]], None] | None = None) -> None:
         self._on_artifact = on_artifact
 

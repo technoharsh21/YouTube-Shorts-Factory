@@ -10,12 +10,13 @@ as a failed job, never as fabricated placeholder text.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from ..youtube.model import style_generated_title
 from .providers import LLMProvider, ProviderError
 from .registry import METADATA_PROMPT_PATH, PromptSpec, load_prompt
 from .schemas import extract_json_object
@@ -83,21 +84,7 @@ def _clean_description(desc: str) -> str:
 
 def clamp_draft(draft: MetadataDraftModel) -> MetadataDraftModel:
     """Enforce YouTube limits deterministically (never trust the model)."""
-    raw_title = " ".join(draft.title.split()).strip()
-    has_emoji = bool(re.search(r"[\U00010000-\U0010ffff]", raw_title))
-    if not has_emoji:
-        if "#shorts" in raw_title.lower():
-            raw_title = re.sub(r"(?i)\s*#shorts", " 💀 #shorts", raw_title).strip()
-        else:
-            raw_title = f"{raw_title} 💀 #shorts"
-    elif "#shorts" not in raw_title.lower():
-        raw_title = f"{raw_title} #shorts"
-
-    if len(raw_title) > TITLE_MAX:
-        budget = TITLE_MAX - len(" #shorts")
-        raw_title = f"{raw_title[:budget].rstrip()} #shorts"
-
-    title = raw_title[:TITLE_MAX].strip()
+    title = style_generated_title(draft.title)
     description = _clean_description(draft.description)
     return MetadataDraftModel(title=title, description=description,
                               tags=draft.tags)
@@ -163,11 +150,11 @@ def generate_metadata(
 
 
 def draft_to_meta(draft: MetadataDraft, *, at: str) -> dict[str, Any]:
-    """meta-fragment the upload/schedule routes already consume.
+    """Build the metadata fragment consumed by generation and metadata flows.
 
     Keys ``title``/``description``/``tags`` are exactly what
-    ``youtube_routes`` reads for upload defaults; ``metadata`` carries the
-    provenance so the UI can show where the text came from.
+    downstream metadata builders read; ``metadata`` carries the provenance so
+    the UI can show where the text came from.
     """
     return {
         "title": draft.title,

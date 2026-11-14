@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 from ..db.database import Database
 from ..db.repos import ShortRepository, SourceVideoRepository
-from .model import PrivacyStatus, UploadMetadata
+from .model import PrivacyStatus, UploadMetadata, style_generated_title
 
 log = logging.getLogger(__name__)
 
@@ -327,7 +327,7 @@ def clean_headline_snippet(text: str, max_len: int = 50) -> str:
     if len(first) > max_len:
         words = first[:max_len].split()
         first = " ".join(words[:-1]) if len(words) > 1 else first[:max_len]
-    return first.strip(" -_:,;.")
+    return first.strip(" -_:,;")
 
 
 def generate_clean_entertainment_title(
@@ -350,27 +350,14 @@ def generate_clean_entertainment_title(
     series = series_title.strip() or "Entertainment Highlight"
 
     lead_text = clean_headline_snippet(hook or payoff or story_arc, 48)
-    emoji = "💀" if not re.search(r"[\U00010000-\U0010ffff]", lead_text) else ""
-    emoji_str = f" {emoji}" if emoji else ""
-
     if lead_text:
-        cand = f"{badge} {lead_text}{emoji_str} | {series} #shorts"
-        if len(cand) <= 100:
-            return cand
-        cand = f"{lead_text}{emoji_str} | {series} #shorts"
-        if len(cand) <= 100:
-            return cand
-        budget = 100 - len(f"{emoji_str} | {series} #shorts")
-        if budget > 15:
-            return f"{clean_headline_snippet(lead_text, budget)}{emoji_str} | {series} #shorts"
-
-    cand = f"{badge} {series} 💀 #shorts"
-    if len(cand) <= 100:
-        return cand
-    cand = f"{series} 💀 #shorts"
-    if len(cand) <= 100:
-        return cand
-    return f"{series[:80]} 💀 #shorts"
+        title = (
+            lead_text
+            if series.casefold() in lead_text.casefold()
+            else f"{lead_text} | {series}"
+        )
+        return style_generated_title(title)
+    return style_generated_title(f"{badge} {series}")
 
 
 def sanitize_short_title(raw_title: str, series_name: str, badge: str) -> str:
@@ -549,17 +536,7 @@ def build_youtube_upload_metadata(
                 budget = 100 - len(f"{badge} ") - len(" #shorts")
                 final_title = f"{badge} {clean_t[:budget].rstrip()} #shorts"
 
-        # Always enforce #shorts in final auto title within 100 characters
-        if "#shorts" not in final_title.lower():
-            if len(final_title) + len(" #shorts") <= 100:
-                final_title = f"{final_title} #shorts"
-            else:
-                final_title = f"{final_title[:92].rstrip()} #shorts"
-
-        if not re.search(r"[\U00010000-\U0010ffff]", final_title):
-            cand_emoji = re.sub(r"(?i)\s*#shorts", " 💀 #shorts", final_title).strip()
-            if len(cand_emoji) <= 100:
-                final_title = cand_emoji
+        final_title = style_generated_title(final_title)
 
     if override_title is not None and len(override_title.strip()) > 100:
         final_title = override_title.strip()
@@ -575,13 +552,9 @@ def build_youtube_upload_metadata(
                 ).fetchall()
                 existing_set = {r["t"] for r in existing_titles}
                 if final_title.lower().strip() in existing_set:
-                    no_shorts = re.sub(r"(?i)\s*#shorts", "", final_title).strip()
-                    cand_dedup = f"{no_shorts} (Scene Cut) #shorts"
-                    if len(cand_dedup) <= 100:
-                        final_title = cand_dedup
-                    else:
-                        budget = 100 - len(" (Scene Cut) #shorts")
-                        final_title = f"{no_shorts[:budget].rstrip()} (Scene Cut) #shorts"
+                    no_hashtags = re.sub(
+                        r"(?i)\s*#(?:shorts|viral)\b", "", final_title).strip()
+                    final_title = style_generated_title(f"{no_hashtags} (Scene Cut)")
         except Exception:
             pass
 

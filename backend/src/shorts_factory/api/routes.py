@@ -1022,6 +1022,7 @@ def _candidate_response(c: Candidate) -> CandidateResponse:
         transcript_segment_ids=c.transcript_segment_ids,
         scene_ids=c.scene_ids,
         text=c.text,
+        generation_method=c.generation_method,
         status=c.status,
         signals=c.signals.model_dump() if c.signals else None,
         ai_evaluation=c.ai_evaluation,
@@ -1579,16 +1580,7 @@ def _create_short(body: ShortCreate) -> ShortStartResponse:
             "failed",
             "cancelled",
         ):
-            jobs = _queue.latest_jobs_for_source(cand.source_id, list(SHORT_STAGE_ORDER))
-            active = next(
-                (
-                    j
-                    for j in jobs.values()
-                    if j.status.value in ("PENDING", "RUNNING", "RETRYING")
-                    and j.input.get("short_id") == existing["id"]
-                ),
-                None,
-            )
+            active = _queue.active_job_for_short(existing["id"], list(SHORT_STAGE_ORDER))
             if active is not None:
                 return ShortStartResponse(
                     short=_short_response(existing), job=_job_response(active)
@@ -1620,14 +1612,12 @@ def _create_short(body: ShortCreate) -> ShortStartResponse:
             cand.end_s,
             scenes_to_check,
             threshold=0.40,
-            cand_text=getattr(cand, "text", ""),
-            text_threshold=0.50,
         )
         if is_dup and matching_scene is not None and matching_scene.short_id:
             tag = "uploaded video" if matching_scene.is_uploaded else "short"
             detail = (
                 f"Duplicate content rejected: candidate scene "
-                f"[{cand.start_s:.1f}s - {cand.end_s:.1f}s] overlaps/matches "
+                f"[{cand.start_s:.1f}s - {cand.end_s:.1f}s] overlaps "
                 f"{int(metric * 100)}% with existing {tag} {matching_scene.short_id}"
             )
             if matching_scene.title:
@@ -1639,6 +1629,13 @@ def _create_short(body: ShortCreate) -> ShortStartResponse:
         _merge_generation(run["requirements"], body.config, candidate_duration_s=cand.duration_s),
         src,
     )
+    if (cand.generation_method == "visual_window"
+            and requirements.get("narration_preference") != "original_audio"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=("Visual-only candidates require original audio because no narration "
+                    "evidence is available."),
+        )
     short = shorts.create(
         project_id=cand.project_id,
         source_id=cand.source_id,
@@ -1991,15 +1988,13 @@ def approve_short(short_id: str, body: ReviewApproveRequest) -> ReviewResponse:
                 cand.end_s,
                 approved_or_uploaded,
                 threshold=0.40,
-                cand_text=getattr(cand, "text", ""),
-                text_threshold=0.50,
             )
             if is_dup and matching_scene is not None:
                 tag = "uploaded video" if matching_scene.is_uploaded else "approved short"
                 detail = (
                     f"Duplicate content approval blocked: short scene "
                     f"[{cand.start_s:.1f}s - {cand.end_s:.1f}s] "
-                    f"overlaps/matches ({int(metric * 100)}%) with {tag} {matching_scene.short_id}"
+                    f"overlaps ({int(metric * 100)}%) with {tag} {matching_scene.short_id}"
                 )
                 if matching_scene.title:
                     detail += f" ('{matching_scene.title}')"

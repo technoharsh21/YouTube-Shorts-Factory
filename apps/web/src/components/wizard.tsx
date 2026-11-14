@@ -101,6 +101,7 @@ type Candidate = {
   end_s: number;
   duration_s: number;
   text: string;
+  generation_method?: string;
   status: string;
   final_score: number | null;
   rank: number | null;
@@ -117,14 +118,17 @@ const MOMENT_TYPES = [
 ] as const;
 
 function MomentLabels({ candidate }: { candidate: Candidate }) {
+  if (candidate.generation_method === 'visual_window') {
+    return <span className="hint">Visual-only · no transcript · review recommended</span>;
+  }
   const evaluation = candidate.ai_evaluation;
   const stars = candidate.final_score == null ? null : Math.max(1, Math.min(5, Math.round(candidate.final_score * 5)));
   const labels = MOMENT_TYPES.filter(([id]) => (evaluation?.content_type_scores?.[id] ?? 0) >= 0.7 && evaluation?.type_evidence?.[id]);
   return <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
     {stars != null && <span aria-label={`${stars} out of 5 stars`} title="Overall quality">{'★'.repeat(stars)}{'☆'.repeat(5 - stars)}</span>}
     {labels.map(([id, label]) => <Chip key={id}>{label} · {evaluation?.type_evidence_source?.[id] === 'visual_summary' ? 'visual' : 'dialogue'}</Chip>)}
-    {!labels.length && <span className="hint">Type not established</span>}
-    {!evaluation && <span className="hint">AI evaluation unavailable</span>}
+    {evaluation && !labels.length && <span className="hint">Type not established</span>}
+    {!evaluation && <span className="hint">Ranked from available scene signals</span>}
     {evaluation && evaluation.visual_evidence_available === false && <span className="hint">Visual analysis unavailable</span>}
   </span>;
 }
@@ -400,7 +404,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [seriesAntiCopyrightShield, setSeriesAntiCopyrightShield] = useState<boolean>(true);
   const [seriesBgmTrack, setSeriesBgmTrack] = useState<string>('auto');
   const [musicUploading, setMusicUploading] = useState<boolean>(false);
+  const [musicMood, setMusicMood] = useState('suspense');
   const [customMusicList, setCustomMusicList] = useState<Array<{ id: string; title: string }>>([]);
+  const [verifiedMusicList, setVerifiedMusicList] = useState<Array<{ id: string; title: string }>>([]);
   const musicFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [runId, setRunId] = useState<string | null>(null);
@@ -777,6 +783,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
         if (data && Array.isArray(data.custom)) {
           setCustomMusicList(data.custom.map((t: any) => ({ id: t.id, title: t.title })));
         }
+        if (data && Array.isArray(data.curated)) {
+          setVerifiedMusicList(data.curated.filter((t: any) => t.verified));
+        }
       })
       .catch(() => {});
   }, []);
@@ -1009,7 +1018,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
   }
 
-  async function generateSelected() {
+  async function generateSelected(force = false) {
     if (selectedIds.length === 0 || !source) return;
     setError(null);
     setBusy(true);
@@ -1027,7 +1036,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
         };
         const resp = await api<{ short: { id: string } }>('/shorts/', {
           method: 'POST',
-          json: { candidate_id: candidateId, config: cfg },
+          json: { candidate_id: candidateId, config: cfg, force },
         });
         created.push(resp.short.id);
       }
@@ -1038,9 +1047,18 @@ export default function Wizard({ projectId }: { projectId: string }) {
       autoFlow.current = true;
       setPhase('generate');
     } catch (e) {
+      const duplicate = e instanceof ApiError
+        && e.status === 409
+        && e.message.includes('Duplicate content rejected');
       setError({
         message: e instanceof Error ? e.message : String(e),
-        retry: () => void generateSelected(),
+        retry: duplicate
+          ? () => {
+              if (window.confirm('This scene resembles an existing Short. Create it anyway?')) {
+                void generateSelected(true);
+              }
+            }
+          : () => void generateSelected(),
       });
     } finally {
       setBusy(false);
@@ -1092,10 +1110,20 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const handleMusicUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const attribution = window.prompt(
+      'Paste the track credit from YouTube Audio Library or its license (leave blank if none is required):',
+      '',
+    );
+    if (attribution === null) {
+      e.target.value = '';
+      return;
+    }
     try {
       setMusicUploading(true);
       const formData = new FormData();
       formData.append('file', file);
+      formData.append('attribution', attribution);
+      formData.append('mood', musicMood);
       const res = await fetch(`${API_URL}/music/upload`, {
         method: 'POST',
         body: formData,
@@ -1158,7 +1186,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
           source_audio_volume: isOriginalVoice ? 1.0 : (gen.form.source_audio_volume ?? 0.06),
           narration_audio_volume: isOriginalVoice ? 0.0 : (gen.form.narration_audio_volume ?? 1.0),
           bgm_volume: isOriginalVoice ? seriesBgmVolume : (gen.form.bgm_volume ?? 0.12),
-          bgm_track: seriesBgmTrack !== 'auto' ? seriesBgmTrack : undefined,
+          bgm_track: seriesBgmTrack,
           anti_copyright_shield: isOriginalVoice ? seriesAntiCopyrightShield : (gen.form.anti_copyright_shield ?? true),
           watermark_enabled: gen.form.watermark_enabled ?? true,
           watermark_x: gen.form.watermark_x ?? 12,
@@ -1350,6 +1378,18 @@ export default function Wizard({ projectId }: { projectId: string }) {
   /* ── Render ─────────────────────────────────────────────────────────────── */
 
   if (phase === null) return <Loading label="Checking where you left off…" />;
+
+  const visibleTransitionItems = [
+    ...(transitions.data?.builtins ?? []),
+    ...(transitions.data?.assets ?? []).filter((asset) => !/\bink\b/i.test(asset.name)),
+  ];
+  const visibleEffectAssets = (transitions.data?.assets ?? [])
+    .filter((asset) => !/\bink\b/i.test(asset.name));
+  const selectableEffectAssets = visibleEffectAssets.slice(0, 10);
+  const allTransitionsSelected = visibleTransitionItems.length > 0
+    && visibleTransitionItems.every((item) => transitionSelection.includes(item.id));
+  const allEffectsSelected = Boolean(gen.form.zoom_effect && gen.form.color_grade_enabled)
+    && selectableEffectAssets.every((asset) => effectSelection.includes(asset.id));
 
   return (
     <>
@@ -1625,6 +1665,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
               <legend>Transitions</legend>
               <p className="hint">Choose transitions for suitable scene changes. Leave all unchecked for automatic defaults.</p>
               <p className="hint">Built-in previews use the same transitions as the render. Upload a transparent WEBM or MOV (up to 3 seconds) for use as a transition or visual effect.</p>
+              <button type="button" className="ghost sm" disabled={!visibleTransitionItems.length} onClick={() => {
+                const next = allTransitionsSelected ? [] : visibleTransitionItems.map((item) => item.id);
+                setTransitionSelection(next);
+                try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+              }}>{allTransitionsSelected ? 'Clear all' : 'Select all'}</button>{' '}
               <label>Transition style{' '}
                 <select value={transitionCategory} onChange={(e) => setTransitionCategory(e.target.value)}>
                   <option value="neutral">Neutral</option><option value="action">Action</option><option value="soft">Soft</option>
@@ -1641,7 +1686,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               {transitionUploadError && <p role="alert">{transitionUploadError}</p>}
               {transitions.data && !transitions.data.enabled && <p>Transitions are disabled in settings.</p>}
               {transitions.error && <p role="alert">Could not load the transition library.</p>}
-              {[...(transitions.data?.builtins ?? []), ...(transitions.data?.assets ?? []).filter((asset) => !/\bink\b/i.test(asset.name))].map((item) => (
+              {visibleTransitionItems.map((item) => (
                 <label key={item.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
                   {'file_url' in item && <video src={`${API_URL}${item.file_url}`} muted loop autoPlay playsInline width={120} />}
                   {!('file_url' in item) && <video src={`${API_URL}/transitions/demo/${encodeURIComponent(item.id)}`} muted loop autoPlay playsInline width={120} />}
@@ -1659,6 +1704,13 @@ export default function Wizard({ projectId }: { projectId: string }) {
             <fieldset className="gen-config-group">
               <legend>Visual effects</legend>
               <p className="hint">Choose optional built-in effects for the finished video.</p>
+              <button type="button" className="ghost sm" onClick={() => {
+                const next = allEffectsSelected ? [] : selectableEffectAssets.map((asset) => asset.id);
+                setVisualEffect('zoom_effect', !allEffectsSelected);
+                setVisualEffect('color_grade_enabled', !allEffectsSelected);
+                setEffectSelection(next);
+                try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+              }}>{allEffectsSelected ? 'Clear all' : 'Select all (max 10 overlays)'}</button>
               <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
                 <label><span aria-hidden="true" className="transition-demo effect-demo-zoom"><span /></span>
                   <input type="checkbox" checked={Boolean(gen.form.zoom_effect)} onChange={(e) =>
@@ -1669,7 +1721,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               </div>
               <p className="hint">Built-in previews are illustrations.</p>
               <p className="hint">Choose up to 10 uploaded transparent video overlays from the shared library.</p>
-              {(transitions.data?.assets ?? []).filter((asset) => !/\bink\b/i.test(asset.name)).map((asset) => (
+              {visibleEffectAssets.map((asset) => (
                 <label key={asset.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
                   <video src={`${API_URL}${asset.file_url}`} muted loop autoPlay playsInline width={120} />
                   <span><input type="checkbox" checked={effectSelection.includes(asset.id)}
@@ -2531,6 +2583,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       ))}
 
                       {/* Custom Uploaded Music Tracks */}
+                      {verifiedMusicList.map((t) => (
+                        <button key={t.id} type="button"
+                          className={`chip ${seriesBgmTrack === t.id ? 'active' : 'ghost'}`}
+                          onClick={() => setSeriesBgmTrack(t.id)}>{t.title}</button>
+                      ))}
                       {customMusicList.map((t) => (
                         <button
                           key={t.id}
@@ -2545,6 +2602,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       ))}
 
                       {/* Upload MP3 Button */}
+                      <label>Upload mood{' '}
+                        <select value={musicMood} onChange={(event) => setMusicMood(event.target.value)}>
+                          {['suspense', 'action', 'drama', 'mystery', 'comedy', 'epic', 'chill', 'neutral', 'phonk']
+                            .map((mood) => <option key={mood} value={mood}>{mood}</option>)}
+                        </select>
+                      </label>
                       <button
                         type="button"
                         className="chip ghost"
@@ -3102,14 +3165,15 @@ export default function Wizard({ projectId }: { projectId: string }) {
                               <span className="wizard-pick-rank mono">#{c.rank ?? '—'}</span>
                               <MomentLabels candidate={c} />
                               <span style={{ minWidth: 110 }}>
-                                {c.final_score != null
+                                {c.generation_method === 'visual_window' ? 'Visual signal'
+                                  : c.final_score != null
                                   ? <ScoreBar value={c.final_score} label="score" />
                                   : '—'}
                               </span>
                               <Chip>{c.start_s.toFixed(0)}–{c.end_s.toFixed(0)}s · {c.duration_s.toFixed(0)}s</Chip>
                               {used.has(c.id) && <Chip>Short exists</Chip>}
                               <span className="wizard-pick-text">
-                                {c.text.slice(0, 140)}{c.text.length > 140 ? '…' : ''}
+                                {c.text ? c.text.slice(0, 140) : 'Visual-only candidate (no transcript).'}{c.text.length > 140 ? '…' : ''}
                                 {c.ai_evaluation?.reasoning && (
                                   <span className="muted"> — {c.ai_evaluation.reasoning.slice(0, 90)}</span>
                                 )}

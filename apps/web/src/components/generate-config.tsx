@@ -48,6 +48,7 @@ export type GenerationConfig = {
   render_encoder?: 'cpu' | 'nvenc' | 'auto';
   captions_enabled?: boolean;
   narration_voice?: string;
+  pronunciation_rules?: Record<string, string>;
   output_language?: string;
   speech_rate?: number;
   tone?: string;
@@ -169,6 +170,7 @@ const DEFAULT_FORM: FormState = {
   render_encoder: 'cpu',
   captions_enabled: false,
   narration_voice: '',
+  pronunciation_rules: {},
   output_language: 'en',
   speech_rate: 1,
   tone: '',
@@ -248,8 +250,10 @@ export function buildConfig(
     cfg.watermark_enabled = false;
   }
   if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
+  if (Object.keys(form.pronunciation_rules ?? {}).length)
+    cfg.pronunciation_rules = form.pronunciation_rules;
   if (form.output_language !== d.output_language) cfg.output_language = form.output_language;
-  if (form.speech_rate !== d.speech_rate) cfg.speech_rate = form.speech_rate;
+  cfg.speech_rate = form.speech_rate;
   if (!opts.skipScript) {
     if (form.tone.trim() !== d.tone.trim()) cfg.tone = form.tone.trim();
     if (form.custom_instruction.trim() !== d.custom_instruction.trim())
@@ -281,8 +285,7 @@ export function buildConfig(
     cfg.production_style = form.production_style || undefined;
   if (form.narration_preference !== d.narration_preference)
     cfg.narration_preference = form.narration_preference;
-  if (form.bgm_track !== d.bgm_track)
-    cfg.bgm_track = form.bgm_track || undefined;
+  cfg.bgm_track = form.bgm_track || 'auto';
   if (form.bgm_volume !== d.bgm_volume)
     cfg.bgm_volume = form.bgm_volume;
   if (form.anti_copyright_shield !== d.anti_copyright_shield)
@@ -1132,6 +1135,24 @@ export function GenerateConfigFields({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [savingDefault, setSavingDefault] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [uploadedMusic, setUploadedMusic] = useState<Array<{ id: string; title: string }>>([]);
+  const [verifiedMusic, setVerifiedMusic] = useState<Array<{ id: string; title: string; verified: boolean }>>([]);
+  const [musicError, setMusicError] = useState('');
+  const [musicMood, setMusicMood] = useState('suspense');
+  const [pronunciationName, setPronunciationName] = useState('');
+  const [pronunciationSpoken, setPronunciationSpoken] = useState('');
+  const [voiceText, setVoiceText] = useState('');
+  const [voicePreview, setVoicePreview] = useState('');
+  const [voicePreviewError, setVoicePreviewError] = useState('');
+  const [voicePreviewLoading, setVoicePreviewLoading] = useState(false);
+  useEffect(() => () => { if (voicePreview) URL.revokeObjectURL(voicePreview); }, [voicePreview]);
+
+  useEffect(() => {
+    if (!showAudio) return;
+    void api<{ custom: Array<{ id: string; title: string }>; curated: Array<{ id: string; title: string; verified: boolean }> }>('/music/catalog')
+      .then((data) => { setUploadedMusic(data.custom); setVerifiedMusic(data.curated.filter((track) => track.verified)); })
+      .catch(() => setMusicError('Could not load uploaded music.'));
+  }, [showAudio]);
 
   const handleSaveDefault = async () => {
     try {
@@ -1548,6 +1569,62 @@ export function GenerateConfigFields({
               )}
             </div>
           </div>
+          <div className="field">
+            <label htmlFor="gc-pronunciation-name">Name pronunciation for this Short</label>
+            <div className="btn-row">
+              <input id="gc-pronunciation-name" placeholder="Written name" maxLength={80}
+                value={pronunciationName} onChange={(event) => setPronunciationName(event.target.value)} />
+              <input aria-label="Spoken spelling" placeholder="Spoken spelling" maxLength={80}
+                value={pronunciationSpoken} onChange={(event) => setPronunciationSpoken(event.target.value)} />
+              <button type="button" disabled={!pronunciationName.trim() || !pronunciationSpoken.trim()
+                || Object.keys(form.pronunciation_rules ?? {}).length >= 20}
+                onClick={() => {
+                  const name = pronunciationName.trim();
+                  const next = { ...(form.pronunciation_rules ?? {}) };
+                  for (const existing of Object.keys(next)) {
+                    if (existing.toLocaleLowerCase() === name.toLocaleLowerCase()) delete next[existing];
+                  }
+                  set('pronunciation_rules', { ...next, [name]: pronunciationSpoken.trim() });
+                  setPronunciationName(''); setPronunciationSpoken('');
+                }}>Add</button>
+            </div>
+            {Object.entries(form.pronunciation_rules ?? {}).map(([name, spoken]) => (
+              <div key={name}>{name} → {spoken}{' '}
+                <button type="button" onClick={() => {
+                  const next = { ...form.pronunciation_rules }; delete next[name];
+                  set('pronunciation_rules', next);
+                }}>Remove</button>
+              </div>
+            ))}
+            <div className="hint">Only generated speech changes; the script and captions keep the written name.</div>
+          </div>
+          <div className="field">
+            <label htmlFor="gc-voice-preview-text">Preview voice and names</label>
+            <textarea id="gc-voice-preview-text" maxLength={300} value={voiceText}
+              onChange={(event) => setVoiceText(event.target.value)}
+              placeholder="Type a short sentence to hear it in the selected voice" />
+            <button type="button" disabled={!voiceText.trim() || voicePreviewLoading}
+              onClick={async () => {
+                setVoicePreviewError(''); setVoicePreviewLoading(true);
+                try {
+                  const response = await fetch(`${API_URL}/render/voices/preview`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: voiceText, voice_id: form.narration_voice || null,
+                      language: form.output_language, speech_rate: form.speech_rate,
+                      pronunciation_rules: form.pronunciation_rules ?? {} }),
+                  });
+                  if (!response.ok) {
+                    const error = await response.json().catch(() => ({}));
+                    throw new Error(typeof error.detail === 'string' ? error.detail : 'Voice preview failed.');
+                  }
+                  setVoicePreview(URL.createObjectURL(await response.blob()));
+                } catch (error) {
+                  setVoicePreviewError(error instanceof Error ? error.message : 'Voice preview failed.');
+                } finally { setVoicePreviewLoading(false); }
+              }}>{voicePreviewLoading ? 'Preparing…' : 'Preview voice'}</button>
+            {voicePreviewError && <p role="alert">{voicePreviewError}</p>}
+            {voicePreview && <audio controls src={voicePreview}>Voice preview</audio>}
+          </div>
           <div className="grid cols-2">
             <div className="field">
               <label htmlFor="gc-rate">
@@ -1711,7 +1788,15 @@ export function GenerateConfigFields({
             >
               <option value="">🤖 Auto (AI Scene Mood Match — Recommended)</option>
               <option value="none">🔇 None / Mute BGM</option>
-              <optgroup label="Curated Royalty-Free Catalog (CC0 / YouTube Safe)">
+              {uploadedMusic.length > 0 && <optgroup label="Uploaded music">
+                {uploadedMusic.map((track) => <option key={track.id} value={track.id}>
+                  {track.title}
+                </option>)}
+              </optgroup>}
+              {verifiedMusic.length > 0 && <optgroup label="Verified credited music">
+                {verifiedMusic.map((track) => <option key={track.id} value={track.id}>{track.title}</option>)}
+              </optgroup>}
+              <optgroup label="Legacy music (license unverified)">
                 <option value="suspense_dark_drone">⚡ Dark Ambient Tension Drone (Suspense)</option>
                 <option value="suspense_ticking_pulse">⏱️ Ticking Clock & Urgency Pulse (Countdown)</option>
                 <option value="suspense_mystery_dusk">🌌 Eerie Shadow Investigation (Mystery)</option>
@@ -1727,6 +1812,38 @@ export function GenerateConfigFields({
                 <option value="phonk_drift_bass">🎧 Midnight Drift 808 Bass (Phonk / Viral)</option>
               </optgroup>
             </select>
+            <label htmlFor="gc-upload-music">Upload music, including YouTube Audio Library tracks</label>
+            <p className="hint">
+              Download a track from <a href="https://www.youtube.com/audiolibrary" target="_blank" rel="noreferrer">YouTube Audio Library</a>,
+              then upload it here with any required attribution.
+            </p>
+            <label htmlFor="gc-music-mood">Mood for uploaded track</label>
+            <select id="gc-music-mood" value={musicMood} onChange={(event) => setMusicMood(event.target.value)}>
+              {['suspense', 'action', 'drama', 'mystery', 'comedy', 'epic', 'chill', 'neutral', 'phonk']
+                .map((mood) => <option key={mood} value={mood}>{mood}</option>)}
+            </select>
+            <input id="gc-upload-music" type="file" accept="audio/*" onChange={async (event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (!file) return;
+              const credit = window.prompt('Paste required track credit, or leave blank if none is required:', '');
+              if (credit === null) return;
+              const body = new FormData();
+              body.append('file', file);
+              body.append('attribution', credit);
+              body.append('mood', musicMood);
+              try {
+                setMusicError('');
+                const response = await fetch(`${API_URL}/music/upload`, { method: 'POST', body });
+                if (!response.ok) throw new Error('Music upload failed.');
+                const { track } = await response.json() as { track: { id: string; title: string } };
+                setUploadedMusic((tracks) => [...tracks, track]);
+                set('bgm_track', track.id);
+              } catch (error) {
+                setMusicError(error instanceof Error ? error.message : 'Music upload failed.');
+              }
+            }} />
+            {musicError && <p role="alert">{musicError}</p>}
             <div className="hint">
               Auto mode automatically analyzes the scene tone and binds the matching royalty-free music track on-the-fly.
             </div>

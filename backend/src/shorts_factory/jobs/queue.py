@@ -356,6 +356,21 @@ class JobQueue:
             latest[job.type] = job  # ASC order -> last write wins per type
         return latest
 
+    def active_job_for_short(self, short_id: str, types: list[str]) -> Job | None:
+        """Return the newest active pipeline job for one short."""
+        if not types:
+            return None
+        placeholders = ",".join("?" for _ in types)
+        with self._db.connect() as conn:
+            row = conn.execute(
+                f"SELECT * FROM jobs WHERE type IN ({placeholders})"
+                " AND status IN ('PENDING','RUNNING','RETRYING')"
+                " AND json_extract(input_json, '$.short_id') = ?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (*types, short_id),
+            ).fetchone()
+        return _row_to_job(row) if row else None
+
     def get_job(self, job_id: str) -> Job | None:
         with self._db.connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

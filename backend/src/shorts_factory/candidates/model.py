@@ -30,7 +30,7 @@ VALID_CANDIDATE_STATUSES: Final[frozenset[str]] = frozenset({
     "selected", "rejected",
 })
 
-GenerationMethod = Literal["transcript_window", "episode_recap"]
+GenerationMethod = Literal["transcript_window", "episode_recap", "visual_window"]
 
 _ZERO_SUM_TOLERANCE = 1e-6
 
@@ -79,7 +79,7 @@ class Candidate(BaseModel):
     end_s: float = Field(ge=0)
     duration_s: float = Field(gt=0)
 
-    transcript_segment_ids: list[str] = Field(min_length=1)
+    transcript_segment_ids: list[str] = Field(default_factory=list)
     scene_ids: list[str] = Field(default_factory=list)
     #: Verbatim transcript text covered by the window (context blob is a
     #: filesystem artifact; this is the bounded excerpt for DB listings).
@@ -106,6 +106,8 @@ class Candidate(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Candidate:
+        if self.generation_method != "visual_window" and not self.transcript_segment_ids:
+            raise ValueError("transcript candidates require at least one transcript segment")
         if self.status not in VALID_CANDIDATE_STATUSES:
             raise ValueError(f"invalid status {self.status!r}")
         if self.end_s <= self.start_s:

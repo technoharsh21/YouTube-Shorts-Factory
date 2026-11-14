@@ -86,7 +86,7 @@ def safe_zones_for(profile: RenderProfile) -> SafeZones:
                       _YOUTUBE_CHROME_1080x1920.bottom_px
                       * profile.height // 1920),
         right_px=_YOUTUBE_CHROME_1080x1920.right_px * profile.width // 1080,
-        left_px=_YOUTUBE_CHROME_1080x1920.left_px,
+        left_px=_YOUTUBE_CHROME_1080x1920.left_px * profile.width // 1080,
     )
     zones.validate()
     return zones

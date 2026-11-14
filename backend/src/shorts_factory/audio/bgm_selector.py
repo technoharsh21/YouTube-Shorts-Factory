@@ -42,6 +42,22 @@ def infer_mood(
     # Check candidate AI evaluation signals and spoken dialogue if available
     if candidate_data:
         ai_eval = candidate_data.get("ai_evaluation") or {}
+        evidence = ai_eval.get("type_evidence") or {}
+        scores = ai_eval.get("content_type_scores") or {}
+        type_moods: dict[str, BGMMood] = {
+            "action": "action", "funny": "comedy", "emotional": "drama",
+            "suspense": "suspense", "surprise": "mystery", "inspiring": "epic",
+        }
+        if isinstance(evidence, dict) and isinstance(scores, dict):
+            supported: list[tuple[float, BGMMood]] = [
+                (float(scores[kind]), mood)
+                for kind, mood in type_moods.items()
+                if isinstance(evidence.get(kind), str) and evidence[kind].strip()
+                and isinstance(scores.get(kind), (int, float))
+                and not isinstance(scores[kind], bool) and 0.7 <= scores[kind] <= 1.0
+            ]
+            if supported:
+                return max(supported, key=lambda item: item[0])[1]
         reasoning = " ".join([
             str(ai_eval.get("editorial_notes") or ""),
             str(ai_eval.get("hook_rationale") or ""),
@@ -101,6 +117,7 @@ def resolve_bgm_track(
         if track:
             local_path = library.ensure_track_available(track.id)
             return local_path, track
+        raise FileNotFoundError(f"Music track not found: {bgm_spec}")
 
     # Auto-detection based on scene mood
     mood = infer_mood(tone=tone, candidate_data=candidate_data)
@@ -108,19 +125,18 @@ def resolve_bgm_track(
 
     # Select the best track for this mood with nuance
     candidate_tracks = [t for t in library.list_tracks() if t.get("mood") == mood]
-    track_id = candidate_tracks[0]["id"] if candidate_tracks else "suspense_dark_drone"
-
-    if len(candidate_tracks) > 1 and candidate_data:
-        text_content = str(candidate_data.get("text") or "").lower()
-        if mood == "suspense" and any(w in text_content for w in ("hurry", "time", "clock", "second", "run", "fast")):
-            track_id = "suspense_ticking_pulse"
-        elif mood == "action" and any(w in text_content for w in ("robot", "cyber", "power", "system", "blast")):
-            track_id = "action_cyber_momentum"
-        elif mood == "drama" and any(w in text_content for w in ("alone", "sorry", "forgive", "goodbye", "rest")):
-            track_id = "drama_somber_piano"
-        elif mood == "comedy" and any(w in text_content for w in ("wait", "what", "really", "bro")):
-            track_id = "comedy_snappy_bass"
-
-    track = library.get_track(track_id)
-    local_path = library.ensure_track_available(track_id)
-    return local_path, track
+    for uploaded in candidate_tracks:
+        if uploaded.get("is_custom"):
+            try:
+                track = library.get_track(uploaded["id"])
+                return library.ensure_track_available(uploaded["id"]), track
+            except FileNotFoundError:
+                continue
+    for item in candidate_tracks:
+        if item.get("verified") and not item.get("is_custom"):
+            try:
+                track = library.get_track(item["id"])
+                return library.ensure_track_available(item["id"]), track
+            except FileNotFoundError:
+                continue
+    return None, None

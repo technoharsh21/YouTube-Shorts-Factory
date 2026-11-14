@@ -120,6 +120,8 @@ def recap_word_rates(words_per_minute: float, max_words_per_minute: float) -> tu
 
 def recommended_segment_count(duration_s: float) -> str:
     """Recommended segment count based on moment duration."""
+    if duration_s < 15.0:
+        return "1 to 2 short segments (within the total word budget)"
     if duration_s <= 35.0:
         return "3 to 4 segments (each 18-24 words)"
     if duration_s <= 65.0:
@@ -143,7 +145,7 @@ def _build_payload(
     derived from candidate duration and TTS speech rates.
     """
     budget = word_budget(candidate, max_words_per_minute)
-    target_words = target_word_budget(candidate, words_per_minute)
+    target_words = min(budget, target_word_budget(candidate, words_per_minute))
     min_words = min_word_budget(candidate, words_per_minute)
     seg_count = recommended_segment_count(candidate.duration_s)
     payload = {

@@ -71,7 +71,7 @@ def _signal_values(candidate: Candidate) -> dict[str, float | None]:
         return float(v) if isinstance(v, (int, float)) else None
 
     audio_clarity: float | None
-    if sig is None or sig.audio_available is None:
+    if candidate.generation_method == "visual_window" or sig is None or sig.audio_available is None:
         audio_clarity = None
     else:
         # Deterministic proxy: audio extracted + speech actually present.
@@ -127,7 +127,8 @@ def score_candidate(
     ai_vis = float(ai_vis_raw) if isinstance(
         ai_vis_raw, (int, float)) else None
     vis_source = (
-        "detector" if det_vis is not None
+        "frame_difference" if det_vis is not None and candidate.generation_method == "visual_window"
+        else "detector" if det_vis is not None
         else ("ai" if ai_vis is not None else None))
     breakdown: dict[str, Any] = {
         "weights": weights.model_dump(),

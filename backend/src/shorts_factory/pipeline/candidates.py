@@ -271,7 +271,8 @@ def _build_candidate(
         transcript_segment_ids=[s.id for s in win.segments],
         scene_ids=win.scene_ids,
         text=" ".join(s.text.strip() for s in win.segments)[:4000],
-        generation_method="transcript_window",
+        generation_method=("visual_window" if win.generation_config.get("proposal")
+                           == "visual_scene_window" else "transcript_window"),
         generation_config=win.generation_config,
         source_analysis_version=analysis_versions,
         created_at=datetime.now(UTC),
@@ -301,6 +302,17 @@ def handle_generate(
 
     transcript = _load_transcript(deps, run["source_id"])
     scenes = _load_scenes(deps, run["source_id"])
+    req = ShortRequirements.model_validate(run["requirements"])
+    transcript_art = deps.artifacts.latest_for_source(run["source_id"], "transcript")
+    if (transcript is None and req.narration_preference == "original_audio"
+            and transcript_art is not None
+            and transcript_art.meta.get("skip_reason") == "no audio"):
+        source = deps.sources.get(run["source_id"])
+        if source and source.sha256 and source.duration_s is not None:
+            transcript = TranscriptDocument(
+                source_sha256=source.sha256, source_duration_s=source.duration_s,
+                created_at=datetime.now(UTC), skipped=True, skip_reason="no audio", segments=[],
+            )
     if transcript is None:
         queue.fail(job.id, f"generate: no transcript for source {run['source_id']}")
         return
@@ -323,12 +335,27 @@ def handle_generate(
                                 "generated": len(existing), "reused": True})
         return
 
-    req = ShortRequirements.model_validate(run["requirements"])
     wcfg = _window_config(deps.settings, req)
     wins = [
         win for win in windows.generate_windows(transcript, scenes, wcfg)
         if req.min_duration_s <= win.duration_s <= req.max_duration_s
     ]
+    if req.narration_preference == "original_audio" and scenes is not None:
+        from ..candidates.visual_windows import measure_visual_change, propose_visual_windows
+
+        source = deps.sources.get(run["source_id"])
+        if source and source.sha256 == run["source_sha256"] and source.storage_path:
+            for visual_window in propose_visual_windows(scenes, transcript, wcfg):
+                _cancelled(queue, job.id)
+                try:
+                    change = measure_visual_change(
+                        Path(source.storage_path), visual_window.start_s, visual_window.end_s,
+                    )
+                except (OSError, ValueError):
+                    change = None
+                if change is not None:
+                    visual_window.generation_config["visual_change"] = change
+                    wins.append(visual_window)
 
     # Build provenance for source analysis version tracking
     t_art = deps.artifacts.latest_for_source(run["source_id"], "transcript")
@@ -353,7 +380,11 @@ def handle_generate(
         audio_art = deps.artifacts.latest_for_source(run["source_id"], "audio-extract")
         audio_available = audio_art is not None and bool(audio_art.storage_path)
         sig = signals.compute_signals(w, transcript, scenes, req, audio_available)
-        pre_reason = signals.prefilter(sig, req)
+        visual_change = w.generation_config.get("visual_change")
+        if visual_change is not None:
+            sig.motion_score = visual_change
+            sig.visual_interest = visual_change
+        pre_reason = None if visual_change is not None else signals.prefilter(sig, req)
         cand = _build_candidate(w, idx, run_id, run["project_id"],
                                 run["source_id"], run["source_sha256"],
                                 analysis_versions, wcfg)
@@ -366,6 +397,7 @@ def handle_generate(
     deps.candidates.insert_many(candidates)
     deps.runs.set_counts(run_id, {
         "generated": len(candidates),
+        "visual_candidates": sum(c.generation_method == "visual_window" for c in candidates),
         "prefilter_rejected": sum(
             1 for c in candidates if c.status == "rejected"),
     })
@@ -470,7 +502,7 @@ def handle_evaluate(
         run_id, statuses=("proposed",))
 
     # Skip fully-duplicate/rejected candidates — they should have status set already
-    cands = [c for c in cands if c.status == "proposed"]
+    cands = [c for c in cands if c.status == "proposed" and c.generation_method != "visual_window"]
     if not cands:
         log.info("evaluate: no candidates to evaluate", extra={
             "context": {"run_id": run_id}})
@@ -550,9 +582,9 @@ def handle_evaluate(
                         )
             if doc and doc.model != "fallback" and doc.source_sha256 == run["source_sha256"]:
                 for candidate in cands:
-                    scenes = doc.find_scenes_covering(candidate.start_s, candidate.end_s)
+                    matched_scenes = doc.find_scenes_covering(candidate.start_s, candidate.end_s)
                     visual_context[candidate.candidate_id] = " ".join(
-                        s.visual_summary for s in scenes if s.visual_summary)[:4000]
+                        s.visual_summary for s in matched_scenes if s.visual_summary)[:4000]
         except Exception as exc:  # noqa: BLE001 — transcript-only fallback is intentional
             log.warning("moment visual context unavailable: %s", type(exc).__name__)
     batch_size = deps.settings.ai_eval_batch_size
@@ -676,6 +708,7 @@ def handle_visualize(
 
     cands = deps.candidates.list_for_run(
         run_id, statuses=("proposed", "evaluated"))
+    cands = [candidate for candidate in cands if candidate.generation_method != "visual_window"]
     scenes = _load_scenes(deps, run["source_id"])
     paths = deps.storage.project_paths(run["project_id"])
 

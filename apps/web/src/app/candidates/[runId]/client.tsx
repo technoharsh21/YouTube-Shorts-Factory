@@ -34,6 +34,7 @@ type Candidate = {
   transcript_segment_ids: string[];
   scene_ids: string[];
   text: string;
+  generation_method?: string;
   status: string;
   signals: Record<string, unknown> | null;
   ai_evaluation: {
@@ -251,7 +252,7 @@ function CandidateCard({
               margin: 0,
             }}
           >
-            {c.text.slice(0, 500)}{c.text.length > 500 ? '…' : ''}
+            {c.text ? c.text.slice(0, 500) : 'Visual-only candidate (no transcript).'}{c.text.length > 500 ? '…' : ''}
           </p>
 
           {/* VLM card */}

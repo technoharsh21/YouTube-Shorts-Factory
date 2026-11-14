@@ -17,6 +17,7 @@ from typing import Any
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
 from ..logging_setup import get_logger
+from .evaluation import build_batch_payload
 from .registry import EVALUATE_PROMPT_PATH, load_prompt
 from .router import (
     AIRouter,
@@ -55,30 +56,6 @@ class RoutedEvalOutcome:
         return self.failures
 
 
-def build_batch_payload(
-    candidates: list[Candidate],
-    requirements: ShortRequirements,
-    context_text: dict[str, str] | None = None,
-) -> str:
-    """Deterministic JSON payload of candidates for the prompt."""
-    items: list[dict[str, Any]] = []
-    for c in candidates:
-        item: dict[str, Any] = {
-            "candidate_id": c.candidate_id,
-            "duration_s": round(c.duration_s, 3),
-            "transcript": c.text,
-        }
-        ctx = (context_text or {}).get(c.candidate_id)
-        if ctx:
-            item["context"] = ctx[:4000]
-        items.append(item)
-    payload = {
-        "requirements": requirements.model_dump(),
-        "candidates": items,
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=1)
-
-
 def evaluate_batch_routed(
     candidates: list[Candidate],
     requirements: ShortRequirements,
@@ -94,8 +71,6 @@ def evaluate_batch_routed(
     """
     prompt = load_prompt(EVALUATE_PROMPT_PATH)
     candidates_json = build_batch_payload(candidates, requirements, context_text)
-    if len(candidates_json) > MAX_PROMPT_CHARS:
-        candidates_json = candidates_json[:MAX_PROMPT_CHARS] + "\n…truncated"
     requirements_json = json.dumps(requirements.model_dump(), ensure_ascii=False)
 
     system = (

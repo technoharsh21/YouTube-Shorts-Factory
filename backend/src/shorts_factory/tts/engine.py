@@ -69,6 +69,18 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def script_tts_fingerprint(cfg: TTSConfig, script: NarrationScript) -> str:
+    """Include segment timing when it changes Piper's assembled waveform."""
+    base = cfg.fingerprint(script.full_text)
+    if cfg.provider != "piper" or len(script.segments) <= 1:
+        return base
+    return stable_fingerprint({
+        "base": base,
+        "segmented_tts_version": 1,
+        "segments": [[segment.text, segment.relative_start_s] for segment in script.segments],
+    })
+
+
 class PiperTTS:
     """Real Piper subprocess adapter (argv only — no shell)."""
 
@@ -165,6 +177,7 @@ def _synthesize_segmented_piper(
     part = out_path.with_suffix(out_path.suffix + ".part")
     try:
         seg_data: list[tuple[float, bytes, int, int, int]] = []
+        expected_format: tuple[int, int] | None = None
         for i, seg in enumerate(script.segments):
             if not seg.text.strip():
                 continue
@@ -174,6 +187,11 @@ def _synthesize_segmented_piper(
             with wave.open(str(tmp_seg), "rb") as w:
                 sr = w.getframerate()
                 ch = w.getnchannels()
+                if w.getsampwidth() != 2 or sr <= 0 or ch <= 0:
+                    raise TTSError("invalid segmented TTS audio format")
+                if expected_format is not None and (sr, ch) != expected_format:
+                    raise TTSError("inconsistent segmented TTS audio format")
+                expected_format = (sr, ch)
                 frames = w.readframes(w.getnframes())
                 n_frames = w.getnframes()
             seg_data.append((seg.relative_start_s, frames, n_frames, sr, ch))
@@ -229,7 +247,7 @@ def synthesize_script(
     """
     if script.narration_disabled or not script.full_text.strip():
         raise TTSError("cannot synthesize an empty/disabled narration script")
-    fp = cfg.fingerprint(script.full_text)
+    fp = script_tts_fingerprint(cfg, script)
     if len(script.segments) > 1 and adapter.name == "piper":
         _synthesize_segmented_piper(adapter, script, out_path, cfg)
     else:

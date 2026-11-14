@@ -104,7 +104,7 @@ def narration_words_from_audio(
     language: str = "en",
     max_duration_s: float | None = None,
 ) -> list[TimedWord]:
-    """Derive exact word timestamps from synthesized narration audio.
+    """Derive word timestamps from synthesized narration audio when usable.
 
     The text of each TimedWord is ALWAYS taken directly from the authoritative
     script (preserving 100% clean Devanagari Hindi and English, preventing
@@ -164,13 +164,12 @@ def narration_words_from_audio(
                         break
                 raw_intervals.append((w_start, w_end, matched_seg_id))
 
-        if raw_intervals:
+        if (len(raw_intervals) == len(script_words) and raw_intervals
+                and all(raw_intervals[i][0] >= raw_intervals[i - 1][1]
+                        for i in range(1, len(raw_intervals)))):
             whisper_words: list[TimedWord] = []
-            n_raw = len(raw_intervals)
-            n_script = len(script_words)
             for i, (seg_id, word_text) in enumerate(script_words):
-                idx = min(n_raw - 1, int(round(i * (n_raw - 1) / max(1, n_script - 1))))
-                w_start, w_end, matched_seg = raw_intervals[idx]
+                w_start, w_end, matched_seg = raw_intervals[i]
                 whisper_words.append(
                     TimedWord(
                         text=word_text,  # Authoritative script word in the target language.
@@ -231,7 +230,16 @@ def transcript_words(
                     )
                 )
         else:
-            out.extend(
-                _even_split(seg.text, rel_start, rel_end, seg.id, "transcript-segment-word-split")
-            )
+            for word in _even_split(
+                seg.text, seg.start, seg.end, seg.id, "transcript-segment-word-split"
+            ):
+                if word.end_s <= candidate_start_s or word.start_s >= candidate_end_s:
+                    continue
+                out.append(TimedWord(
+                    text=word.text,
+                    start_s=round(max(0.0, word.start_s - candidate_start_s), 3),
+                    end_s=round(min(duration, word.end_s - candidate_start_s), 3),
+                    segment_id=word.segment_id,
+                    origin=word.origin,
+                ))
     return out

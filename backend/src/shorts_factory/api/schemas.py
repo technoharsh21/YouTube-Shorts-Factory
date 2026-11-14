@@ -215,6 +215,7 @@ class CandidateResponse(BaseModel):
     transcript_segment_ids: list[str]
     scene_ids: list[str]
     text: str
+    generation_method: str = "transcript_window"
     status: str
     signals: dict[str, Any] | None
     ai_evaluation: dict[str, Any] | None

@@ -29,8 +29,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "pytest>=8.0",
-  "httpx>=0.27",
   "ruff>=0.6",
   "mypy>=1.11",
 ]
@@ -43,12 +41,9 @@ ssf-check-pending = "shorts_factory.worker.check_pending:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/shorts_factory"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM"]

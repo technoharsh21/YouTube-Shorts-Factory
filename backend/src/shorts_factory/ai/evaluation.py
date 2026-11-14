@@ -90,11 +90,35 @@ def build_batch_payload(
         if ctx:
             item["context"] = ctx[:4000]
         items.append(item)
-    payload = {
-        "requirements": requirements.model_dump(),
-        "candidates": items,
-    }
-    return json.dumps(payload, ensure_ascii=False, indent=1)
+    def serialize(limit: int) -> str:
+        bounded = []
+        for item in items:
+            row = dict(item)
+            for key in ("transcript", "context"):
+                value = row.get(key)
+                if isinstance(value, str) and len(value) > limit:
+                    row[key] = value[:limit]
+                    row[f"{key}_truncated"] = True
+            bounded.append(row)
+        return json.dumps({"requirements": requirements.model_dump(), "candidates": bounded},
+                          ensure_ascii=False, indent=1)
+
+    original = serialize(max(
+        (len(str(item.get(key, ""))) for item in items for key in ("transcript", "context")),
+        default=0,
+    ))
+    if len(original) <= MAX_PROMPT_CHARS:
+        return original
+    low, high = 0, MAX_PROMPT_CHARS
+    if len(serialize(0)) > MAX_PROMPT_CHARS:
+        raise ValueError("candidate batch metadata exceeds prompt budget")
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(serialize(mid)) <= MAX_PROMPT_CHARS:
+            low = mid
+        else:
+            high = mid - 1
+    return serialize(low)
 
 
 def evaluate_batch(
@@ -110,8 +134,6 @@ def evaluate_batch(
     """Evaluate one batch with bounded validation retries."""
     prompt = prompt or load_prompt(EVALUATE_PROMPT_PATH)
     candidates_json = build_batch_payload(candidates, requirements, context_text)
-    if len(candidates_json) > MAX_PROMPT_CHARS:
-        candidates_json = candidates_json[:MAX_PROMPT_CHARS] + "\n…truncated"
     requirements_json = json.dumps(
         requirements.model_dump(), ensure_ascii=False)
 

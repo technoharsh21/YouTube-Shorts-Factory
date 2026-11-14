@@ -98,6 +98,10 @@ def caption_fingerprint(
         "text_hook": text_hook or "",
         "series_badge": series_badge or "",
     }
+    if caption_source == "source":
+        d["source_word_timing_version"] = 2
+    elif caption_source == "narration":
+        d["narration_word_timing_version"] = 2
     if hook_duration_s is not None:
         d["hook_duration_s"] = round(hook_duration_s, 2)
     if hook_x is not None:

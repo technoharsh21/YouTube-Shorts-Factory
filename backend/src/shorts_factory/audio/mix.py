@@ -103,7 +103,24 @@ def compose_audio(
         if cfg.anti_copyright_shield else ""
     )
 
-    if has_narration and has_bgm:
+    if has_narration and has_bgm and not source_has_audio:
+        if cfg.ducking:
+            filter_str = (
+                f"[1:a]volume={cfg.narration_volume:.4f},asplit=2[voice_out][voice_side];"
+                f"[2:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[bgm][voice_side]sidechaincompress=threshold={cfg.ducking_threshold:.4f}:"
+                f"ratio={cfg.ducking_ratio:.2f}:attack={cfg.ducking_attack_ms:.1f}:"
+                f"release={cfg.ducking_release_ms:.1f}[ducked_bgm];"
+                f"[ducked_bgm][voice_out]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        else:
+            filter_str = (
+                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[2:a]volume={cfg.bgm_volume:.4f}[bgm];"
+                f"[bgm][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
+            )
+        args += ["-filter_complex", filter_str, "-map", "[mix]"]
+    elif has_narration and has_bgm:
         bgm_idx = 2
         if cfg.ducking:
             filter_str = (

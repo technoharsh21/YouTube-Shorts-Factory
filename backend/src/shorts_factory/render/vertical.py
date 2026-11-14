@@ -43,8 +43,8 @@ class RenderError(RuntimeError):
 
 
 #: Cross-fade length for a planned transition (Phase AI Director). Shots that
-#: transition out are rendered this much longer so the overlap does not
-#: shorten the finished Short relative to the narration it carries.
+#: transition out receive a frozen tail this long so the overlap does not
+#: shorten the finished Short or duplicate frames from the incoming shot.
 TRANSITION_DURATION_S = 0.5
 
 
@@ -427,8 +427,8 @@ def render_vertical(
     overlay_idx = 1 + (1 if template_idx is not None else 0) + (
         1 if watermark_idx is not None else 0
     )
-    for overlay_path, _ in effect_overlays or []:
-        args += _overlay_input_args(ffmpeg, overlay_path)
+    for effect_path, _ in effect_overlays or []:
+        args += _overlay_input_args(ffmpeg, effect_path)
     audio_idx = overlay_idx + len(effect_overlays or [])
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]
@@ -564,7 +564,8 @@ def _render_multi_shot(
             raise RenderError(f"unexpected filter graph for shot {i}")
         chain = chain[: -len("[v]")].rstrip(",")
 
-        eff_punch = max(shot.punch_in_scale, cfg.zoom_scale)
+        # Global zoom is an explicit effect on top of the Director's per-shot punch-in.
+        eff_punch = min(3.0, shot.punch_in_scale * cfg.zoom_scale)
         if eff_punch > 1.0:
             # Punch-in = tighter CENTER crop of the same real frame, then the
             # layout scales it back up to the canvas. No stretching, no zoom
@@ -659,16 +660,17 @@ def _render_multi_shot(
         statements.append(f"{joined}format=yuv420p[v]")
 
     args: list[str] = ["-hide_banner", "-loglevel", "error"]
-    for shot, seg_len in zip(shots, seg_lens, strict=True):
-        args += ["-ss", f"{shot.start_s:.3f}", "-t", f"{seg_len:.3f}", "-i", str(source_path)]
+    for shot in shots:
+        duration = shot.end_s - shot.start_s
+        args += ["-ss", f"{shot.start_s:.3f}", "-t", f"{duration:.3f}", "-i", str(source_path)]
     for input_overlay_path, _ in transition_overlays:
         args += ["-stream_loop", "-1", *_overlay_input_args(ffmpeg, input_overlay_path)]
     if watermark_idx is not None:
         args += ["-i", str(cfg.watermark_path)]
 
     effect_index = len(shots) + len(transition_overlays) + (1 if watermark_idx is not None else 0)
-    for overlay_path, _ in effect_overlays or []:
-        args += _overlay_input_args(ffmpeg, overlay_path)
+    for effect_overlay_path, _ in effect_overlays or []:
+        args += _overlay_input_args(ffmpeg, effect_overlay_path)
     audio_index = effect_index + len(effect_overlays or [])
     if audio_wav is not None:
         args += ["-i", str(audio_wav)]

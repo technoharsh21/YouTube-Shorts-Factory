@@ -38,6 +38,8 @@ class BGMTrackInfo:
     recommended_volume: float = 0.08
     is_custom: bool = False
     duration_s: float | None = None
+    attribution: str = ""
+    verified: bool = False
 
 
 # Curated catalog of online royalty-free / CC0 ambient tracks
@@ -180,6 +182,26 @@ CURATED_TRACKS: list[BGMTrackInfo] = [
     ),
 ]
 
+# Incompetech's catalog identifies these recordings as Kevin MacLeod works
+# offered under CC BY 4.0: https://incompetech.com/music/royalty-free/faq.html
+for _id, _title, _mood in (
+    ("km_darkest_child", "Darkest Child", "suspense"),
+    ("km_impact_prelude", "Impact Prelude", "action"),
+    ("km_dreams_become_real", "Dreams Become Real", "drama"),
+    ("km_sneaky_snitch", "Sneaky Snitch", "comedy"),
+):
+    from urllib.parse import quote
+
+    CURATED_TRACKS.append(BGMTrackInfo(
+        id=_id, title=_title, mood=_mood,  # type: ignore[arg-type]
+        remote_url=f"https://incompetech.com/music/royalty-free/mp3-royaltyfree/{quote(_title)}.mp3",
+        local_filename=f"{_id}.mp3", license="CC BY 4.0",
+        attribution=(f'"{_title}" Kevin MacLeod (incompetech.com)\n'
+                     "Licensed under Creative Commons: By Attribution 4.0\n"
+                     "https://creativecommons.org/licenses/by/4.0/"),
+        verified=True,
+    ))
+
 
 class BGMLibrary:
     """Manages online track catalog, local file cache, and custom uploads."""
@@ -238,17 +260,19 @@ class BGMLibrary:
         """Download a missing track or synthesize a procedural fallback."""
         track = self.get_track(track_id)
         if track is None:
-            # Fall back to default suspense drone
-            track = CURATED_TRACKS[0]
+            raise FileNotFoundError(f"Music track not found: {track_id}")
 
         local_file = self.storage_dir / track.local_filename
         min_size = 1 if track.is_custom else 1024
         if local_file.is_file() and local_file.stat().st_size >= min_size:
             return local_file
+        if track.is_custom:
+            raise FileNotFoundError(f"Uploaded music track unavailable: {track.title}")
 
         # Attempt download if remote_url provided
         downloaded = False
         if track.remote_url:
+            temp_file = local_file.with_name(f"{local_file.name}.download")
             try:
                 log.info(
                     "Downloading royalty-free BGM track %s from %s", track.id, track.remote_url
@@ -257,14 +281,27 @@ class BGMLibrary:
                     track.remote_url,
                     headers={"User-Agent": "Mozilla/5.0 (compatible; ShortsFactory/1.0)"},
                 )
-                temp_file = local_file.with_name(f"{local_file.name}.download")
                 with (
-                    urllib.request.urlopen(req, timeout=4) as response,
+                    urllib.request.urlopen(req, timeout=30 if track.verified else 4) as response,
                     open(temp_file, "wb") as out,
                 ):
-                    shutil.copyfileobj(response, out)
+                    if track.verified:
+                        data = response.read(25 * 1024 * 1024 + 1)
+                        if len(data) > 25 * 1024 * 1024:
+                            raise ValueError("music download exceeds size limit")
+                        out.write(data)
+                    else:
+                        shutil.copyfileobj(response, out)
 
                 if temp_file.is_file() and temp_file.stat().st_size > 1024:
+                    if track.verified:
+                        probe = subprocess.run(
+                            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+                             "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+                             str(temp_file)], check=True, timeout=15, capture_output=True,
+                        )
+                        if b"audio" not in probe.stdout:
+                            raise ValueError("music download has no audio stream")
                     temp_file.replace(local_file)
                     downloaded = True
                     log.info(
@@ -275,6 +312,9 @@ class BGMLibrary:
                 else:
                     temp_file.unlink(missing_ok=True)
             except Exception as exc:
+                if track.verified:
+                    temp_file.unlink(missing_ok=True)
+                    raise FileNotFoundError(f"Music track unavailable: {track.title}") from exc
                 log.warning(
                     "Remote download failed for %s (%s); "
                     "generating high-quality procedural fallback: %s",
@@ -284,6 +324,8 @@ class BGMLibrary:
                 )
 
         if not downloaded:
+            if track.verified:
+                raise FileNotFoundError(f"Music track unavailable: {track.title}")
             # Offline procedural ambient synthesis fallback with FFmpeg
             self._synthesize_procedural_track(track.mood, local_file)
 
@@ -543,6 +585,7 @@ class BGMLibrary:
         original_filename: str,
         title: str | None = None,
         mood: BGMMood = "suspense",
+        attribution: str = "",
     ) -> BGMTrackInfo:
         """Save a user-uploaded MP3/WAV track into the local library."""
         ext = Path(original_filename).suffix.lower() or ".mp3"
@@ -564,11 +607,12 @@ class BGMLibrary:
             title=track_title,
             mood=mood,
             intensity="medium",
-            description="User uploaded royalty-free audio track.",
+            description="User uploaded audio track.",
             local_filename=local_filename,
-            license="Creator Owned / Royalty-Free Upload",
+            license="User supplied; see track terms",
             recommended_volume=0.08,
             is_custom=True,
+            attribution=attribution.strip(),
         )
 
         custom_tracks = self._load_custom_tracks()

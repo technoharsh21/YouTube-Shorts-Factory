@@ -138,7 +138,7 @@ def scene_at(
 
 
 def piecewise_linear_expr(
-    pairs: list[tuple[float, int]], max_val: int
+    pairs: list[tuple[float, int]], max_val: int, *, scene_breaks: set[int] | None = None,
 ) -> str:
     """FFmpeg-eval expression for an integer piecewise-linear function of
     ``t`` (relative seconds): hold before first keyframe, hold after last.
@@ -153,7 +153,7 @@ def piecewise_linear_expr(
         t1, v1 = pairs[i]
         t0, v0 = pairs[i - 1]
         span = t1 - t0
-        interp = (str(v1) if span <= 0 else
+        interp = (str(v0) if scene_breaks and i in scene_breaks else str(v1) if span <= 0 else
                   f"{v0}+({v1}-{v0})*(t-{t0:.6f})/{span:.6f}")
         expr = f"if(lt(t,{t1:.6f}),{interp},{expr})"
     if len(pairs) > 1:
@@ -181,20 +181,23 @@ def plan_from_analysis(
     crop_w, crop_h = aspect_crop_window(
         source_width, source_height, output_width, output_height)
 
-    chosen = select_track(
-        analysis.tracks,
-        analyzed_frames=len(analysis.frames),
-        min_frames=cfg.min_track_frames,
-    )
-    if chosen is None:
-        raise ReframingUnavailable(
-            "no subject track meets min_track_frames — centered fallback")
-
-    pt_by_frame: dict[str, TrackPoint] = {
-        p.frame_id: p for p in chosen}
     frames = sorted(analysis.frames, key=lambda f: f.timestamp_s)
     if not frames:
         raise ReframingUnavailable("analysis has no frames")
+
+    frame_scenes = {f.frame_id: scene_at(f.timestamp_s, scene_bounds) for f in frames}
+    pt_by_frame: dict[str, TrackPoint] = {}
+    for scene_id in dict.fromkeys(frame_scenes.values()):
+        frame_ids = {frame_id for frame_id, sid in frame_scenes.items() if sid == scene_id}
+        chosen = select_track(
+            [point for point in analysis.tracks if point.frame_id in frame_ids],
+            analyzed_frames=len(frame_ids), min_frames=cfg.min_track_frames,
+        )
+        if chosen:
+            pt_by_frame.update({point.frame_id: point for point in chosen})
+    if not pt_by_frame:
+        raise ReframingUnavailable(
+            "no subject track meets min_track_frames — centered fallback")
 
     # Target center per analyzed sample: selected track if present,
     # otherwise frame center (measured absence → centered, not guessed).
@@ -241,6 +244,7 @@ def plan_from_analysis(
     ]
 
     fingerprint = stable_fingerprint({
+        "reframing_version": 2,
         "analysis": analysis.fingerprint,
         "source": [W, H],
         "output": [output_width, output_height],
@@ -248,7 +252,7 @@ def plan_from_analysis(
         "range": [analysis.start_s, analysis.end_s],
         "smoothing": cfg.fingerprint(),
         "keyframes": [
-            [k.timestamp_s, k.crop_x, k.crop_y] for k in keyframes],
+            [k.timestamp_s, k.crop_x, k.crop_y, k.scene_id] for k in keyframes],
     })
 
     plan = ReframingPlan(
@@ -283,7 +287,13 @@ def plan_crop_expressions(
                for k in plan.keyframes]
     pairs_y = [(max(0.0, k.timestamp_s - start_s), k.crop_y)
                for k in plan.keyframes]
+    scene_breaks = {
+        i for i in range(1, len(plan.keyframes))
+        if plan.keyframes[i - 1].scene_id != plan.keyframes[i].scene_id
+    }
     return (
-        piecewise_linear_expr(pairs_x, plan.source_width - plan.crop_width),
-        piecewise_linear_expr(pairs_y, plan.source_height - plan.crop_height),
+        piecewise_linear_expr(
+            pairs_x, plan.source_width - plan.crop_width, scene_breaks=scene_breaks),
+        piecewise_linear_expr(
+            pairs_y, plan.source_height - plan.crop_height, scene_breaks=scene_breaks),
     )

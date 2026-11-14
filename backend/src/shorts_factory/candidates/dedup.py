@@ -389,9 +389,19 @@ def get_existing_scene_ranges(
                 s.project_id AS project_id,
                 c.id AS candidate_id,
                 COALESCE(c.source_sha256, sv.sha256, '') AS source_sha256,
-                c.start_s AS start_s,
-                c.end_s AS end_s,
-                COALESCE(c.text, '') AS text,
+                CASE WHEN json_extract(s.meta_json, '$.boundary_refinement.status') = 'refined'
+                    AND json_extract(s.meta_json, '$.boundary_refinement.candidate_id') = c.id
+                    THEN json_extract(s.meta_json, '$.boundary_refinement.start_s')
+                    ELSE c.start_s END AS start_s,
+                CASE WHEN json_extract(s.meta_json, '$.boundary_refinement.status') = 'refined'
+                    AND json_extract(s.meta_json, '$.boundary_refinement.candidate_id') = c.id
+                    THEN json_extract(s.meta_json, '$.boundary_refinement.end_s')
+                    ELSE c.end_s END AS end_s,
+                COALESCE(CASE WHEN
+                    json_extract(s.meta_json, '$.boundary_refinement.status') = 'refined'
+                    AND json_extract(s.meta_json, '$.boundary_refinement.candidate_id') = c.id
+                    THEN json_extract(s.meta_json, '$.boundary_refinement.text')
+                    ELSE c.text END, '') AS text,
                 s.status AS short_status,
                 yu.status AS upload_status,
                 yu.title AS upload_title,

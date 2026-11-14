@@ -11,14 +11,16 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field, ValidationError
 
+from ..audio.bgm_library import BGMMood
 from ..db.database import Database
 from ..db.repos import (
     ProjectRepository,
@@ -313,6 +315,49 @@ def render_voices() -> list[VoiceSchema]:
         )
         for v in available_voices(_settings)
     ]
+
+
+class VoicePreviewRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+    voice_id: str | None = Field(default=None, max_length=200)
+    language: str = Field(default="en", pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
+    speech_rate: float = Field(default=1.0, ge=0.5, le=2.0)
+    pronunciation_rules: dict[str, str] = Field(default_factory=dict, max_length=20)
+
+
+@router.post("/render/voices/preview")
+def preview_render_voice(body: VoicePreviewRequest) -> Response:
+    """Synthesize a short preview locally using an installed voice."""
+    if _settings is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
+    from ..generation import GenerationConfig, GenerationConfigError
+    from ..tts.engine import PiperTTS, TTSConfig, TTSError, inspect_wav
+    from ..tts.pronunciation import apply_pronunciations
+
+    try:
+        config = GenerationConfig(
+            narration_voice=body.voice_id or None, output_language=body.language,
+            speech_rate=body.speech_rate, pronunciation_rules=body.pronunciation_rules,
+        )
+        settings = config.apply_to(_settings)
+        spoken = apply_pronunciations(body.text.strip(), config.pronunciation_rules or {})
+        if not spoken or len(spoken) > 1000:
+            raise ValueError("preview speech must be 1–1000 characters")
+        with tempfile.TemporaryDirectory(prefix="ssf-voice-preview-") as directory:
+            output = Path(directory) / "preview.wav"
+            PiperTTS().synthesize(spoken, output, TTSConfig(
+                provider="piper", executable=settings.piper_executable,
+                model=settings.piper_model, config=settings.piper_config,
+                length_scale=settings.piper_length_scale,
+                sentence_silence=settings.piper_sentence_silence, timeout_s=60,
+            ))
+            inspect_wav(output)
+            if output.stat().st_size > 20 * 1024 * 1024:
+                raise ValueError("voice preview exceeds size limit")
+            data = output.read_bytes()
+    except (GenerationConfigError, ValidationError, TTSError, ValueError, OSError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    return Response(content=data, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 # ─── User-installable narration voices ───────────────────────────────────────
@@ -610,6 +655,9 @@ def short_preview(short_id: str) -> FileResponse:
     source = SourceVideoRepository(db).get(short["source_id"])
     if candidate is None or source is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "candidate/source missing")
+    from ..pipeline.shorts import _apply_boundary_refinement
+
+    candidate = _apply_boundary_refinement(candidate, short)
     source_path = Path(source.storage_path or "")
     if not source_path.is_file():
         raise HTTPException(
@@ -698,6 +746,8 @@ def list_music_catalog() -> dict[str, Any]:
 @router.post("/music/upload")
 async def upload_music_track(
     file: Annotated[UploadFile, File()],
+    attribution: Annotated[str, Form(max_length=2000)] = "",
+    mood: Annotated[BGMMood, Form()] = "suspense",
 ) -> dict[str, Any]:
     """Upload custom royalty-free music track into the local library."""
     if not file.filename:
@@ -719,7 +769,7 @@ async def upload_music_track(
     from ..audio.bgm_library import BGMLibrary
 
     lib = BGMLibrary()
-    track_info = lib.add_custom_track(content, file.filename)
+    track_info = lib.add_custom_track(content, file.filename, mood=mood, attribution=attribution)
     return {"track": track_info.__dict__}
 
 

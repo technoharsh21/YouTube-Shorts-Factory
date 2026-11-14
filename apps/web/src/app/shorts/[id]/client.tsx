@@ -102,6 +102,8 @@ type Short = {
     description?: string;
     tags?: string[];
     metadata?: YouTubeMetadataProvenance;
+    music_credit?: { title: string; license: string; attribution: string };
+    music_status?: string;
   } | null;
   created_at: string;
   updated_at: string;
@@ -1301,6 +1303,13 @@ export default function ShortDetailClient({
           )}
 
           {/* Technical metadata */}
+          {short.meta?.music_status && <p>{short.meta.music_status}</p>}
+          {short.meta?.music_credit?.attribution && (
+            <Details title="Music attribution">
+              <p>Include this credit in your video description:</p>
+              <pre style={{ whiteSpace: "pre-wrap" }}>{short.meta.music_credit.attribution}</pre>
+            </Details>
+          )}
           <Details title="Technical details">
           <table style={{ fontSize: 13, width: "100%" }}>
             <tbody>
