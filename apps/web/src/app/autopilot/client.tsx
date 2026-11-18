@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Card, EmptyState, PageHeader, Stat } from '@/components/ui';
 import { API_URL, api } from '@/lib/api';
@@ -21,7 +20,6 @@ type Short = {
 
 export default function AutopilotClient() {
   const [tab, setTab] = useState<'review' | 'reviewed'>('review');
-  const [filter, setFilter] = useState<'approved' | 'rejected' | 'published'>('approved');
   const [pending, setPending] = useState<Short[]>([]);
   const [reviewed, setReviewed] = useState<Short[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,25 +44,35 @@ export default function AutopilotClient() {
 
   useEffect(() => { void reload(); }, [reload]);
 
-  async function decide(short: Short, action: 'approve' | 'reject' | 'publish') {
-    let youtube_url: string | undefined;
-    if (action === 'publish') {
-      if (!window.confirm('Have you published this short yourself? This only records its status here.')) return;
-      const input = window.prompt('YouTube URL (optional; leave blank if unavailable):', '');
-      if (input === null) return;
-      youtube_url = input.trim();
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (target && reviewed.some((short) => `short-${short.id}` === target)) setTab('reviewed');
+    if (target && !loading) requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView());
+  }, [loading, pending, reviewed, tab]);
+
+  function downloadMedia(short: Short) {
+    for (const url of [short.video_url, short.thumbnail_url].filter(Boolean)) {
+      const link = document.createElement('a');
+      link.href = `${API_URL}${url}?download=1`;
+      link.download = '';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
     }
+  }
+
+  async function markPublished(short: Short) {
+    if (!window.confirm('Have you published this short yourself? This only records its status here.')) return;
+    const input = window.prompt('YouTube URL (optional; leave blank if unavailable):', '');
+    if (input === null) return;
     setBusy(short.id);
     setError('');
     try {
-      await api(action === 'publish'
-        ? `/autopilot/reviewed/${encodeURIComponent(short.id)}/publish`
-        : `/autopilot/review-queue/${encodeURIComponent(short.id)}/${action}`, {
+      await api(`/autopilot/reviewed/${encodeURIComponent(short.id)}/publish`, {
         method: 'POST',
-        json: action === 'publish' ? { youtube_url } : {},
+        json: { youtube_url: input.trim() },
       });
       await reload();
-      if (action !== 'reject') setFilter(action === 'publish' ? 'published' : 'approved');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Action failed');
     } finally {
@@ -72,47 +80,34 @@ export default function AutopilotClient() {
     }
   }
 
-  const items = tab === 'review' ? pending : reviewed.filter((short) => short.review_status === filter);
+  const items = tab === 'review' ? pending : reviewed;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-6)' }}>
       <PageHeader title="⚡ Autopilot Review" subtitle="Review rendered shorts, download them, and publish on YouTube yourself."
         actions={<button type="button" className="secondary" onClick={() => { setLoading(true); void reload(); }} disabled={loading}>↻ Refresh</button>} />
       {error && <div role="alert" style={{ color: 'var(--err)' }}>{error}</div>}
       <div className="grid-stats">
-        <Stat value={pending.length} label="Needs Review" />
-        {(['approved', 'rejected', 'published'] as const).map((status) => (
-          <Stat key={status} value={reviewed.filter((short) => short.review_status === status).length} label={status[0].toUpperCase() + status.slice(1)} />
-        ))}
+        <Stat value={pending.length} label="Available" />
+        <Stat value={reviewed.length} label="Published" />
       </div>
       <div className="tabs" role="tablist" aria-label="Autopilot shorts">
-        <button type="button" role="tab" aria-selected={tab === 'review'} className={`tab-btn ${tab === 'review' ? 'active' : ''}`} onClick={() => setTab('review')}>Needs Review ({pending.length})</button>
-        <button type="button" role="tab" aria-selected={tab === 'reviewed'} className={`tab-btn ${tab === 'reviewed' ? 'active' : ''}`} onClick={() => setTab('reviewed')}>Reviewed ({reviewed.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'review'} className={`tab-btn ${tab === 'review' ? 'active' : ''}`} onClick={() => setTab('review')}>Available ({pending.length})</button>
+        <button type="button" role="tab" aria-selected={tab === 'reviewed'} className={`tab-btn ${tab === 'reviewed' ? 'active' : ''}`} onClick={() => setTab('reviewed')}>Published ({reviewed.length})</button>
       </div>
-      {tab === 'reviewed' && <div className="btn-row" role="group" aria-label="Filter reviewed shorts">
-        {(['approved', 'rejected', 'published'] as const).map((status) => (
-          <button key={status} type="button" className={filter === status ? '' : 'secondary'} aria-pressed={filter === status} onClick={() => setFilter(status)}>{status[0].toUpperCase() + status.slice(1)}</button>
-        ))}
-      </div>}
-      {!loading && items.length === 0 ? <EmptyState title={tab === 'review' ? 'No shorts awaiting review' : `No ${filter} shorts`} hint="Rendered shorts will appear here when ready." /> :
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 'var(--sp-4)' }}>
+      {!loading && items.length === 0 ? <EmptyState title={tab === 'review' ? 'No shorts available' : 'No published shorts'} hint="Rendered shorts will appear here when ready." /> :
+        <div className="autopilot-shorts-grid">
           {items.map((short) => <Card key={short.id}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <video controls preload="metadata" poster={`${API_URL}${short.thumbnail_url}`} src={`${API_URL}${short.video_url}`} style={{ width: '100%', maxHeight: 380 }} />
-              <div className="btn-row"><span className="chip">{short.project_name}</span><Badge status={short.short_type} label={short.short_type} /><Badge status={short.review_status} label={short.review_status} /></div>
+            <div id={`short-${short.id}`} className="autopilot-short">
+              <video controls preload="metadata" poster={`${API_URL}${short.thumbnail_url}`} src={`${API_URL}${short.video_url}`} />
+              <div className="btn-row"><span className="chip">{short.project_name}</span><Badge status={short.short_type} label={short.short_type} /></div>
               <h3 style={{ margin: 0 }}>{short.title}</h3>
-              <small>{short.source_filename}</small>
+              <small className="autopilot-source">{short.source_filename}</small>
               {short.description && <p style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{short.description}</p>}
               {short.tags.length > 0 && <small>{short.tags.join(', ')}</small>}
               {short.youtube_url && <a href={short.youtube_url} target="_blank" rel="noopener noreferrer">View on YouTube ↗</a>}
               <div className="btn-row">
-                <a className="btn secondary sm" download href={`${API_URL}${short.video_url}?download=1`}>Download MP4 ⤓</a>
-                <a className="btn secondary sm" download href={`${API_URL}${short.thumbnail_url}?download=1`}>Download Thumbnail ⤓</a>
-                <Link className="btn secondary sm" href={`/shorts/${short.id}`}>Details ↗</Link>
-                {tab === 'review' && <>
-                  <button type="button" className="danger sm" disabled={busy === short.id} onClick={() => void decide(short, 'reject')}>Reject</button>
-                  <button type="button" className="sm" disabled={busy === short.id} onClick={() => void decide(short, 'approve')}>Approve</button>
-                </>}
-                {short.review_status === 'approved' && <button type="button" className="sm" disabled={busy === short.id} onClick={() => void decide(short, 'publish')}>Mark Published</button>}
+                <button type="button" className="secondary sm" onClick={() => downloadMedia(short)}>Download video &amp; thumbnail ⤓</button>
+                {tab === 'review' && <button type="button" className="sm" disabled={busy === short.id} onClick={() => void markPublished(short)}>Mark Published</button>}
               </div>
             </div>
           </Card>)}

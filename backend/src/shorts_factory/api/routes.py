@@ -77,9 +77,7 @@ from .schemas import (
     PublishableResponse,
     QueueStatusResponse,
     RegenerateRequest,
-    ReviewApproveRequest,
     ReviewNotesRequest,
-    ReviewRejectRequest,
     ReviewRequestChangesRequest,
     ReviewResponse,
     ReviewStartRequest,
@@ -1956,88 +1954,6 @@ def start_short_review(short_id: str, body: ReviewStartRequest) -> ReviewRespons
     )
 
 
-@_shorts.post("/{short_id}/review/approve", response_model=ReviewResponse)
-def approve_short(short_id: str, body: ReviewApproveRequest) -> ReviewResponse:
-    """reviewing → approved. All critical checks enforced server-side; the
-    approval is persisted here, never trusted from a client. After a
-    request-changes the reviewer re-opens with ``start`` first."""
-    short = _prepare_for_action(_load_short(short_id))
-    assert _db is not None
-
-    force = getattr(body, "force", False)
-    if not force:
-        from ..candidates.dedup import check_candidate_scene_overlap, get_existing_scene_ranges
-
-        cand_id = short.get("candidate_id")
-        cand = CandidateRepository(_db).get(cand_id) if cand_id else None
-        if cand is not None:
-            existing_scenes = get_existing_scene_ranges(
-                _db,
-                source_id=short.get("source_id"),
-                source_sha256=getattr(cand, "source_sha256", None),
-                exclude_short_id=short_id,
-                include_ranked_candidates=False,
-            )
-            approved_or_uploaded = [
-                s
-                for s in existing_scenes
-                if s.short_id and (s.is_approved or s.is_uploaded) and s.short_id != short_id
-            ]
-            is_dup, matching_scene, metric = check_candidate_scene_overlap(
-                cand.start_s,
-                cand.end_s,
-                approved_or_uploaded,
-                threshold=0.40,
-            )
-            if is_dup and matching_scene is not None:
-                tag = "uploaded video" if matching_scene.is_uploaded else "approved short"
-                detail = (
-                    f"Duplicate content approval blocked: short scene "
-                    f"[{cand.start_s:.1f}s - {cand.end_s:.1f}s] "
-                    f"overlaps ({int(metric * 100)}%) with {tag} {matching_scene.short_id}"
-                )
-                if matching_scene.title:
-                    detail += f" ('{matching_scene.title}')"
-                detail += ". Pass force=true in approval request to override and approve anyway."
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
-
-    response = _run_review(
-        short,
-        lambda s: review_svc.approve(
-            s,
-            checklist=body.checklist,
-            reviewer=body.reviewer,
-            notes=body.notes,
-            note_items=body.note_items,
-            rating=body.rating,
-            set_meta=_set_meta,
-        ),
-    )
-    if response.status == "approved":
-        # Approval-time convenience: queue AI metadata immediately so the
-        # reviewer finds a draft waiting. Best-effort; never fails approval.
-        _maybe_autogenerate_metadata(_load_short(short_id))
-    return response
-
-
-@_shorts.post("/{short_id}/review/reject", response_model=ReviewResponse)
-def reject_short(short_id: str, body: ReviewRejectRequest) -> ReviewResponse:
-    """reviewing → rejected. A reason is required (schema 422, transition 409)."""
-    short = _prepare_for_action(_load_short(short_id))
-    return _run_review(
-        short,
-        lambda s: review_svc.reject(
-            s,
-            reason=body.reason,
-            reviewer=body.reviewer,
-            notes=body.notes,
-            note_items=body.note_items,
-            rating=body.rating,
-            set_meta=_set_meta,
-        ),
-    )
-
-
 @_shorts.post("/{short_id}/review/request-changes", response_model=ReviewResponse)
 def request_changes_short(short_id: str, body: ReviewRequestChangesRequest) -> ReviewResponse:
     """reviewing → needs_changes. requested_changes is required."""
@@ -2091,7 +2007,7 @@ def _metadata_response(short: dict[str, Any]) -> MetadataResponse:
         title=meta.get("title"),
         description=meta.get("description"),
         tags=list(meta.get("tags") or []),
-        pinned_comment=meta.get("pinned_comment"),
+        title_suggestions=list(prov.get("title_suggestions") or []),
         state=state,
         error=error_msg,
         provider=prov.get("provider"),
@@ -2162,17 +2078,16 @@ def generate_short_metadata(
 ) -> MetadataGenerateResponse:
     """Generate title/description/tags with the configured AI provider.
 
-    Approved shorts only (same server-side gate as publishing). While a
+    Completed shorts only. While a
     generation job is active for this short, a duplicate request is 409 —
     the queue's idempotency key enforces it, not the client's opinion.
     """
     assert _settings is not None
     short = _load_short(short_id)
-    review = review_svc.get_review(short)
-    if review is None or review.status != "approved":
+    if short["status"] != "completed":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="metadata generation requires an approved short",
+            detail="metadata generation requires a completed short",
         )
     if _settings.ai_provider in ("none", ""):
         raise HTTPException(
@@ -2229,8 +2144,6 @@ def update_short_metadata(short_id: str, body: MetadataUpdateRequest) -> Metadat
                 )
             cleaned.append(tag)
         updates["tags"] = cleaned
-    if body.pinned_comment is not None:
-        updates["pinned_comment"] = body.pinned_comment.strip()
     if not updates:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="nothing to update"

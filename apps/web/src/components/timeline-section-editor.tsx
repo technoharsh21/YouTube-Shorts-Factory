@@ -53,6 +53,12 @@ export function parseTimestamp(input: string): number | null {
   return null;
 }
 
+function formatTimestampInput(value: string): string {
+  if (!/^\d{3,}$/.test(value)) return value;
+  if (value.length > 4) return `${value.slice(0, -4)}:${value.slice(-4, -2)}:${value.slice(-2)}`;
+  return `${value.slice(0, 2)}:${value.slice(2)}`;
+}
+
 export function TimelineSectionEditor({
   cuts = [],
   onChange,
@@ -762,10 +768,11 @@ export function TimelineSectionEditor({
           </label>
           <input
             type="text"
+            inputMode="numeric"
             placeholder="01:30"
             value={newStart}
             disabled={disabled}
-            onChange={(e) => setNewStart(e.target.value)}
+            onChange={(e) => setNewStart(formatTimestampInput(e.target.value))}
             style={{ width: '100%', fontSize: 12, padding: '4px 8px' }}
           />
         </div>
@@ -775,10 +782,11 @@ export function TimelineSectionEditor({
           </label>
           <input
             type="text"
+            inputMode="numeric"
             placeholder="03:00"
             value={newEnd}
             disabled={disabled}
-            onChange={(e) => setNewEnd(e.target.value)}
+            onChange={(e) => setNewEnd(formatTimestampInput(e.target.value))}
             style={{ width: '100%', fontSize: 12, padding: '4px 8px' }}
           />
         </div>

@@ -25,10 +25,8 @@ from .model import (
 )
 from .service import (
     MetaWriter,
-    approve,
     get_review,
     is_publishable,
-    reject,
     request_changes,
     require_review,
     start_review,
@@ -51,11 +49,9 @@ __all__ = [
     "ReviewStatus",
     "ShortReview",
     "apply_transition",
-    "approve",
     "get_review",
     "initial_review",
     "is_publishable",
-    "reject",
     "request_changes",
     "require_review",
     "start_review",

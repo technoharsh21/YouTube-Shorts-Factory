@@ -16,7 +16,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from ..youtube.model import style_generated_title
 from .providers import LLMProvider, ProviderError
 from .registry import METADATA_PROMPT_PATH, PromptSpec, load_prompt
 from .schemas import extract_json_object
@@ -35,6 +34,7 @@ class MetadataDraftModel(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     description: str = Field(default="", max_length=20000)
     tags: list[str] = Field(default_factory=list, max_length=64)
+    title_suggestions: list[str] = Field(default_factory=list, max_length=12)
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,7 @@ class MetadataDraft:
     model: str
     prompt_id: str
     prompt_version: int
+    title_suggestions: tuple[str, ...] = ()
 
 
 class MetadataGenerationError(RuntimeError):
@@ -84,10 +85,10 @@ def _clean_description(desc: str) -> str:
 
 def clamp_draft(draft: MetadataDraftModel) -> MetadataDraftModel:
     """Enforce YouTube limits deterministically (never trust the model)."""
-    title = style_generated_title(draft.title)
+    title = " ".join(draft.title.split())[:TITLE_MAX].strip()
     description = _clean_description(draft.description)
     return MetadataDraftModel(title=title, description=description,
-                              tags=draft.tags)
+                              tags=draft.tags, title_suggestions=draft.title_suggestions)
 
 
 def generate_metadata(
@@ -143,6 +144,10 @@ def generate_metadata(
             model=provider_model or provider.name,
             prompt_id=spec.id,
             prompt_version=spec.version,
+            title_suggestions=tuple(dict.fromkeys(
+                title for item in parsed.title_suggestions
+                if (title := " ".join(item.split())[:TITLE_MAX].strip())
+            ))[:6],
         )
     raise MetadataGenerationError(
         "metadata generation failed after retries: "
@@ -166,6 +171,7 @@ def draft_to_meta(draft: MetadataDraft, *, at: str) -> dict[str, Any]:
             "model": draft.model,
             "prompt_id": draft.prompt_id,
             "prompt_version": draft.prompt_version,
+            "title_suggestions": list(draft.title_suggestions),
             "error": None,
             "at": at,
         },

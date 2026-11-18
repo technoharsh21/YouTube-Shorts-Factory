@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     ai_max_retries: int = Field(default=2, ge=0, le=5)
     #: Max candidates sent in one evaluation call (context size control).
     ai_eval_batch_size: int = Field(default=8, ge=1, le=50)
+    #: Send candidate audio to Gemini alongside its transcript during evaluation.
+    ai_eval_audio_enabled: bool = True
 
     # AI Routing (Phase 13) — explicit model selection + fallback chains
     #: Enable deterministic fallback chains when primary provider fails

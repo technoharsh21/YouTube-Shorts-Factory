@@ -36,17 +36,17 @@ REVIEW_STATUSES: Final[tuple[str, ...]] = (
 
 #: The explicit, named transitions a reviewer can take. Notes are edited
 #: independently and never change status, so they are not an action here.
-ReviewAction = Literal["start", "approve", "reject", "request_changes"]
+ReviewAction = Literal["start", "request_changes"]
 
 REVIEW_ACTIONS: Final[tuple[str, ...]] = (
-    "start", "approve", "reject", "request_changes",
+    "start", "request_changes",
 )
 
 #: Legal target states per current state. Empty set = terminal for this
 #: version (only a NEW version may proceed after approve/reject).
 REVIEW_TRANSITIONS: Final[dict[str, set[str]]] = {
     "ready_for_review": {"reviewing"},
-    "reviewing": {"needs_changes", "approved", "rejected"},
+    "reviewing": {"needs_changes"},
     "needs_changes": {"reviewing"},
     "approved": set(),
     "rejected": set(),
@@ -56,8 +56,6 @@ REVIEW_TRANSITIONS: Final[dict[str, set[str]]] = {
 #: reject an action that does not move the state machine legally.
 ACTION_TARGET: Final[dict[ReviewAction, ReviewStatus]] = {
     "start": "reviewing",
-    "approve": "approved",
-    "reject": "rejected",
     "request_changes": "needs_changes",
 }
 

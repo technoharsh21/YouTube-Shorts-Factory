@@ -116,6 +116,7 @@ class ShortRequirements(BaseModel):
     """Validated user specification for a candidate generation run."""
 
     count: int = Field(default=5, ge=1, le=50, description="Requested number of Shorts.")
+    discovery_mode: Literal["standard", "gemini_audio"] = "standard"
     min_duration_s: float = Field(default=15.0, gt=0, le=600)
     max_duration_s: float = Field(default=60.0, gt=0, le=600)
     #: Skip beginning / intro theme & credits (seconds).
@@ -181,4 +182,6 @@ class ShortRequirements(BaseModel):
     def config_fingerprint(self) -> str:
         """Stable fingerprint for idempotency / reuse decisions."""
         payload: dict[str, Any] = self.model_dump()
+        if self.discovery_mode == "standard":
+            payload.pop("discovery_mode")
         return stable_fingerprint(payload)

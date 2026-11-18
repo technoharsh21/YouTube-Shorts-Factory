@@ -49,14 +49,12 @@ from ..youtube.auto_scheduler import (
     PublishingSlotConfig,
     ScheduledPublishSlot,
     YouTubeAutoScheduler,
-    auto_approve_short_if_needed,
 )
 from ..youtube.metadata_builder import (
     build_youtube_upload_metadata,
     clean_series_title,
     enrich_short_metadata,
     generate_clean_entertainment_title,
-    generate_pinned_comment,
     is_placeholder_title,
 )
 from ..youtube.schedule import ScheduleRepository, normalize_timezone, parse_utc, to_utc_iso
@@ -230,22 +228,8 @@ def find_next_available_publishing_slot(
 # ---------------------------------------------------------------------------
 
 
-class ReviewApprovePayload(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    title: str | None = None
-    description: str | None = None
-    tags: list[str] | None = None
-    pinned_comment: str | None = None
-    privacy_status: str = "public"
-
-
 class ManualPublishPayload(BaseModel):
     youtube_url: str | None = Field(default=None, max_length=300)
-
-
-class ReviewRejectPayload(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    reason: str = "Rejected by creator"
 
 
 class AutopilotConfigUpdate(BaseModel):
@@ -356,7 +340,7 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
         review = meta.get("review") or {}
         rev_status = review.get("status")
 
-        if (rev_status in ("approved", "rejected", "published")) != reviewed:
+        if (rev_status == "published") != reviewed:
             continue
 
         # Exclude if rendered output file is missing on disk
@@ -389,10 +373,6 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
         )
         desc = meta.get("description") or ""
         tags = meta.get("tags") or []
-        pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(
-            series_title, hook=hook, payoff=payoff
-        )
-
         items.append(
             {
                 "id": r["id"],
@@ -403,7 +383,6 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
                 "title": title,
                 "description": desc,
                 "tags": tags,
-                "pinned_comment": pinned_comment,
                 "category_id": meta.get("category_id", "24"),
                 "category_name": meta.get("category", "Entertainment"),
                 "hook": hook,
@@ -419,42 +398,6 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
             }
         )
     return items
-
-
-@_router.post("/review-queue/{short_id}/approve")
-def approve_and_schedule_short(
-    short_id: str,
-    payload: ReviewApprovePayload | None = None,
-) -> dict[str, Any]:
-    """Approve a rendered short for manual publication only."""
-    db = _get_db()
-    short_repo = ShortRepository(db)
-    short = short_repo.get(short_id)
-    if not short:
-        raise HTTPException(status_code=404, detail="Short not found")
-    if short["status"] != "completed":
-        raise HTTPException(status_code=400, detail="Short is not completed/rendered")
-
-    # Ensure rich entertainment metadata exists
-    meta = enrich_short_metadata(db, short, settings=_settings)
-    if payload:
-        if payload.title and not is_placeholder_title(payload.title):
-            meta["title"] = payload.title.strip()
-        if payload.description is not None and payload.description.strip():
-            meta["description"] = payload.description.strip()
-        if payload.tags is not None and len(payload.tags) > 0:
-            meta["tags"] = payload.tags
-        if payload.pinned_comment is not None and payload.pinned_comment.strip():
-            meta["pinned_comment"] = payload.pinned_comment.strip()
-        meta["privacy_status"] = payload.privacy_status
-
-    meta["category_id"] = "24"
-    meta["category"] = "Entertainment"
-
-    _set_review_status(
-        short_id, "approved", meta=meta, allowed=(None, "ready_for_review", "approved")
-    )
-    return {"ok": True, "short_id": short_id, "review_status": "approved"}
 
 
 def _set_review_status(
@@ -490,19 +433,6 @@ def _set_review_status(
         )
 
 
-@_router.post("/review-queue/{short_id}/reject")
-def reject_short(
-    short_id: str,
-    payload: ReviewRejectPayload | None = None,
-) -> dict[str, Any]:
-    """Reject a short."""
-    reason = payload.reason if payload and payload.reason else "Rejected by creator"
-    _set_review_status(
-        short_id, "rejected", allowed=(None, "ready_for_review", "rejected"), reason=reason
-    )
-    return {"ok": True, "short_id": short_id, "review_status": "rejected", "reason": reason}
-
-
 @_router.post("/reviewed/{short_id}/publish")
 def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, Any]:
     """Record creator-confirmed publication; never call YouTube or enqueue a job."""
@@ -515,7 +445,7 @@ def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, An
         if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
                 or not parsed.path.strip("/")):
             raise HTTPException(status_code=422, detail="Provide a valid HTTPS YouTube URL")
-    _set_review_status(short_id, "published", allowed=("approved",), youtube_url=url)
+    _set_review_status(short_id, "published", allowed=(None, "ready_for_review", "reviewing", "needs_changes", "approved", "rejected"), youtube_url=url)
     return {"ok": True, "short_id": short_id, "review_status": "published"}
 
 
@@ -600,7 +530,6 @@ def publish_now(short_id: str) -> dict[str, Any]:
     if not short:
         raise HTTPException(status_code=404, detail="Short not found")
 
-    short = auto_approve_short_if_needed(db, short)
     meta = build_youtube_upload_metadata(db, short, category_id="24", privacy_status="public")
     scheduler = _get_scheduler()
     res = scheduler.upload_service.request_upload(short_id=short_id, metadata=meta)

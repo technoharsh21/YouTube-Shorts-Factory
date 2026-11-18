@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -336,11 +337,50 @@ def handle_generate(
         return
 
     wcfg = _window_config(deps.settings, req)
-    wins = [
-        win for win in windows.generate_windows(transcript, scenes, wcfg)
-        if req.min_duration_s <= win.duration_s <= req.max_duration_s
-    ]
-    if req.narration_preference == "original_audio" and scenes is not None:
+    discovered: dict[int, Any] = {}
+    fallback = False
+    wins: list[windows.WindowCandidate] = []
+    if req.discovery_mode == "gemini_audio":
+        from ..ai.discovery import discover_moments
+        from ..ai.providers import GeminiProvider, ProviderError, make_provider
+
+        try:
+            source = deps.sources.get(run["source_id"])
+            audio_art = deps.artifacts.latest_for_source(run["source_id"], "audio-extract")
+            provider = make_provider(
+                deps.settings.ai_provider, model=deps.settings.ai_model,
+                base_url=deps.settings.ai_base_url,
+                api_key=(deps.settings.ai_api_key.get_secret_value()
+                         if deps.settings.ai_api_key else None),
+            )
+            if (not isinstance(provider, GeminiProvider) or deps.media is None or not source
+                    or not source.duration_s or not audio_art or not audio_art.storage_path
+                    or not Path(audio_art.storage_path).is_file()):
+                raise ValueError("Gemini, source duration, and extracted audio are required")
+            proposals = discover_moments(
+                provider, deps.media, Path(audio_art.storage_path), source.duration_s,
+                transcript, req, lambda: _cancelled(queue, job.id),
+            )
+            wins = [window for window, _ in proposals]
+            discovered = {i: moment for i, (_, moment) in enumerate(proposals)}
+            if not wins:
+                raise ValueError("Gemini returned no valid moments")
+        except (ProviderError, OSError, ValueError, RuntimeError) as exc:
+            if isinstance(exc, JobCancelledError):
+                raise
+            fallback = True
+            log.warning("Gemini discovery unavailable; using standard discovery: %s",
+                        type(exc).__name__)
+    if req.discovery_mode == "standard" or fallback:
+        wins = [
+            win for win in windows.generate_windows(transcript, scenes, wcfg)
+            if req.min_duration_s <= win.duration_s <= req.max_duration_s
+        ]
+        if fallback:
+            for win in wins:
+                win.generation_config["discovery_fallback"] = True
+    if (not discovered and req.narration_preference == "original_audio"
+            and scenes is not None):
         from ..candidates.visual_windows import measure_visual_change, propose_visual_windows
 
         source = deps.sources.get(run["source_id"])
@@ -389,6 +429,23 @@ def handle_generate(
                                 run["source_id"], run["source_sha256"],
                                 analysis_versions, wcfg)
         cand.signals = sig
+        if fallback:
+            cand.generation_config["discovery_fallback"] = True
+        if idx in discovered:
+            from ..ai.evaluation import ground_type_evidence
+
+            moment = discovered[idx]
+            cand.ai_evaluation = ground_type_evidence({
+                "reasoning": moment.reason, "evidence_notes": moment.evidence_notes,
+                "hook_strength": moment.hook_strength,
+                "context_completeness": moment.context_completeness,
+                "novelty": moment.novelty, "confidence": moment.confidence,
+                "content_type_scores": moment.content_type_scores,
+                "type_evidence": moment.type_evidence,
+                "evaluation_input": "audio_and_transcript", "discovery": "gemini_audio",
+                "audio_scope": cand.generation_config.get("audio_scope"),
+            }, cand.text)
+            cand.status = "evaluated"
         if pre_reason:
             cand.status = "rejected"
             cand.rejection_reason = pre_reason
@@ -407,6 +464,7 @@ def handle_generate(
     queue.complete(job.id, {
         "run_id": run_id,
         "generated": len(candidates),
+        "discovery_fallback": fallback,
         "prefilter_rejected": sum(
             1 for c in candidates if c.status == "rejected"),
     })
@@ -483,9 +541,8 @@ def handle_evaluate(
     ai_fallback_enabled=true. Falls back to original behavior when
     only one provider is configured or routing is disabled.
     """
-    from ..ai.evaluation import EvalOutcome, evaluate_batch, ground_type_evidence
-    from ..ai.providers import make_provider
-    from ..ai.routed_evaluation import RoutedEvalOutcome
+    from ..ai.evaluation import evaluate_batch, ground_type_evidence
+    from ..ai.providers import GeminiProvider, make_provider
 
     run_id = job.input.get("run_id", "")
     if not run_id:
@@ -587,17 +644,56 @@ def handle_evaluate(
                         s.visual_summary for s in matched_scenes if s.visual_summary)[:4000]
         except Exception as exc:  # noqa: BLE001 — transcript-only fallback is intentional
             log.warning("moment visual context unavailable: %s", type(exc).__name__)
-    batch_size = deps.settings.ai_eval_batch_size
+    audio_art = deps.artifacts.latest_for_source(run["source_id"], "audio-extract")
+    audio_path = Path(audio_art.storage_path) if audio_art and audio_art.storage_path else None
+    use_audio = (deps.settings.ai_eval_audio_enabled and isinstance(provider, GeminiProvider)
+                 and deps.media is not None and audio_path is not None and audio_path.is_file())
+    transcript = _load_transcript(deps, run["source_id"]) if use_audio else None
+    batch_size = 1 if use_audio else deps.settings.ai_eval_batch_size
     evaluated = 0
     failures = 0
     total_prompt_chars = 0
     for i in range(0, len(cands), batch_size):
+        _cancelled(queue, job.id)
         batch = cands[i:i + batch_size]
+        audio_used = False
+        outcome = None
+        if use_audio and audio_path is not None and deps.media is not None:
+            candidate = batch[0]
+            try:
+                with tempfile.TemporaryDirectory(prefix="shorts-eval-") as tmp:
+                    segment = Path(tmp) / "candidate.wav"
+                    deps.media.run(deps.media.ffmpeg_path, [
+                        "-v", "error", "-y", "-ss", str(candidate.start_s),
+                        "-i", str(audio_path), "-t", str(candidate.duration_s),
+                        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                        str(segment),
+                    ], deps.media.ffmpeg_timeout_s)
+                    audio = segment.read_bytes()
+                if not audio or len(audio) > 10_000_000:
+                    raise ValueError("candidate audio is empty or exceeds inline limit")
+                timed = f"Candidate source range: {candidate.start_s:.2f}-{candidate.end_s:.2f}s\n"
+                timed += "\n".join(
+                    f"[{s.start:.2f}-{s.end:.2f}] {s.text}"
+                    for s in (transcript.segments if transcript else [])
+                    if s.end > candidate.start_s and s.start < candidate.end_s
+                )[:24000]
+                outcome = evaluate_batch(
+                    batch, req, provider, provider_model=deps.settings.ai_model,
+                    max_retries=deps.settings.ai_max_retries, context_text=visual_context,
+                    audio=audio, timed_transcript=timed,
+                )
+                audio_used = not outcome.failures
+                if not audio_used:
+                    outcome = None
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.warning("candidate audio evaluation unavailable: %s", type(exc).__name__)
 
         # Phase 13: Use routed evaluation when router available
         # Both evaluate_batch and evaluate_batch_routed return compatible result types
-        outcome: EvalOutcome | RoutedEvalOutcome
-        if router is not None:
+        if outcome is not None:
+            pass
+        elif router is not None:
             from ..ai.routed_evaluation import evaluate_batch_routed
 
             try:
@@ -646,6 +742,9 @@ def handle_evaluate(
                 continue
             c.ai_evaluation = ground_type_evidence(
                 ev.model_dump(), c.text, visual_context.get(cid, ""))
+            c.ai_evaluation["evaluation_input"] = (
+                "audio_and_transcript" if audio_used else "transcript"
+            )
             c.status = "evaluated"
             deps.candidates.update(c)
             evaluated += 1
@@ -839,11 +938,17 @@ def handle_rank(
     for c in result.ranked:
         deps.candidates.update(c)
 
+    generate_job = queue.latest_jobs_for_source(run["source_id"], ["generate"]).get("generate")
+    discovery_fallback = bool(
+        generate_job and generate_job.input.get("run_id") == run_id
+        and (generate_job.output or {}).get("discovery_fallback")
+    ) or any(c.generation_config.get("discovery_fallback") for c in cands)
     deps.runs.set_counts(run_id, {
         "ranked": len(result.ranked),
         "selected": len(result.selected_ids),
         "shortage": result.shortage,
         "reported_shortage": result.reported_shortage,
+        "discovery_fallback": discovery_fallback,
     })
     deps.runs.set_status(run_id, "completed")
     _report(queue, job.id, "rank", 1.0)

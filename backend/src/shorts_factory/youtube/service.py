@@ -30,7 +30,7 @@ from ..db.repos import ShortRepository, YouTubeConnectionRepository, YouTubeUplo
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
 from ..media.hashing import sha256_file, stable_fingerprint
-from ..review.service import get_review, is_publishable
+from ..review.service import is_publishable
 from .errors import RETRYABLE_KINDS, YouTubeApiError
 from .keystore import TokenKeyStore, TokenStoreError
 from .model import UploadMetadata, upload_fingerprint
@@ -319,13 +319,6 @@ class YouTubeUploadService:
         token = self.get_access_token()
         return self.client.add_video_to_playlist(token, video_id, playlist_id)
 
-    def post_pinned_comment(self, video_id: str, text: str) -> dict[str, Any]:
-        """Post a comment thread via commentThreads.insert after upload."""
-        if not text or not str(text).strip():
-            return {}
-        token = self.get_access_token()
-        return self.client.post_comment_thread(token, video_id, str(text).strip())
-
     def sync_upload_status(self, upload_id: str) -> dict[str, Any]:
         """Check live YouTube status for an upload. If the video was deleted on YouTube,
         update the local database status so the local UI stays synchronized."""
@@ -445,7 +438,6 @@ class YouTubeUploadService:
                         "upload_id": existing["id"],
                         "short_id": short_id,
                         "playlist_id": playlist_id,
-                        "pinned_comment": metadata.pinned_comment,
                     },
                     idempotency_key=f"youtube:{existing['id']}:video:{int(time.time())}",
                     max_attempts=2,
@@ -543,7 +535,6 @@ class YouTubeUploadService:
                     "upload_id": record["id"],
                     "short_id": short_id,
                     "playlist_id": playlist_id,
-                    "pinned_comment": metadata.pinned_comment,
                 },
                 idempotency_key=job_key,
                 max_attempts=2,
@@ -798,17 +789,6 @@ class YouTubeUploadService:
         if playlist_id and video and video.get("id"):
             with contextlib.suppress(Exception):
                 self.add_to_playlist(video["id"], playlist_id)
-
-        # Post discussion/pinned comment thread if configured
-        pinned_comment = (
-            job.input.get("pinned_comment")
-            or (short.get("meta") or {}).get("pinned_comment")
-            or ((short.get("meta") or {}).get("metadata") or {}).get("pinned_comment")
-            or (short.get("requirements") or {}).get("pinned_comment")
-        )
-        if pinned_comment and video and video.get("id"):
-            with contextlib.suppress(Exception):
-                self.post_pinned_comment(str(video["id"]), str(pinned_comment))
 
     def _perform_upload(
         self,
@@ -1181,15 +1161,9 @@ class YouTubeUploadService:
         # Exact-version gate (ADR-021 §Version pinning):
         # schedule is for ONE version — do NOT use is_publishable which would
         # reject because a newer version exists.  Check directly:
-        # completed + approved (this exact version) + file exists + checksum ok.
+        # completed (this exact version) + file exists + checksum ok.
         if short["status"] != "completed":
             raise UploadNotAllowed([f"pipeline status is {short['status']!r}, not completed"])
-        review = get_review(short)
-        if review is None:
-            raise UploadNotAllowed(["no review record yet"])
-        if review.status != "approved":
-            raise UploadNotAllowed([f"review status is {review.status!r}, not approved"])
-
         video_path = short.get("output_path", "")
         _validate_video(video_path)
         current_checksum = sha256_file(Path(video_path))
@@ -1259,17 +1233,6 @@ class YouTubeUploadService:
         if committed is None:  # we just wrote the row
             raise RuntimeError(f"upload record {upload_record['id']} vanished after commit")
         self._finish_schedule_awaiting(schedule, committed)
-
-        # Post discussion/pinned comment thread if configured
-        pinned_comment = (
-            (short.get("meta") or {}).get("pinned_comment")
-            or ((short.get("meta") or {}).get("metadata") or {}).get("pinned_comment")
-            or (short.get("requirements") or {}).get("pinned_comment")
-            or schedule.get("pinned_comment")
-        )
-        if pinned_comment and yt_id:
-            with contextlib.suppress(Exception):
-                self.post_pinned_comment(yt_id, str(pinned_comment))
 
     @staticmethod
     def _schedule_upload_fingerprint(schedule: dict[str, Any]) -> str:

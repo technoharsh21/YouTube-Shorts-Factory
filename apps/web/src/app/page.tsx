@@ -124,7 +124,6 @@ export default function DashboardPage() {
         <Stat value={c.videos} label="Source videos" />
         <Stat value={c.shorts} label="Shorts" />
         <Stat value={c.needs_review} label="Awaiting review" tone={c.needs_review > 0 ? 'warn' : undefined} />
-        <Stat value={c.approved} label="Approved" tone="ok" />
         <Stat value={c.published} label="Published" tone={c.published > 0 ? 'ok' : undefined} />
         <Stat value={c.scheduled} label="Scheduled" />
         <Stat value={c.failed} label="Failed" tone={c.failed > 0 ? 'err' : undefined} />

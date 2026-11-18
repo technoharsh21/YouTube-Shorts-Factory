@@ -229,16 +229,6 @@ def generate_youtube_description(
     return "\n".join(lines).strip()[:5000]
 
 
-def generate_pinned_comment(series_title: str, hook: str = "", payoff: str = "") -> str:
-    """Generate high-engagement discussion starter for the pinned comment on YouTube."""
-    clean_series = series_title.strip() or "this episode"
-    if hook:
-        return (f"🔥 {hook}\n\nWhat do you think? Did they make the right call? "
-                "Drop your thoughts below! 👇")
-    return (f"🔥 Debate time: What would YOU have done in this moment from {clean_series}? "
-            "Drop your take below! 👇")
-
-
 def is_placeholder_title(title: str | None) -> bool:
     """Return True if title is empty, generic, or an internal hash/placeholder.
 
@@ -406,7 +396,6 @@ def build_youtube_upload_metadata(
     category_id: str | None = None,
     privacy_status: PrivacyStatus | str | None = None,
     self_declared_made_for_kids: bool | None = None,
-    override_pinned_comment: str | None = None,
 ) -> UploadMetadata:
     """Build complete, SEO-rich, valid UploadMetadata for a Short.
 
@@ -652,15 +641,6 @@ def build_youtube_upload_metadata(
     if not final_tags:
         final_tags = ("shorts", "viral", "trending", "ytshorts")
 
-    if override_pinned_comment is not None and str(override_pinned_comment).strip():
-        pinned_comment = str(override_pinned_comment).strip()
-    elif meta.get("pinned_comment") and str(meta["pinned_comment"]).strip():
-        pinned_comment = str(meta["pinned_comment"]).strip()
-    elif req.get("pinned_comment") and str(req["pinned_comment"]).strip():
-        pinned_comment = str(req["pinned_comment"]).strip()
-    else:
-        pinned_comment = generate_pinned_comment(series_name, hook=hook, payoff=payoff)
-
     related_video = (
         req.get("related_video_id") or meta.get("related_video_id") or short.get("related_video_id")
     )
@@ -672,7 +652,6 @@ def build_youtube_upload_metadata(
         category_id=category_id or meta.get("category_id") or "24",
         privacy_status=TypeAdapter(PrivacyStatus).validate_python(privacy_status or "public"),
         self_declared_made_for_kids=self_declared_made_for_kids,
-        pinned_comment=pinned_comment,
         related_video_id=related_video,
     )
 
@@ -690,7 +669,6 @@ def enrich_short_metadata(
     - Title is a compelling entertainment headline, never 'Short 123' or raw hashes
     - Description is complete with hook, breakdown, series attribution & hashtags
     - Keyword tags tailored to series and entertainment format
-    - Pinned comment discussion prompt
     - Category is strictly YouTube Entertainment (ID: '24')
     - Persists generated metadata to database so subsequent loads are instant
     """
@@ -892,14 +870,9 @@ def enrich_short_metadata(
             generate_youtube_tags(series_title=series_name, short_type=stype, language=lang)
         )
 
-    pinned_comment = meta.get("pinned_comment") or generate_pinned_comment(
-        series_name, hook=hook, payoff=payoff
-    )
-
     meta["title"] = title
     meta["description"] = description
     meta["tags"] = tags
-    meta["pinned_comment"] = pinned_comment
     meta["category_id"] = "24"  # YouTube Entertainment
     meta["category"] = "Entertainment"
 

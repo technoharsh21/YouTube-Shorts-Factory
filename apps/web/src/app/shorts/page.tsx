@@ -51,12 +51,7 @@ type Short = {
 const TERMINAL = ['completed', 'failed', 'cancelled'];
 
 type View = 'grid' | 'list';
-type Filter = 'all' | 'review' | 'approved' | 'processing' | 'failed';
-
-const REVIEW_STATES = {
-  review: ['ready_for_review', 'reviewing', 'needs_changes'],
-  approved: ['approved'],
-};
+type Filter = 'all' | 'review' | 'processing' | 'failed';
 
 export default function ShortsPage() {
   const projects = useApi<Project[]>('/projects/');
@@ -89,13 +84,7 @@ export default function ShortsPage() {
   const filtered = useMemo(() => {
     switch (filter) {
       case 'review':
-        return ordered.filter(
-          (s) => s.review && REVIEW_STATES.review.includes(s.review.status),
-        );
-      case 'approved':
-        return ordered.filter(
-          (s) => s.review && REVIEW_STATES.approved.includes(s.review.status),
-        );
+        return ordered.filter((s) => s.status === 'completed');
       case 'processing':
         return ordered.filter((s) => !TERMINAL.includes(s.status));
       case 'failed':
@@ -106,13 +95,12 @@ export default function ShortsPage() {
   }, [ordered, filter]);
 
   const awaitingReview = ordered.filter(
-    (s) => s.review && REVIEW_STATES.review.includes(s.review.status),
+    (s) => s.status === 'completed',
   );
 
   const filterCounts: Record<Filter, number> = {
     all: ordered.length,
     review: awaitingReview.length,
-    approved: ordered.filter((s) => s.review?.status === 'approved').length,
     processing: ordered.filter((s) => !TERMINAL.includes(s.status)).length,
     failed: ordered.filter((s) => s.status === 'failed').length,
   };
@@ -189,8 +177,7 @@ export default function ShortsPage() {
               {(
                 [
                   ['all', 'All'],
-                  ['review', `Awaiting review`],
-                  ['approved', 'Approved'],
+                  ['review', `Completed`],
                   ['processing', 'Processing'],
                   ['failed', 'Failed'],
                 ] as [Filter, string][]
@@ -253,7 +240,7 @@ export default function ShortsPage() {
               {filtered.map((s) => {
                 const n = numberById.get(s.id) ?? 0;
                 const thumbOk = Boolean(s.meta?.thumbnail?.path);
-                const needsReview = s.review && REVIEW_STATES.review.includes(s.review.status);
+                const needsReview = s.status === 'completed';
                 return (
                   <div
                     key={s.id}
@@ -331,7 +318,6 @@ export default function ShortsPage() {
                     <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, flex: 1 }}>
                       <div className="flex items-center gap-1" style={{ flexWrap: 'wrap' }}>
                         <Badge status={s.status} />
-                        {s.review ? <Badge status={s.review.status} /> : null}
                       </div>
                       {s.error && (
                         <div className="truncate" style={{ fontSize: 11, color: 'var(--err)' }} title={s.error}>
@@ -375,7 +361,7 @@ export default function ShortsPage() {
                   {filtered.map((s) => {
                     const n = numberById.get(s.id) ?? 0;
                     const captions = s.meta?.captions;
-                    const needsReview = s.review && REVIEW_STATES.review.includes(s.review.status);
+                    const needsReview = s.status === 'completed';
                     return (
                       <tr key={s.id}>
                         <td className="mono">#{String(n).padStart(2, '0')}</td>
@@ -395,7 +381,7 @@ export default function ShortsPage() {
                         </td>
                         <td><Badge status={s.status} /></td>
                         <td>
-                          {s.review ? <Badge status={s.review.status} /> : <span className="muted">not started</span>}
+                          <Badge status={s.status} />
                         </td>
                         <td>
                           <span className={`badge ${s.version ? 'info' : 'muted'}`}>

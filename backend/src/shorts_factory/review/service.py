@@ -88,9 +88,8 @@ def _build_review(  # noqa: C901 - the action switch is intentionally explicit
 ) -> ShortReview:
     """Build the next :class:`ShortReview` from ``current`` + ``action``.
 
-    Enforces the server-side gates: reject needs a reason, request_changes
-    needs requested_changes, approve needs every critical check true. Illegal
-    transitions raise from :func:`apply_transition`.
+    Requesting changes requires a description; illegal transitions raise from
+    :func:`apply_transition`.
     """
     now = _iso()
 
@@ -114,34 +113,25 @@ def _build_review(  # noqa: C901 - the action switch is intentionally explicit
 
     target = apply_transition(current, action)
 
-    if action == "reject" and not reason.strip():
-        raise ReviewError("rejection requires a reason")
     if action == "request_changes" and not requested_changes.strip():
         raise ReviewError("request_changes requires the 'requested_changes' field")
 
     chk = checklist if checklist is not None else current.checklist
-    if action == "approve":
-        missing = chk.missing_critical()
-        if missing:
-            raise ReviewError(f"approval requires all critical checks; missing: {missing}")
-
-    approved_at: str | None = now if action == "approve" else current.approved_at
-
     # Immutability: build a NEW record; never mutate ``current`` in place.
     return ShortReview(
         status=target,
         reviewer=reviewer,
         created_at=current.created_at,
         updated_at=now,
-        reviewed_at=now if action in ("approve", "reject") else current.reviewed_at,
-        reason=reason if action == "reject" else current.reason,
+        reviewed_at=current.reviewed_at,
+        reason=current.reason,
         requested_changes=(
             requested_changes if action == "request_changes" else current.requested_changes
         ),
         notes=notes if notes else current.notes,
         note_items=note_items if note_items is not None else current.note_items,
         checklist=chk,
-        approved_at=approved_at,
+        approved_at=current.approved_at,
         rating=rating if rating is not None else current.rating,
     )
 
@@ -155,56 +145,6 @@ def start_review(
     """ready_for_review → reviewing (or begin review if none exists yet)."""
     current = get_review(short)
     review = _build_review(current, "start", reviewer=reviewer)
-    return _save_review(short["id"], review, set_meta)
-
-
-def approve(
-    short: dict[str, Any],
-    *,
-    checklist: ReviewChecklist,
-    reviewer: str = "local-reviewer",
-    notes: str = "",
-    note_items: list[ReviewNote] | None = None,
-    rating: int | None = None,
-    set_meta: MetaWriter,
-) -> ShortReview:
-    """reviewing → approved. Gate: all critical checks true. After a
-    request-changes the reviewer re-opens with ``start`` first (needs_changes
-    is not a direct approve source)."""
-    current = require_review(short)
-    review = _build_review(
-        current,
-        "approve",
-        reviewer=reviewer,
-        notes=notes,
-        note_items=note_items,
-        checklist=checklist,
-        rating=rating,
-    )
-    return _save_review(short["id"], review, set_meta)
-
-
-def reject(
-    short: dict[str, Any],
-    *,
-    reason: str,
-    reviewer: str = "local-reviewer",
-    notes: str = "",
-    note_items: list[ReviewNote] | None = None,
-    rating: int | None = None,
-    set_meta: MetaWriter,
-) -> ShortReview:
-    """reviewing → rejected. Gate: reason required."""
-    current = require_review(short)
-    review = _build_review(
-        current,
-        "reject",
-        reviewer=reviewer,
-        reason=reason,
-        notes=notes,
-        note_items=note_items,
-        rating=rating,
-    )
     return _save_review(short["id"], review, set_meta)
 
 
@@ -271,8 +211,7 @@ def is_publishable(
     ``(True, [])`` only when ALL hold:
       1. pipeline ``status == 'completed'``
       2. no newer ``shorts`` row exists for this ``candidate_id``
-      3. ``meta.review.status == 'approved'``
-      4. the output MP4 exists on disk
+      3. the output MP4 exists on disk
 
     All failure reasons are collected so the caller sees every gate at once.
 
@@ -306,15 +245,9 @@ def is_publishable(
             newest = max(same_kind, key=lambda s: s.get("created_at", ""))
             if newest["id"] != short["id"]:
                 reasons.append(
-                    f"a newer version exists ({newest['id']}); approval applies "
-                    f"only to the latest version"
+                    f"a newer version exists ({newest['id']}); "
+                    f"only the latest version can be published"
                 )
-
-    review = get_review(short)
-    if review is None:
-        reasons.append("no review record yet")
-    elif review.status != "approved":
-        reasons.append(f"review status is {review.status!r}, not approved")
 
     output_path = short.get("output_path")
     if not output_path:

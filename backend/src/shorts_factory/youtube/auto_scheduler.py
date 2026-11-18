@@ -287,47 +287,6 @@ def allocate_publishing_plan(
     return assigned_slots
 
 
-def auto_approve_short_if_needed(db: Database, short: dict[str, Any]) -> dict[str, Any]:
-    """Auto-approve completed rendered short for autonomous channel publishing."""
-    from ..review.model import CRITICAL_CHECKS, ReviewChecklist
-    from ..review.service import approve as review_approve
-    from ..review.service import get_review, start_review
-
-    short_id = str(short["id"])
-    short_repo = ShortRepository(db)
-
-    def _meta_writer(sid: str, *, meta: dict[str, Any]) -> None:
-        short_repo.set_stage_output(sid, meta=meta)
-
-    review = get_review(short)
-    if review is None or review.status != "approved":
-        if review is None or review.status in ("ready_for_review", "needs_changes"):
-            try:
-                start_review(short, reviewer="autopilot", set_meta=_meta_writer)
-                short = short_repo.get(short_id) or short
-            except Exception:
-                pass
-
-        all_critical = {name: True for name in CRITICAL_CHECKS}
-        checklist = ReviewChecklist(**all_critical)
-        try:
-            review_approve(
-                short,
-                checklist=checklist,
-                reviewer="autopilot",
-                notes="Auto-approved for scheduled channel publishing",
-                set_meta=_meta_writer,
-            )
-            short = short_repo.get(short_id) or short
-        except Exception as exc:
-            log.warning(
-                "could not auto-approve short for publishing",
-                extra={"short_id": short_id, "error": str(exc)},
-            )
-
-    return short
-
-
 class YouTubeAutoScheduler:
     """High-level scheduler managing autonomous publishing and offline server catch-up."""
 
@@ -536,7 +495,6 @@ class YouTubeAutoScheduler:
                 updated_slots.append(slot)
                 continue
 
-            short = auto_approve_short_if_needed(self.db, short)
 
             # Build rich SEO UploadMetadata
             upload_meta = build_youtube_upload_metadata(
@@ -630,7 +588,6 @@ class YouTubeAutoScheduler:
         # Execute catch-up sequentially with safe spacing
         for idx, short in enumerate(ready_shorts):
             short_id = str(short["id"])
-            short = auto_approve_short_if_needed(self.db, short)
 
             # Build rich SEO UploadMetadata
             upload_meta = build_youtube_upload_metadata(

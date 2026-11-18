@@ -130,6 +130,8 @@ def evaluate_batch(
     max_retries: int = 2,
     context_text: dict[str, str] | None = None,
     prompt: PromptSpec | None = None,
+    audio: bytes | None = None,
+    timed_transcript: str = "",
 ) -> EvalOutcome:
     """Evaluate one batch with bounded validation retries."""
     prompt = prompt or load_prompt(EVALUATE_PROMPT_PATH)
@@ -142,6 +144,30 @@ def evaluate_batch(
         "a JSON object in the exact schema given.")
     base_user = prompt.render(
         requirements=requirements_json, candidates_json=candidates_json)
+    if audio is not None:
+        base_user = base_user.replace(
+            "Use only the provided transcript and any supplied visual context. You cannot see\n"
+            "or hear the video directly: visual_interest must be null and you must not invent\n"
+            "visual details or audio quality.",
+            "Use the provided candidate audio, transcript and any supplied visual context. "
+            "Listen for comic delivery, pauses, laughter, setup, punchline and reaction. "
+            "Explain audible evidence in evidence_notes; do not invent sounds. "
+            "You cannot see the video: visual_interest must be null and do not invent "
+            "visual details.",
+        )
+        base_user = base_user.replace(
+            "Score only types that are supported by the transcript.",
+            "Score only types supported by the transcript, audio or supplied visual context.",
+        ).replace(
+            "Omit unsupported\ntypes and never guess visual humor.",
+            "For audio-only evidence describe the specific audible cue in evidence_notes; "
+            "do not fabricate transcript quotes. Omit unsupported types and never guess "
+            "visual humor.",
+        )
+        base_user += (
+            "\n\nTimestamped transcript (source seconds; audio starts at candidate start):\n"
+            + timed_transcript
+        )
 
     wanted = {c.candidate_id for c in candidates}
     outcome = EvalOutcome()
@@ -159,7 +185,14 @@ def evaluate_batch(
         outcome.attempts = attempt
         outcome.prompt_chars_sent += len(system) + len(user)
         try:
-            raw = provider.complete(system, user)
+            if audio is not None:
+                from .providers import GeminiProvider
+
+                if not isinstance(provider, GeminiProvider):
+                    raise ProviderError("audio evaluation requires Gemini")
+                raw = provider.complete_audio(system, user, audio)
+            else:
+                raw = provider.complete(system, user)
         except ProviderError as exc:
             last_errors = [f"provider error: {exc}"]
             log.warning("ai provider call failed", extra={"context": {

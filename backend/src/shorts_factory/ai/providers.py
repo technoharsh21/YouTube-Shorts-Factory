@@ -18,12 +18,17 @@ Rules:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import random
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Protocol
 
 from ..logging_setup import get_logger
@@ -51,7 +56,8 @@ class _HttpProviderBase:
     """Shared POST-JSON helper that scrubs the request from errors."""
 
     def _post_json(self, url: str, payload: dict[str, object],
-                   headers: dict[str, str]) -> dict[str, object]:
+                   headers: dict[str, str], *, timeout_s: float = HTTP_TIMEOUT_S
+                   ) -> dict[str, object]:
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url, data=body,
@@ -61,7 +67,7 @@ class _HttpProviderBase:
         max_attempts = 4
         for attempt in range(max_attempts):
             try:
-                with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                     break
             except urllib.error.HTTPError as exc:
@@ -237,14 +243,112 @@ class GeminiProvider(_HttpProviderBase):
         self._api_key = api_key
 
     def complete(self, system: str, user: str) -> str:
+        return self._complete(system, user, None)
+
+    def complete_audio(self, system: str, user: str, audio: bytes) -> str:
+        return self._complete(system, user, audio)
+
+    def complete_audio_file(self, system: str, user: str, file_uri: str) -> str:
+        return self._complete(system, user, None, file_uri=file_uri)
+
+    @contextlib.contextmanager
+    def uploaded_audio(self, path: Path) -> Iterator[str]:
+        """Upload a WAV to Gemini Files and delete it after use."""
+        size = path.stat().st_size
+        if size <= 0 or size > 2_000_000_000:
+            raise ProviderError("gemini: audio file is empty or exceeds the file limit")
+        headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json",
+                   "X-Goog-Upload-Protocol": "resumable", "X-Goog-Upload-Command": "start",
+                   "X-Goog-Upload-Header-Content-Length": str(size),
+                   "X-Goog-Upload-Header-Content-Type": "audio/wav"}
+        req = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/upload/v1beta/files",
+            data=b'{"file":{"display_name":"shorts-discovery-audio"}}', headers=headers,
+        )
+        name: str | None = None
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as response:
+                upload_url = response.headers.get("X-Goog-Upload-URL", "")
+            parsed = urllib.parse.urlsplit(upload_url)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or not parsed.hostname.endswith(".googleapis.com")):
+                raise ProviderError("gemini: invalid file upload endpoint")
+            with path.open("rb") as audio:
+                upload = urllib.request.Request(upload_url, data=audio, headers={
+                    "Content-Length": str(size), "Content-Type": "audio/wav",
+                    "X-Goog-Upload-Offset": "0", "X-Goog-Upload-Command": "upload, finalize",
+                }, method="POST")
+                with urllib.request.urlopen(upload, timeout=600) as response:
+                    doc = json.load(response)
+            file = doc.get("file", {}) if isinstance(doc, dict) else {}
+            if not isinstance(file, dict):
+                raise ProviderError("gemini: invalid file upload response")
+            uploaded_name = file.get("name")
+            if (isinstance(uploaded_name, str)
+                    and re.fullmatch(r"files/[A-Za-z0-9_-]+", uploaded_name)):
+                name = uploaded_name
+            uri = file.get("uri")
+            if not name or not isinstance(uri, str) or not uri:
+                raise ProviderError("gemini: invalid file upload response")
+            for _ in range(60):
+                if file.get("state") in (None, "ACTIVE"):
+                    break
+                if file.get("state") != "PROCESSING":
+                    raise ProviderError("gemini: audio file processing failed")
+                time.sleep(1)
+                poll = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/{name}",
+                    headers={"x-goog-api-key": self._api_key},
+                )
+                with urllib.request.urlopen(poll, timeout=HTTP_TIMEOUT_S) as response:
+                    file = json.load(response)
+            else:
+                raise ProviderError("gemini: audio file processing timed out")
+            yield str(uri)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise ProviderError(
+                f"gemini: audio file upload failed ({type(exc).__name__})") from None
+        finally:
+            if name:
+                delete = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/{name}",
+                    headers={"x-goog-api-key": self._api_key}, method="DELETE",
+                )
+                try:
+                    with urllib.request.urlopen(delete, timeout=30):
+                        pass
+                except (urllib.error.URLError, OSError):
+                    log.warning("gemini: could not delete uploaded audio file")
+
+    def count_audio_file_tokens(self, user: str, file_uri: str) -> int:
+        data = self._post_json(
+            f"{self._API}/{self._model}:countTokens?key={self._api_key}",
+            {"contents": [{"parts": [{"text": user},
+                                     {"file_data": {"mime_type": "audio/wav",
+                                                    "file_uri": file_uri}}]}]},
+            headers={},
+        )
+        count = data.get("totalTokens")
+        if not isinstance(count, int) or count < 0:
+            raise ProviderError("gemini: invalid token count")
+        return count
+
+    def _complete(self, system: str, user: str, audio: bytes | None,
+                  *, file_uri: str | None = None) -> str:
+        parts: list[dict[str, Any]] = [{"text": user}]
+        if audio is not None:
+            parts.append({"inline_data": {"mime_type": "audio/wav",
+                                          "data": base64.b64encode(audio).decode("ascii")}})
+        if file_uri is not None:
+            parts.append({"file_data": {"mime_type": "audio/wav", "file_uri": file_uri}})
         data = self._post_json(
             f"{self._API}/{self._model}:generateContent?key={self._api_key}",
             {
                 "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": {"responseMimeType": "application/json"},
             },
-            headers={},
+            headers={}, timeout_s=600.0 if file_uri else HTTP_TIMEOUT_S,
         )
         # Key never appears in raised errors — _post_json redacts this URL.
         if "error" in data:

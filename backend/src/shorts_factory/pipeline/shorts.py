@@ -17,6 +17,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import tempfile
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,7 +30,7 @@ from ..ai.metadata import (
     draft_to_meta,
     generate_metadata,
 )
-from ..ai.providers import LLMProvider, make_provider
+from ..ai.providers import GeminiProvider, LLMProvider, make_provider
 from ..audio.mix import MixConfig, MixError, compose_audio
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
@@ -57,7 +58,6 @@ from ..render.vertical import (
     validate_render,
 )
 from ..review.model import initial_review
-from ..review.service import get_review
 from ..storage.layout import StorageLayout
 from ..subtitles.model import CaptionError
 from ..subtitles.service import captions_meta, ensure_captions
@@ -656,7 +656,25 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             with contextlib.suppress(Exception):
                 router = deps.settings.build_router()
 
-        if router is not None:
+        audio_path = _artifact_for(short["source_id"], "audio-extract", deps)
+        if isinstance(provider, GeminiProvider) and audio_path and audio_path.is_file():
+            gemini = provider
+            with gemini.uploaded_audio(audio_path) as audio_uri:
+                class AudioProvider:
+                    name = gemini.name
+
+                    def complete(self, system: str, user: str) -> str:
+                        return gemini.complete_audio_file(system, user, audio_uri)
+
+                outcome = generate_narration(
+                    candidate, reqs, AudioProvider(),
+                    provider_model=deps.settings.ai_model or provider.name,
+                    max_retries=deps.settings.ai_max_retries,
+                    words_per_minute=deps.settings.narration_words_per_minute,
+                    max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                    segment_gap_s=deps.settings.narration_segment_gap_s,
+                )
+        elif router is not None:
             from ..ai.routed_narration import generate_narration_routed
 
             try:
@@ -2446,17 +2464,16 @@ def _h_validate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
 
 def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
-    """YouTube-metadata sidecar: title/description/tags from the short's OWN
-    narration + transcript, stored in ``meta`` for review/edit BEFORE any
-    publish. Approved shorts only; never touches the short's status machine.
+    """YouTube-metadata sidecar: title/description/tags from the rendered
+    short's spoken audio, stored in ``meta`` for review/edit BEFORE any
+    publish. Completed shorts only; never touches the short's status machine.
     A generation failure is a failed job with the reason recorded — never a
     fabricated fallback."""
     short = _short(job.input["short_id"], deps)
     _cancelled(queue, job.id)
 
-    review = get_review(short)
-    if review is None or review.status != "approved":
-        queue.fail(job.id, "short is not approved — metadata generation runs only after approval")
+    if short["status"] != "completed":
+        queue.fail(job.id, "metadata generation requires a completed short")
         return
 
     meta = short.get("meta") or {}
@@ -2464,35 +2481,28 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     narration = (
         meta.get("narration") or stage_outputs.get("narrate") or short.get("narration") or {}
     )
-    narration_text = str(narration.get("full_text") or meta.get("script") or "").strip()
-
     candidate = _short_candidate(short, deps)
-    transcript_text = str(candidate.text or "").strip()
-
-    # For original-audio shorts without synthetic narration voiceover,
-    # the candidate transcript is the spoken audio!
     req = short.get("requirements") or {}
-    is_original_audio = (
-        req.get("narration_preference") == "original_audio"
-        or req.get("audio_mode") == "original"
-        or bool(narration.get("narration_disabled"))
-        or str(req.get("category") or "").lower()
-        in ("popular_dialogue", "dialogue", "action", "comedy", "punchline")
-    )
+    from ..media.transcribe import FasterWhisperTranscriber, TranscriptionError
 
-    if not narration_text:
-        if is_original_audio and transcript_text:
-            narration_text = f"Spoken Dialogue / Scene Audio:\n{transcript_text}"
-        elif is_original_audio:
-            dir_plan = meta.get("director_plan") or {}
-            hook = str(dir_plan.get("hook") or meta.get("hook") or req.get("hook") or "")
-            story = str(dir_plan.get("story_arc") or meta.get("story_arc") or "")
-            payoff = str(dir_plan.get("payoff") or meta.get("payoff") or req.get("payoff") or "")
-            if hook or story or payoff:
-                narration_text = f"Hook: {hook}\nStory: {story}\nPayoff: {payoff}"
-
-    if not narration_text:
-        queue.fail(job.id, "short has no narration text to base metadata on")
+    video_path = Path(short.get("output_path") or "")
+    if not video_path.is_file():
+        queue.fail(job.id, "metadata generation requires the rendered video")
+        return
+    try:
+        with tempfile.TemporaryDirectory(prefix="shorts-metadata-") as tmp:
+            audio_path = Path(tmp) / "rendered.wav"
+            deps.media.run(deps.media.ffmpeg_path, [
+                "-v", "error", "-y", "-i", str(video_path), "-vn", "-ac", "1",
+                "-ar", "16000", "-c:a", "pcm_s16le", str(audio_path),
+            ], deps.media.ffmpeg_timeout_s)
+            raw = FasterWhisperTranscriber(deps.settings).transcribe(audio_path)
+        transcript_text = " ".join(segment.text for segment in raw.segments).strip()
+    except (OSError, ValueError, RuntimeError, TranscriptionError) as exc:
+        queue.fail(job.id, f"rendered audio transcription failed: {exc}")
+        return
+    if not transcript_text:
+        queue.fail(job.id, "rendered video has no speech to base metadata on")
         return
 
     s = deps.settings
@@ -2522,8 +2532,8 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             language="en",
             tone=tone,
             duration_s=float(candidate.duration_s),
-            narration_text=narration_text,
-            transcript_text=transcript_text,
+            narration_text=transcript_text,
+            transcript_text="",
             max_retries=s.ai_max_retries,
         )
     except MetadataGenerationError as exc:

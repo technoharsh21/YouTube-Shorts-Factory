@@ -734,7 +734,7 @@ tbody tr:last-child td { border-bottom: none; }
 /* Creation wizard: show the whole journey without a cramped horizontal scroller. */
 .workflow-steps.wizard-steps {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: var(--sp-2);
   overflow: visible;
 }
@@ -1162,7 +1162,7 @@ tbody tr:last-child td { border-bottom: none; }
   .sidebar-group-label { display: none; }
   .sidebar-nav { flex-direction: row; padding: 0; }
   .sidebar-link { white-space: nowrap; }
-  .workflow-steps.wizard-steps { grid-template-columns: repeat(8, minmax(110px, 1fr)); overflow-x: auto; }
+  .workflow-steps.wizard-steps { grid-template-columns: repeat(7, minmax(110px, 1fr)); overflow-x: auto; }
 
   .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr 1fr; }
   .grid-stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
@@ -1172,7 +1172,7 @@ tbody tr:last-child td { border-bottom: none; }
 @media (max-width: 600px) {
   .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
   .workflow-steps { flex-wrap: wrap; gap: var(--sp-2); }
-  .workflow-steps.wizard-steps { grid-template-columns: repeat(8, 112px); }
+  .workflow-steps.wizard-steps { grid-template-columns: repeat(7, 112px); }
   .projects-toolbar { flex-direction: column; }
   .projects-toolbar input[type='search'], .projects-toolbar select { width: 100%; flex: auto; }
   .projects-create .card { padding: var(--sp-4); }
@@ -1591,3 +1591,40 @@ dialog.gen-config-dialog {
 @keyframes effect-demo-zoom { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.3); } }
 @keyframes effect-demo-color { 0%, 100% { filter: saturate(.7); } 50% { filter: saturate(1.6) contrast(1.15); } }
 @media (prefers-reduced-motion: reduce) { .effect-demo-zoom > span, .effect-demo-color > span { animation: none; } }
+
+/* Review: a compact video workspace beside its editable details. */
+.review-layout { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.review-preview, .review-metadata { min-width: 0; padding: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
+.review-section-heading, .review-metadata-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+.review-section-heading h3, .review-metadata-header h3 { margin: 4px 0 0; font-size: 18px; }
+.review-metadata-header { flex-wrap: wrap; }
+.review-metadata-header p { margin: 5px 0 0; color: var(--text-3); font-size: 13px; line-height: 1.5; }
+.review-eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .1em; }
+.review-ready { padding: 4px 9px; color: var(--ok); background: var(--ok-dim); border: 1px solid var(--ok-border); border-radius: 99px; font-size: 11px; font-weight: 600; }
+.review-player { display: flex; justify-content: center; overflow: hidden; border-radius: var(--radius); background: #080b10; }
+.review-player video { display: block; width: 100%; max-height: 440px; background: #000; object-fit: contain; }
+.review-download { width: 100%; margin-top: 14px; }
+.review-selector { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.review-selector-label { margin-right: 4px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.review-fields { display: grid; gap: 16px; }
+.review-fields label { display: grid; gap: 7px; color: var(--text); font-size: 13px; font-weight: 600; }
+.review-fields label > span { display: flex; justify-content: space-between; gap: 8px; }
+.review-fields small { color: var(--text-3); font-size: 11px; font-weight: 400; }
+.review-fields input, .review-fields textarea { width: 100%; font-weight: 400; }
+.review-fields textarea { resize: vertical; }
+.review-save { padding-top: 2px; }
+@media (max-width: 760px) {
+  .review-layout { grid-template-columns: 1fr; }
+  .review-preview, .review-metadata { padding: 16px; }
+  .review-player video { max-height: 420px; }
+}
+
+/* Autopilot cards fit their grid track even with long filenames or tags. */
+.autopilot-shorts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: var(--sp-4); align-items: start; }
+.autopilot-shorts-grid > .card { min-width: 0; margin-top: 0; }
+.autopilot-shorts-grid .card-body { min-width: 0; }
+.autopilot-short { display: flex; min-width: 0; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+.autopilot-short video { display: block; width: 100%; max-height: 380px; border-radius: var(--radius); background: #000; object-fit: contain; }
+.autopilot-short .btn-row { flex-wrap: wrap; }
+.autopilot-short .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.autopilot-source { color: var(--text-3); }
