@@ -39,7 +39,7 @@ class ShortTypeSelection(BaseModel):
     )
     dialogue_punchlines_count: int = Field(default=1, ge=0, le=5)
 
-    hindi_voice: str = Field(default="hi_IN-pratham-medium")
+    hindi_voice: str = Field(default="rohan-updated")
     english_voice: str = Field(default="en_US-ryan-high")
     recap_duration_s: float = Field(default=75.0, ge=45.0, le=120.0)
     clip_duration_s: float = Field(default=35.0, ge=15.0, le=60.0)

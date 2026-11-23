@@ -300,3 +300,15 @@ export function ProgressDots({ done, total }: { done: number; total: number }) {
 export function Warning({ children }: { children: ReactNode }) {
   return <div className="warning-box">{children}</div>;
 }
+
+/** Media glyph for download actions (video vs. thumbnail). */
+export function MediaIcon({ kind }: { kind: 'video' | 'thumbnail' }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {kind === 'video'
+        ? <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m10 9 5 3-5 3Z" /></>
+        : <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-5-5-9 9" /></>}
+    </svg>
+  );
+}

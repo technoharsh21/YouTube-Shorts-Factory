@@ -1826,7 +1826,9 @@ def short_thumbnail(short_id: str) -> dict[str, Any]:
     thumb = (short.get("meta") or {}).get("thumbnail")
     return {
         "short_id": short_id,
-        "enabled": _settings.thumbnails_enabled,
+        "enabled": _settings.thumbnails_enabled or bool(
+            (short.get("meta") or {}).get("core_compilation_id")
+        ),
         "generated": bool(thumb),
         **(thumb or {}),
     }
@@ -1844,7 +1846,9 @@ def enqueue_short_thumbnail(short_id: str) -> JobResponse:
     short = ShortRepository(_db).get(short_id)
     if short is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
-    if not _settings.thumbnails_enabled:
+    if not _settings.thumbnails_enabled and not (short.get("meta") or {}).get(
+        "core_compilation_id"
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="thumbnails are disabled (SSF_THUMBNAILS_ENABLED=false)",

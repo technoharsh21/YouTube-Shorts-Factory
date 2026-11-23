@@ -99,6 +99,7 @@ type VoiceOption = {
   label: string;
   is_default: boolean;
   language?: string;
+  supported_languages?: string[];
   quality?: string;
 };
 
@@ -249,7 +250,8 @@ export function buildConfig(
   } else {
     cfg.watermark_enabled = false;
   }
-  if (form.narration_voice !== d.narration_voice) cfg.narration_voice = form.narration_voice || undefined;
+  // Send the selected default voice too, so per-short settings activate its provider.
+  cfg.narration_voice = form.narration_voice || undefined;
   if (Object.keys(form.pronunciation_rules ?? {}).length)
     cfg.pronunciation_rules = form.pronunciation_rules;
   if (form.output_language !== d.output_language) cfg.output_language = form.output_language;
@@ -327,7 +329,8 @@ const QUALITY_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
 /** Best voice for a language: server default first, then quality, then id.
  *  Empty string = "no voice for this language" (server default applies). */
 export function bestVoiceForLanguage(voices: VoiceOption[], lang: string): string {
-  const match = voices.filter((v) => (v.language ?? '') === lang);
+  const match = voices.filter((v) => (v.language ?? '') === lang
+    || (v.supported_languages ?? []).includes(lang));
   if (match.length === 0) return '';
   match.sort((a, b) =>
     (b.is_default ? 1 : 0) - (a.is_default ? 1 : 0)
@@ -1527,12 +1530,11 @@ export function GenerateConfigFields({
                   const lang = e.target.value;
                   const current = voices.find(
                     (v) => v.id === form.narration_voice);
-                  const currentLang = current?.language
-                    ?? (form.narration_voice ? '' : 'en');
                   const next = { ...form, output_language: lang };
                   // Pair the voice with the language only when the current
                   // voice does not already fit it (explicit choices survive).
-                  if (currentLang !== lang) {
+                  if (current?.language !== lang
+                    && !(current?.supported_languages ?? []).includes(lang)) {
                     next.narration_voice = bestVoiceForLanguage(voices, lang);
                   }
                   onChange(next);
@@ -1554,12 +1556,14 @@ export function GenerateConfigFields({
                 <option value="">Server default</option>
                 {voices.map((v) => (
                   <option key={v.id} value={v.id}>
-                    {v.label}{v.language ? ` · ${v.language}` : ''}
+                    {v.label}{(v.supported_languages?.join('/') || v.language)
+                      ? ` · ${v.supported_languages?.join('/') || v.language}` : ''}
                     {v.is_default ? ' (default)' : ''}
                   </option>
                 ))}
               </select>
-              {!voices.some((v) => (v.language ?? '') === form.output_language)
+              {!voices.some((v) => (v.language ?? '') === form.output_language
+                || (v.supported_languages ?? []).includes(form.output_language))
                 && form.output_language !== 'en' && (
                 <div className="hint">
                   No installed voice for this language yet — the server default

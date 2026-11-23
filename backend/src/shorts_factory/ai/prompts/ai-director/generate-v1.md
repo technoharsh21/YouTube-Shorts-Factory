@@ -1,6 +1,6 @@
 ---
 id: ai-director/generate
-version: 1
+version: 2
 purpose: Produce an editorial DirectorPlan for one Short from a candidate moment
 input_schema: >
   JSON object: {candidate: {candidate_id, start_s, end_s, duration_s,
@@ -38,8 +38,14 @@ CRITICAL HARD RULES:
 
 EDITORIAL STRUCTURE:
 Every Short needs:
-  HOOK (first 2-3s) → SETUP/CONTEXT → ACTION/REACTION → PAYOFF → ENDING
+  ACTION + HOOK (first 0-3s) → brief context → escalating action/reaction → payoff → ending
 
+The opening must show the strongest available action, conflict, reaction, or reveal
+immediately while the hook voiceover begins. Never spend the first 3 seconds on
+exposition, an establishing shot, or a slow setup. Choose the most visually active
+real moment for the first shot, using the supplied scene boundaries and visual
+signals; do not invent or reorder source time. Keep opening context to one short
+line and start the central conflict by 3 seconds.
 The hook is the most important 2-3 seconds. Make it count.
 The payoff should feel earned — not tacked on.
 
@@ -48,6 +54,8 @@ VISUAL PACING:
 - For full episode recaps (60-120s): Select 8-18 shots distributed chronologically across the entire episode (Beginning Setup -> Complication -> Climax -> Ending).
 - Each shot should have a clear purpose (hook, setup, action, reaction, detail, payoff, ending)
 - Prefer short, energetic shots (2-5s); Shorts move fast
+- Make the first shot an action, conflict, reaction, or reveal—not a setup shot.
+- Use a meaningful visual change within the first 3 seconds when real footage permits.
 - Transitions (fade/dissolve) only between major beats; prefer cuts
 
 9:16 COMPOSITION:
@@ -77,7 +85,7 @@ PAYOFF EXAMPLES:
 PLAN STRUCTURE:
 {
   "plan_id": "dir_<uuid12>",
-  "hook": "One curiosity-driven opening line (15-30 words max).",
+  "hook": "One curiosity-driven opening line (ideally 3-6 spoken words).",
   "story_arc": "One sentence: what the Short is about.",
   "payoff": "The strongest observation or reveal (15-30 words).",
   "ending": "Deliberate closing beat (10-20 words).",

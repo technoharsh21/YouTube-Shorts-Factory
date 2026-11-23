@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Badge, Card, EmptyState, PageHeader, Stat } from '@/components/ui';
+import { Badge, Card, EmptyState, MediaIcon, PageHeader, Stat } from '@/components/ui';
 import { API_URL, api } from '@/lib/api';
 
 type Short = {
@@ -50,15 +50,13 @@ export default function AutopilotClient() {
     if (target && !loading) requestAnimationFrame(() => document.getElementById(target)?.scrollIntoView());
   }, [loading, pending, reviewed, tab]);
 
-  function downloadMedia(short: Short) {
-    for (const url of [short.video_url, short.thumbnail_url].filter(Boolean)) {
-      const link = document.createElement('a');
-      link.href = `${API_URL}${url}?download=1`;
-      link.download = '';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    }
+  function downloadMedia(url: string) {
+    const link = document.createElement('a');
+    link.href = `${API_URL}${url}?download=1`;
+    link.download = '';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   async function markPublished(short: Short) {
@@ -106,7 +104,8 @@ export default function AutopilotClient() {
               {short.tags.length > 0 && <small>{short.tags.join(', ')}</small>}
               {short.youtube_url && <a href={short.youtube_url} target="_blank" rel="noopener noreferrer">View on YouTube ↗</a>}
               <div className="btn-row">
-                <button type="button" className="secondary sm" onClick={() => downloadMedia(short)}>Download video &amp; thumbnail ⤓</button>
+                <button type="button" className="secondary sm" title="Download video (MP4)" aria-label="Download video (MP4)" onClick={() => downloadMedia(short.video_url)}><MediaIcon kind="video" /> Video</button>
+                {short.thumbnail_url && <button type="button" className="secondary sm" title="Download thumbnail (JPG)" aria-label="Download thumbnail (JPG)" onClick={() => downloadMedia(short.thumbnail_url)}><MediaIcon kind="thumbnail" /> Thumbnail</button>}
                 {tab === 'review' && <button type="button" className="sm" disabled={busy === short.id} onClick={() => void markPublished(short)}>Mark Published</button>}
               </div>
             </div>

@@ -43,12 +43,17 @@ class Settings(BaseSettings):
     db_path: Path = Path("storage/shorts_factory.db")
     media_root: Path = Path("storage/media")
     temp_dir: Path = Path("storage/tmp")
+    core_rvc_python: Path = Path("storage/rvc-venv/bin/python")
 
     # AI provider (Phase 3: providers are live; keys never logged)
     ai_provider: str = "none"  # none|mock|qwen|gemini|ollama|openai-compatible
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: SecretStr | None = None
+    #: Local hard caps for the configured Gemini model (Google quota windows).
+    ai_gemini_rpm: int = Field(default=15, ge=1)
+    ai_gemini_tpm: int = Field(default=250_000, ge=1)
+    ai_gemini_rpd: int = Field(default=500, ge=1)
     #: Bounded AI retries when output fails validation (spec §13).
     ai_max_retries: int = Field(default=2, ge=0, le=5)
     #: Max candidates sent in one evaluation call (context size control).
@@ -124,8 +129,8 @@ class Settings(BaseSettings):
     #: compresses gap first, then raises rate up to this bound).
     narration_max_words_per_minute: float = Field(default=190.0, gt=0, le=400)
 
-    # TTS / Piper (Phase 4). Paths are configuration, never hard-coded.
-    tts_provider: str = "piper"  # piper | mock | none
+    # TTS providers. Model and reference paths are configuration, never AI output.
+    tts_provider: str = "chatterbox"  # chatterbox | piper | mock
     piper_executable: str = "piper"
     piper_model: Path | None = None  # .onnx model file
     piper_config: Path | None = None  # optional .onnx.json (auto-derived)
@@ -135,6 +140,7 @@ class Settings(BaseSettings):
     #: Piper --length-scale: >1 slower, <1 faster (NOT a speed multiplier).
     piper_length_scale: float = Field(default=1.0, gt=0, le=3)
     piper_sentence_silence: float = Field(default=0.2, ge=0, le=2)
+    chatterbox_reference_audio: Path = Path("runtime/voice-clones/rohan-updated.wav")
 
     # Audio mix (Phase 4) — narration primary, source bed low.
     source_audio_volume: float = Field(default=0.06, ge=0, le=1)
@@ -560,6 +566,10 @@ class Settings(BaseSettings):
                 model=self.ai_model,
                 base_url=self.ai_base_url,
                 api_key=self.ai_api_key.get_secret_value() if self.ai_api_key else None,
+                quota_db_path=self.resolved_db_path().with_name("gemini_quota.sqlite3"),
+                quota_rpm=self.ai_gemini_rpm,
+                quota_tpm=self.ai_gemini_tpm,
+                quota_rpd=self.ai_gemini_rpd,
             )
             if provider is not None:
                 router.register_llm_provider(self.ai_provider, provider)

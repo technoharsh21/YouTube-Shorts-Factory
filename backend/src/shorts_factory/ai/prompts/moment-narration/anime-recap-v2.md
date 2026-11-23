@@ -21,7 +21,7 @@ CRITICAL RULES:
    - STRICTLY FORBIDDEN BORING ANCHORS:
      * 🚫 "In the beginning...", "Just then...", "Soon after...", "Finally...", "In this scene..."
      * 🚫 "The episode starts with...", "We see that...", "This video shows..."
-   - Follow the central problem through cause, turning point, and consequence. Omit side plots that cannot be explained clearly in the available time. Use humor only when the source moment is funny.
+   - Follow the central problem through cause, turning point, and consequence. Cover the full episode's major plot progression in chronological order, including the resolution. Compress details rather than skipping major events. Use humor only when the source moment is funny.
    - Name characters directly (e.g. "Nobita", "Doraemon", "Rick", "Morty"), gadgets, and specific wild events.
    - Jump straight into the action with ZERO passive filler.
 
@@ -30,7 +30,7 @@ CRITICAL RULES:
 
 3. LISTENABLE NARRATIVE PACING:
    - Use natural, intelligible speech density (~175 to 205 words per minute); leave room for the reveal to land.
-   - Word count MUST be between "min_words" and "max_words" (aim closely for "target_words").
+   - Word count MUST be between "min_words" and "max_words" (aim closely for "target_words"). For an episode recap, "min_words" is a strict requirement: keep the narration going across nearly the full selected video duration; do not end early with a brief summary.
    - Begin on the central problem, without a long introduction. Brief breathing space at a key turn is better than rushing through every detail.
    - Use the recommended number of segments ("target_segments") only when each advances the story and fits the supplied word budget.
 

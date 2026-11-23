@@ -13,6 +13,7 @@ import signal
 
 from ..batch import BatchDeps, BatchRunner
 from ..config import Settings, get_settings
+from ..core.worker import CoreRunner
 from ..db.database import Database
 from ..db.repos import (
     AiJobRepository,
@@ -226,6 +227,7 @@ class CompositeRunner(PipelineRunner):
         upload_runner: UploadRunner | None = None,
         external_runner: ExternalRunner | None = None,
         batch_runner: BatchRunner | None = None,
+        core_runner: CoreRunner | None = None,
     ) -> None:
         self._test = test_runner
         self._stages = stage_runner
@@ -234,6 +236,7 @@ class CompositeRunner(PipelineRunner):
         self._uploads = upload_runner
         self._external = external_runner
         self._batch = batch_runner
+        self._core = core_runner
 
     async def run(self, job: Job, queue: JobQueue) -> None:
         if job.type in STAGE_ORDER:
@@ -248,6 +251,8 @@ class CompositeRunner(PipelineRunner):
             await self._external.run(job, queue)
         elif job.type in {"batch.select", "batch.short"} and self._batch is not None:
             await self._batch.run(job, queue)
+        elif job.type == "core.render" and self._core is not None:
+            await self._core.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
         else:
@@ -306,6 +311,7 @@ async def amain(settings: Settings) -> None:
             None,  # Manual publication: queued YouTube jobs cannot run.
             external_runner,
             batch_runner,
+            CoreRunner(db, storage, media, settings),
         )
 
     queue = JobQueue(db, settings, make_runner=make_runner)

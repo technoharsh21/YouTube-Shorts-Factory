@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from ..logging_setup import get_logger
 from ..media.hashing import stable_fingerprint
@@ -35,23 +36,26 @@ class TTSError(RuntimeError):
 class TTSConfig:
     """Synthesis configuration — part of the artifact fingerprint."""
 
-    provider: str  # piper | mock
+    provider: str  # piper | chatterbox | mock
     executable: str = "piper"
     model: Path | None = None
     config: Path | None = None
     length_scale: float = 1.0
     sentence_silence: float = 0.2
+    language: str = "en"
     timeout_s: float = 600.0
 
     def fingerprint(self, text: str) -> str:
         return stable_fingerprint({
             "text_sha256": sha256_text(text),
             "provider": self.provider,
+            "provider_revision": 2 if self.provider == "chatterbox" else 1,
             "executable": self.executable,
             "model": str(self.model) if self.model else None,
             "config": str(self.config) if self.config else None,
             "length_scale": self.length_scale,
             "sentence_silence": self.sentence_silence,
+            "language": self.language,
         })
 
 
@@ -72,7 +76,7 @@ def sha256_text(text: str) -> str:
 def script_tts_fingerprint(cfg: TTSConfig, script: NarrationScript) -> str:
     """Include segment timing when it changes Piper's assembled waveform."""
     base = cfg.fingerprint(script.full_text)
-    if cfg.provider != "piper" or len(script.segments) <= 1:
+    if cfg.provider not in {"piper", "chatterbox"} or len(script.segments) <= 1:
         return base
     return stable_fingerprint({
         "base": base,
@@ -126,6 +130,61 @@ class PiperTTS:
             wav_part.unlink(missing_ok=True)
 
 
+class ChatterboxTTS:
+    """Local multilingual TTS with a cached model and speaker reference."""
+
+    name = "chatterbox"
+    _model: Any = None
+    _reference_audio: str | None = None
+    _lock = threading.Lock()
+
+    def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
+        import numpy as np
+
+        reference = cfg.model
+        if reference is None or not reference.is_file():
+            raise TTSError(f"Chatterbox reference audio not found: {reference}")
+        language = cfg.language.split("-", 1)[0].lower()
+        if language not in {"en", "hi"}:
+            raise TTSError(f"Rohan Updated does not support language {cfg.language!r}")
+
+        with self._lock:
+            try:
+                if self._model is None:
+                    from chatterbox.mtl_tts import (  # type: ignore[import-untyped]
+                        ChatterboxMultilingualTTS,
+                    )
+
+                    self.__class__._model = ChatterboxMultilingualTTS.from_pretrained(
+                        device="cpu"
+                    )
+                model: Any = self._model
+                reference_path = str(reference.resolve())
+                if self._reference_audio != reference_path:
+                    model.prepare_conditionals(reference_path)
+                    self.__class__._reference_audio = reference_path
+                audio = model.generate(text, language_id=language)
+                samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+                if samples.size == 0 or not np.isfinite(samples).all():
+                    raise TTSError("Chatterbox produced invalid audio samples")
+                pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype("<i2")
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                part = out_path.with_suffix(out_path.suffix + ".part")
+                try:
+                    with wave.open(str(part), "wb") as output:
+                        output.setnchannels(1)
+                        output.setsampwidth(2)
+                        output.setframerate(model.sr)
+                        output.writeframes(pcm.tobytes())
+                    part.replace(out_path)
+                finally:
+                    part.unlink(missing_ok=True)
+            except TTSError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — model failures are surfaced
+                raise TTSError(f"Chatterbox synthesis failed: {exc}") from exc
+
+
 class MockTTS:
     """Deterministic silent-WAV adapter for environments without Piper.
 
@@ -159,18 +218,20 @@ def make_tts(provider: str) -> TTSAdapter:
     key = provider.strip().lower()
     if key == "piper":
         return PiperTTS()
+    if key == "chatterbox":
+        return ChatterboxTTS()
     if key == "mock":
         return MockTTS()
-    raise TTSError(f"unknown tts provider: {provider!r} (expected piper|mock|none)")
+    raise TTSError(f"unknown tts provider: {provider!r} (expected piper|chatterbox|mock)")
 
 
-def _synthesize_segmented_piper(
+def _synthesize_segmented(
     adapter: TTSAdapter,
     script: NarrationScript,
     out_path: Path,
     cfg: TTSConfig,
 ) -> None:
-    """Synthesize each segment and composite with scheduled inter-segment silence."""
+    """Synthesize segments and composite with scheduled inter-segment silence."""
     temp_files: list[Path] = []
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -248,8 +309,8 @@ def synthesize_script(
     if script.narration_disabled or not script.full_text.strip():
         raise TTSError("cannot synthesize an empty/disabled narration script")
     fp = script_tts_fingerprint(cfg, script)
-    if len(script.segments) > 1 and adapter.name == "piper":
-        _synthesize_segmented_piper(adapter, script, out_path, cfg)
+    if len(script.segments) > 1 and adapter.name in {"piper", "chatterbox"}:
+        _synthesize_segmented(adapter, script, out_path, cfg)
     else:
         adapter.synthesize(script.full_text, out_path, cfg)
     inspect_wav(out_path)

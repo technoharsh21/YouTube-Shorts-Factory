@@ -1603,7 +1603,8 @@ dialog.gen-config-dialog {
 .review-ready { padding: 4px 9px; color: var(--ok); background: var(--ok-dim); border: 1px solid var(--ok-border); border-radius: 99px; font-size: 11px; font-weight: 600; }
 .review-player { display: flex; justify-content: center; overflow: hidden; border-radius: var(--radius); background: #080b10; }
 .review-player video { display: block; width: 100%; max-height: 440px; background: #000; object-fit: contain; }
-.review-download { width: 100%; margin-top: 14px; }
+.review-download { display: flex; gap: 8px; width: 100%; margin-top: 14px; }
+.review-download button { flex: 1; justify-content: center; }
 .review-selector { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .review-selector-label { margin-right: 4px; color: var(--text-2); font-size: 13px; font-weight: 600; }
 .review-fields { display: grid; gap: 16px; }

@@ -299,19 +299,22 @@ class VoiceSchema(BaseModel):
     label: str
     is_default: bool
     language: str = ""
+    supported_languages: list[str] = Field(default_factory=list)
     quality: str = ""
+    provider: str = "piper"
 
 
 @router.get("/render/voices", response_model=list[VoiceSchema])
 def render_voices() -> list[VoiceSchema]:
-    """Selectable Piper narration voices (never exposes server paths)."""
+    """Selectable narration voices (never exposes server paths)."""
     if _settings is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     from ..generation import available_voices
 
     return [
         VoiceSchema(
-            id=v.id, label=v.label, is_default=v.is_default, language=v.language, quality=v.quality
+            id=v.id, label=v.label, is_default=v.is_default, language=v.language,
+            supported_languages=v.supported_languages, quality=v.quality, provider=v.provider,
         )
         for v in available_voices(_settings)
     ]
@@ -331,7 +334,7 @@ def preview_render_voice(body: VoicePreviewRequest) -> Response:
     if _settings is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "settings not ready")
     from ..generation import GenerationConfig, GenerationConfigError
-    from ..tts.engine import PiperTTS, TTSConfig, TTSError, inspect_wav
+    from ..tts.engine import TTSConfig, TTSError, inspect_wav, make_tts
     from ..tts.pronunciation import apply_pronunciations
 
     try:
@@ -345,11 +348,14 @@ def preview_render_voice(body: VoicePreviewRequest) -> Response:
             raise ValueError("preview speech must be 1–1000 characters")
         with tempfile.TemporaryDirectory(prefix="ssf-voice-preview-") as directory:
             output = Path(directory) / "preview.wav"
-            PiperTTS().synthesize(spoken, output, TTSConfig(
-                provider="piper", executable=settings.piper_executable,
-                model=settings.piper_model, config=settings.piper_config,
+            make_tts(settings.tts_provider).synthesize(spoken, output, TTSConfig(
+                provider=settings.tts_provider, executable=settings.piper_executable,
+                model=(settings.chatterbox_reference_audio
+                       if settings.tts_provider == "chatterbox" else settings.piper_model),
+                config=settings.piper_config,
                 length_scale=settings.piper_length_scale,
-                sentence_silence=settings.piper_sentence_silence, timeout_s=60,
+                sentence_silence=settings.piper_sentence_silence, language=body.language,
+                timeout_s=600,
             ))
             inspect_wav(output)
             if output.stat().st_size > 20 * 1024 * 1024:
@@ -494,13 +500,13 @@ def generation_config_options() -> dict[str, Any]:
     from ..generation import GenerationConfig, available_voices, language_label
 
     s = _settings
-    default_voice = ""
     voices = available_voices(s)
-    if s.piper_model:
-        for v in voices:
-            if v.is_default:
-                default_voice = v.id
-                break
+    default_voice_info = next((v for v in voices if v.is_default), None)
+    default_voice = default_voice_info.id if default_voice_info else ""
+    default_speech_rate = (
+        1.0 if default_voice_info and default_voice_info.provider == "chatterbox"
+        else round(1.0 / s.piper_length_scale, 3) if s.piper_length_scale else 1.0
+    )
     presets = []
     for p in PRESETS.values():
         presets.append(
@@ -514,7 +520,12 @@ def generation_config_options() -> dict[str, Any]:
                 "ducking": p.audio_mix.ducking,
             }
         )
-    langs = sorted({v.language for v in voices if v.language} | {"en"})
+    langs = sorted({
+        language
+        for voice in voices
+        for language in (voice.supported_languages or [voice.language])
+        if language
+    } | {"en"})
     languages = [{"code": c, "label": language_label(c)} for c in langs]
 
     logo_file = Path(getattr(s, "branding_dir", Path("storage/branding"))) / "logo.png"
@@ -561,7 +572,7 @@ def generation_config_options() -> dict[str, Any]:
             "render_encoder": s.render_encoder,
             "captions_enabled": (profile_from_settings(s).caption_profile.enabled),
             "narration_voice": default_voice,
-            "speech_rate": round(1.0 / s.piper_length_scale, 3) if s.piper_length_scale else 1.0,
+            "speech_rate": default_speech_rate,
             "tone": "",
             "custom_instruction": "",
             "source_audio_volume": s.source_audio_volume,

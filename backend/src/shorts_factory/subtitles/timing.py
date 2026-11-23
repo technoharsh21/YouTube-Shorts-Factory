@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 from ..media.transcript import TranscriptDocument
 from ..narration.model import NarrationScript
@@ -137,7 +138,7 @@ def narration_words_from_audio(
             word_timestamps=True,
             language=lang,
         )
-        raw_intervals: list[tuple[float, float, str]] = []
+        raw_intervals: list[tuple[float, float, str, str]] = []
         seg_list = script.segments or []
 
         for seg in segments_gen:
@@ -162,28 +163,97 @@ def narration_words_from_audio(
                     if s.relative_start_s - 0.5 <= w_start <= s.relative_end_s + 1.0:
                         matched_seg_id = s.segment_id
                         break
-                raw_intervals.append((w_start, w_end, matched_seg_id))
+                raw_intervals.append((w_start, w_end, w.word.strip(), matched_seg_id))
 
-        if (len(raw_intervals) == len(script_words) and raw_intervals
-                and all(raw_intervals[i][0] >= raw_intervals[i - 1][1]
-                        for i in range(1, len(raw_intervals)))):
-            whisper_words: list[TimedWord] = []
-            for i, (seg_id, word_text) in enumerate(script_words):
-                w_start, w_end, matched_seg = raw_intervals[i]
-                whisper_words.append(
-                    TimedWord(
-                        text=word_text,  # Authoritative script word in the target language.
-                        start_s=w_start,
-                        end_s=w_end,
-                        segment_id=seg_id or matched_seg,
-                        origin="narration-word-timestamps",
-                    )
-                )
-            return whisper_words
+        aligned = _align_script_words_to_audio(
+            script_words, raw_intervals, max_duration_s=max_duration_s
+        )
+        if aligned is not None:
+            return aligned
     except Exception:  # noqa: BLE001 — fallback to theoretical timing
         pass
 
     return narration_words(script)
+
+
+def _align_script_words_to_audio(
+    script_words: list[tuple[str, str]],
+    audio_words: list[tuple[float, float, str, str]],
+    *,
+    max_duration_s: float | None,
+) -> list[TimedWord] | None:
+    """Align authoritative script text to ASR word times despite recognition edits."""
+    if not script_words or not audio_words:
+        return None
+
+    def normalize(word: str) -> str:
+        return re.sub(r"[^\w]", "", word.casefold())
+
+    script_tokens = [normalize(word) for _, word in script_words]
+    audio_tokens = [normalize(word) for _, _, word, _ in audio_words]
+    matcher = SequenceMatcher(None, script_tokens, audio_tokens, autojunk=False)
+    if matcher.ratio() < 0.55:
+        return None
+
+    aligned: list[tuple[float, float] | None] = [None] * len(script_words)
+    for tag, s0, s1, a0, a1 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(s1 - s0):
+                aligned[s0 + offset] = audio_words[a0 + offset][:2]
+        elif tag == "replace" and a1 > a0:
+            span_start, span_end = audio_words[a0][0], audio_words[a1 - 1][1]
+            count = s1 - s0
+            step = max(0.0, span_end - span_start) / count
+            for offset in range(count):
+                aligned[s0 + offset] = (
+                    span_start + offset * step,
+                    span_end if offset == count - 1 else span_start + (offset + 1) * step,
+                )
+
+    # Interpolate words Whisper omitted between the nearest aligned words.
+    index = 0
+    while index < len(aligned):
+        if aligned[index] is not None:
+            index += 1
+            continue
+        start = index
+        while index < len(aligned) and aligned[index] is None:
+            index += 1
+        count = index - start
+        previous = aligned[start - 1] if start else None
+        left = previous[1] if previous is not None else 0.0
+        following = aligned[index] if index < len(aligned) else None
+        right = (
+            following[0]
+            if following is not None
+            else max_duration_s or audio_words[-1][1]
+        )
+        step = max(0.0, right - left) / count
+        for offset in range(count):
+            aligned[start + offset] = (left + offset * step, left + (offset + 1) * step)
+
+    result: list[TimedWord] = []
+    previous_end = 0.0
+    for (segment_id, text), interval in zip(script_words, aligned, strict=True):
+        assert interval is not None
+        start, end = interval
+        start = max(previous_end, start, 0.0)
+        end = max(start + 0.01, end)
+        if max_duration_s is not None:
+            if start >= max_duration_s:
+                return None
+            end = min(end, max_duration_s)
+        if end <= start:
+            return None
+        result.append(TimedWord(
+            text=text,
+            start_s=round(start, 3),
+            end_s=round(end, 3),
+            segment_id=segment_id,
+            origin="narration-word-timestamps",
+        ))
+        previous_end = end
+    return result
 
 
 def transcript_words(

@@ -40,6 +40,7 @@ import {
   EmptyState,
   ErrorState,
   Loading,
+  MediaIcon,
   PageHeader,
   ProgressBar,
   ScoreBar,
@@ -149,7 +150,8 @@ type ShortFull = {
   candidate_id?: string;
   created_at: string;
   review?: Review | null;
-  meta?: { review?: Review; thumbnail?: { path?: string } } | null;
+  meta?: { review?: Review; thumbnail?: { path?: string }; core_compilation_id?: string } | null;
+  version?: { version_number: number; parent_short_id: string | null; lineage: string[] } | null;
 };
 
 /* ── Constants ───────────────────────────────────────────────────────────── */
@@ -415,6 +417,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
     phase === 'home' ? `/sources/project/${projectId}` : null,
   );
   const [homeShorts, setHomeShorts] = useState<ShortFull[]>([]);
+  const projectShorts = homeShorts.filter((short) => !homeShorts.some((newer) =>
+    newer.status === 'completed'
+    && newer.meta?.core_compilation_id
+    && newer.meta.core_compilation_id === short.meta?.core_compilation_id
+    && newer.version?.lineage.includes(short.id)));
   const [homeTick, setHomeTick] = useState(0);
 
   // Upload state
@@ -645,6 +652,11 @@ export default function Wizard({ projectId }: { projectId: string }) {
         );
         if (pickSrc) {
           const src = sources.find((s) => s && s.id === pickSrc.source_id) ?? latest;
+          if (pickSrc.meta?.core_compilation_id && pickSrc.status === 'completed') {
+            setSource(src);
+            setPhase('home');
+            return;
+          }
           void resumeFromSource(src, shorts);
         } else {
           void resumeFromSource(latest, shorts);
@@ -1294,6 +1306,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
         }
         actions={
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Link className="secondary" href={`/projects/${projectId}/core`}>Create Core Compilation</Link>
             <Link className="secondary" href="/projects">
               ← All projects
             </Link>
@@ -1339,7 +1352,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
               <button onClick={() => setPhase('upload')}>
                 Add another video
               </button>
-              {homeShorts.some((s) => s && s.status === 'completed') && (
+              {projectShorts.some((s) => s && s.status === 'completed') && (
                 <button
                   type="button"
                   onClick={() => router.push('/autopilot')}
@@ -1369,7 +1382,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 </thead>
                 <tbody>
                   {homeSources.data.map((s) => {
-                    const n = (Array.isArray(homeShorts) ? homeShorts : []).filter((x) => x && x.source_id === s.id).length;
+                    const n = projectShorts.filter((x) => x && x.source_id === s.id).length;
                     return (
                       <tr key={s.id}>
                         <td>{s.filename}</td>
@@ -1388,7 +1401,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
             )}
 
             <h3 style={{ fontSize: 14, margin: '16px 0 8px' }}>Shorts</h3>
-            {!Array.isArray(homeShorts) || homeShorts.length === 0 ? (
+            {projectShorts.length === 0 ? (
               <p className="muted" style={{ fontSize: 12 }}>None yet.</p>
             ) : (
               <table style={{ fontSize: 12 }}>
@@ -1396,16 +1409,28 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   <tr><th>Short</th><th>Generation</th><th>Review</th><th /></tr>
                 </thead>
                 <tbody>
-                  {homeShorts
+                  {projectShorts
                     .slice()
                     .sort((a, b) => (b?.created_at || '').localeCompare(a?.created_at || ''))
                     .map((s) => (
                       <tr key={s.id}>
-                        <td className="mono" title={s.id}>{s.id.slice(0, 8)}…</td>
+                        <td>
+                          {s.meta?.core_compilation_id ? (
+                            <div>
+                              <strong>Core Compilation</strong>
+                              {s.status === 'completed' && <video controls preload="metadata"
+                                aria-label="Play Core Compilation"
+                                src={mediaUrl(`/shorts/${s.id}/media/video`)}
+                                style={{ display: 'block', width: 180, maxHeight: 240, marginTop: 8 }} />}
+                            </div>
+                          ) : <span className="mono" title={s.id}>{s.id.slice(0, 8)}…</span>}
+                        </td>
                         <td><Badge status={s.status} /></td>
                         <td><Badge status={s.status} /></td>
                         <td>
-                          {s.status === 'completed' ? (
+                          {s.meta?.core_compilation_id && s.status === 'completed' ? (
+                            <Link className="secondary" href={`/shorts/${s.id}`}>Open Core Short</Link>
+                          ) : s.status === 'completed' ? (
                             <ActionButton onClick={() => router.push('/autopilot')}>
                               Review in Autopilot →
                             </ActionButton>
@@ -3225,19 +3250,24 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   poster={activeShort.meta?.thumbnail?.path ? mediaUrl(`/shorts/${activeShort.id}/media/thumbnail`) : undefined}
                   src={mediaUrl(`/shorts/${activeShort.id}/media/video`)}
                 /></div>
-                <button type="button" className="secondary review-download" onClick={() => {
-                  const files = ['video', ...(activeShort.meta?.thumbnail?.path ? ['thumbnail'] : [])];
-                  for (const file of files) {
-                    const link = document.createElement('a');
-                    link.href = mediaUrl(`/shorts/${activeShort.id}/media/${file}?download=1`);
-                    link.download = '';
-                    document.body.appendChild(link);
-                    link.click();
-                    link.remove();
-                  }
-                }}>
-                  ↓ &nbsp;{activeShort.meta?.thumbnail?.path ? 'Download video & thumbnail' : 'Download video'}
-                </button>
+                <div className="review-download">
+                  {[
+                    { file: 'video', label: 'Video (MP4)' },
+                    ...(activeShort.meta?.thumbnail?.path ? [{ file: 'thumbnail', label: 'Thumbnail (JPG)' }] : []),
+                  ].map(({ file, label }) => (
+                    <button key={file} type="button" className="secondary" title={`Download ${label}`}
+                      aria-label={`Download ${label}`} onClick={() => {
+                        const link = document.createElement('a');
+                        link.href = mediaUrl(`/shorts/${activeShort.id}/media/${file}?download=1`);
+                        link.download = '';
+                        document.body.appendChild(link);
+                        link.click();
+                        link.remove();
+                      }}>
+                      <MediaIcon kind={file === 'video' ? 'video' : 'thumbnail'} /> {file === 'video' ? 'Video' : 'Thumbnail'}
+                    </button>
+                  ))}
+                </div>
                 </div>
                 <ShortMetadataEditor key={activeShort.id} shortId={activeShort.id} />
                 </div>

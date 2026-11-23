@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 from ..candidates.model import Candidate
 from ..candidates.requirements import ShortRequirements
@@ -59,6 +60,7 @@ def generate_narration_routed(
     max_words_per_minute: float = 190.0,
     segment_gap_s: float = 0.3,
     max_retries: int = 2,
+    visual_scenes: list[dict[str, Any]] | None = None,
 ) -> NarrationOutcome:
     """Generate narration using router-selected provider with fallback chains.
 
@@ -127,7 +129,9 @@ def generate_narration_routed(
             max_words_per_minute = 195.0
     else:
         prompt = load_prompt(NARRATE_PROMPT_PATH)
-    payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
+    payload_json = _build_payload(
+        candidate, requirements, words_per_minute, max_words_per_minute, visual_scenes
+    )
     budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:
         payload_json = payload_json[:MAX_PROMPT_CHARS] + "\n…truncated"
@@ -137,6 +141,12 @@ def generate_narration_routed(
         "Respond ONLY with a JSON object in the exact schema given. "
         "Do not output timestamps. Do not output any field not in the schema."
     ) + editorial_guidance(requirements)
+    if visual_scenes:
+        system += (
+            " Match the narration to the supplied visual_scenes in chronological order. "
+            "Describe the visible actions and reactions as they happen; use the transcript "
+            "for spoken facts and names. Do not narrate a different event or invent visuals."
+        )
     base_user = prompt.render(
         requirements=requirements.model_dump_json(), candidate_json=payload_json
     )

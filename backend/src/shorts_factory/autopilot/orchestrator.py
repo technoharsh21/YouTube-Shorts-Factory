@@ -374,7 +374,7 @@ def on_episode_analysis_completed(
             cand_repo.insert_many([cand])
             g_cfg = GenerationConfig(
                 render_profile="anime_recap",
-                narration_voice="hi_IN-pratham-medium",
+                narration_voice="rohan-updated",
                 output_language="hi",
                 speech_rate=1.15,
                 source_audio_volume=0.0,
@@ -422,7 +422,7 @@ def on_episode_analysis_completed(
             cand_repo.insert_many([cand])
             g_cfg = GenerationConfig(
                 render_profile="anime_recap",
-                narration_voice="en_US-ryan-high",
+                narration_voice="rohan-updated",
                 output_language="en",
                 speech_rate=1.10,
                 source_audio_volume=0.0,

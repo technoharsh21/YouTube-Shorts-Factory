@@ -25,6 +25,12 @@ dependencies = [
   # Required by FastAPI for multipart/form-data (browser file uploads).
   "python-multipart>=0.0.9",
   "pillow>=11",
+  "piper-tts==1.8.0",
+  "chatterbox-tts==0.1.7",
+  "torch==2.6.0",
+  "torchaudio==2.6.0",
+  # Chatterbox's Perth watermarker imports pkg_resources at runtime.
+  "setuptools<81",
 ]
 
 [project.optional-dependencies]
@@ -52,3 +58,12 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM"]
 python_version = "3.12"
 strict = true
 mypy_path = "src"
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }

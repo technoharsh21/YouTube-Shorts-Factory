@@ -359,6 +359,35 @@ def _get_effective_recap_duration(
     return candidate.duration_s
 
 
+def _candidate_visual_scenes(candidate: Candidate, deps: ShortDeps) -> list[dict[str, Any]]:
+    """Load source-verified VLM scene summaries overlapping this candidate."""
+    artifact = deps.artifacts.latest_for_source(candidate.source_id, "vlm-scene-index")
+    if not artifact or not artifact.storage_path or not Path(artifact.storage_path).is_file():
+        return []
+    try:
+        from ..vlm.scene_indexer import VLMSceneIndexDocument
+
+        doc = VLMSceneIndexDocument.model_validate_json(
+            Path(artifact.storage_path).read_text(encoding="utf-8")
+        )
+        if doc.source_sha256 != candidate.source_sha256 or doc.model == "fallback":
+            return []
+        return [
+            {
+                "start_s": scene.start_s,
+                "end_s": scene.end_s,
+                "visual_summary": scene.visual_summary,
+                "characters": scene.characters,
+                "visual_mood": scene.visual_mood,
+            }
+            for scene in doc.find_scenes_covering(candidate.start_s, candidate.end_s)
+            if scene.visual_summary
+        ]
+    except Exception as exc:  # noqa: BLE001 — transcript-only fallback is intentional
+        log.warning("candidate narration visual context unavailable: %s", type(exc).__name__)
+        return []
+
+
 def _after_tts(deps: ShortDeps) -> str | None:
     """Sidecar that sits INSIDE the chain after ``tts`` when enabled:
     captions need the synthesized narration audio (and transcript) to produce
@@ -623,6 +652,11 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
 
     candidate = _short_candidate(short, deps)
     reqs = _requirements(short, deps)
+    visual_scenes = (
+        _candidate_visual_scenes(candidate, deps)
+        if reqs.narration_preference != "original_audio"
+        else []
+    )
 
     outcome_attempts = 0
     if (candidate.generation_method == "visual_window"
@@ -673,6 +707,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     words_per_minute=deps.settings.narration_words_per_minute,
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
+                    visual_scenes=visual_scenes,
                 )
         elif router is not None:
             from ..ai.routed_narration import generate_narration_routed
@@ -686,6 +721,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     words_per_minute=deps.settings.narration_words_per_minute,
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
+                    visual_scenes=visual_scenes,
                 )
             except Exception:  # noqa: BLE001
                 # Router failed, fall back to direct generation
@@ -698,6 +734,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     words_per_minute=deps.settings.narration_words_per_minute,
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
+                    visual_scenes=visual_scenes,
                 )
         else:
             outcome = generate_narration(
@@ -709,6 +746,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 words_per_minute=deps.settings.narration_words_per_minute,
                 max_words_per_minute=deps.settings.narration_max_words_per_minute,
                 segment_gap_s=deps.settings.narration_segment_gap_s,
+                visual_scenes=visual_scenes,
             )
         outcome_attempts = outcome.attempts
         if outcome.error or outcome.script is None:
@@ -1006,10 +1044,19 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     cfg = TTSConfig(
         provider=deps.settings.tts_provider,
         executable=deps.settings.piper_executable,
-        model=deps.settings.piper_model,
-        config=deps.settings.piper_config,
+        model=(deps.settings.chatterbox_reference_audio
+               if deps.settings.tts_provider == "chatterbox"
+               else deps.settings.piper_model),
+        config=(None if deps.settings.tts_provider == "chatterbox"
+                else deps.settings.piper_config),
         length_scale=eff_length_scale,
         sentence_silence=eff_sentence_silence,
+        language=str(
+            gen_cfg.get("output_language")
+            or (short.get("requirements") or {}).get("language")
+            or (short.get("requirements") or {}).get("output_language")
+            or "en"
+        ),
     )
     from ..generation import generation_from_requirements
     from ..tts.pronunciation import speech_script
@@ -1536,7 +1583,7 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     short = _short(job.input["short_id"], deps)
     deps = _effective_deps(short, deps)
     s = deps.settings
-    if not s.thumbnails_enabled:
+    if not s.thumbnails_enabled and not (short.get("meta") or {}).get("core_compilation_id"):
         queue.complete(job.id, {"short_id": short["id"], "skipped": "thumbnails disabled"})
         return
     if short["status"] != "completed":
@@ -2529,9 +2576,11 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         draft = generate_metadata(
             provider,
             provider_model=s.ai_model,
-            language="en",
+            language=str(req.get("language") or "en"),
             tone=tone,
-            duration_s=float(candidate.duration_s),
+            duration_s=float(
+                (meta.get("validation") or {}).get("duration_s") or candidate.duration_s
+            ),
             narration_text=transcript_text,
             transcript_text="",
             max_retries=s.ai_max_retries,

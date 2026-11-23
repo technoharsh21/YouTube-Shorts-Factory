@@ -327,7 +327,10 @@ class GenerationConfig(BaseModel):
             and self.narration_preference != "original_audio"
         ):
             language = self.output_language.split("-", 1)[0]
-            matches = [v for v in available_voices(settings) if v.language == language]
+            matches = [
+                v for v in available_voices(settings)
+                if v.language == language or language in v.supported_languages
+            ]
             if not matches:
                 raise GenerationConfigError(
                     f"no installed narration voice for language {self.output_language!r}"
@@ -338,11 +341,13 @@ class GenerationConfig(BaseModel):
 
         if selected_voice:
             voice = resolve_voice_model(settings, selected_voice)
-            update["piper_model"] = voice.path
-            # Drop any global .onnx.json so Piper re-derives the sidecar
-            # belonging to the SELECTED voice (a stale config .json against
-            # a different model .onnx mispronounces or fails).
-            update["piper_config"] = None
+            update["tts_provider"] = voice.provider
+            if voice.provider == "chatterbox":
+                update["chatterbox_reference_audio"] = voice.path
+            else:
+                update["piper_model"] = voice.path
+                # Drop a global sidecar so Piper re-derives the selected voice's config.
+                update["piper_config"] = None
         if self.speech_rate is not None:
             # Piper length-scale is a duration multiplier (inverse of rate).
             update["piper_length_scale"] = round(1.0 / self.speech_rate, 4)
@@ -381,7 +386,7 @@ class GenerationConfig(BaseModel):
 
 
 class VoiceInfo(BaseModel):
-    """One selectable Piper voice (public shape — paths are server-local)."""
+    """One selectable narration voice (paths are server-local)."""
 
     id: str
     label: str
@@ -389,6 +394,8 @@ class VoiceInfo(BaseModel):
     #: Base language code of the voice ("en", "hi", ...) — from the voice
     #: sidecar, falling back to the id prefix (``hi_IN-…`` → ``hi``).
     language: str = ""
+    supported_languages: list[str] = Field(default_factory=list)
+    provider: str = "piper"
     #: Piper voice quality parsed from the id suffix (high/medium/low).
     quality: str = ""
     #: Server-local model file. Excluded from API responses (never exposed).
@@ -396,7 +403,7 @@ class VoiceInfo(BaseModel):
 
 
 def available_voices(settings: Settings) -> list[VoiceInfo]:
-    """Piper voices on disk (``piper_voices_dir`` + the configured default)."""
+    """Installed Piper voices and configured local voice clones."""
     voices: dict[str, VoiceInfo] = {}
     default_path = str(settings.piper_model) if settings.piper_model else None
     root = settings.piper_voices_dir
@@ -418,9 +425,22 @@ def available_voices(settings: Settings) -> list[VoiceInfo]:
             quality=_voice_quality(vid),
             path=path.resolve(),
             is_default=(
-                default_path is not None
+                not settings.chatterbox_reference_audio.is_file()
+                and default_path is not None
                 and str(path.resolve()) == str(Path(default_path).resolve())
             ),
+        )
+    clone_path = settings.chatterbox_reference_audio
+    if not clone_path.is_absolute():
+        clone_path = Path.cwd() / clone_path
+    if clone_path.is_file():
+        voices["rohan-updated"] = VoiceInfo(
+            id="rohan-updated",
+            label="Rohan Updated",
+            is_default=True,
+            supported_languages=["en", "hi"],
+            provider="chatterbox",
+            path=clone_path.resolve(),
         )
     return sorted(voices.values(), key=lambda v: v.id)
 

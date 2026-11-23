@@ -771,11 +771,30 @@ def _build_migrations() -> dict[int, str]:
     CREATE INDEX IF NOT EXISTS ix_transition_assets_created
         ON transition_assets(created_at);
     """,
+    18: """
+    CREATE TABLE core_compilations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_ids_json TEXT NOT NULL,
+        run_ids_json TEXT NOT NULL,
+        moments_json TEXT NOT NULL DEFAULT '[]',
+        label TEXT NOT NULL DEFAULT 'CORE :',
+        status TEXT NOT NULL DEFAULT 'draft',
+        short_id TEXT REFERENCES shorts(id) ON DELETE SET NULL,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX ix_core_compilations_project ON core_compilations(project_id);
+    """,
+    19: """
+    ALTER TABLE core_compilations ADD COLUMN style_json TEXT NOT NULL DEFAULT '{}';
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 17  # Global transition overlay library
+LATEST_SCHEMA_VERSION = 19  # Core presentation options
 
 
 

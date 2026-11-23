@@ -98,6 +98,10 @@ def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
 
 def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     """Minimum acceptable word count (tolerant lower bound to prevent hard failure)."""
+    if candidate.generation_method == "episode_recap":
+        # Keep target_words as the generation aim, but allow normal model and
+        # speech-rate variance instead of failing a nearly complete recap.
+        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.85))
     if candidate.duration_s < 15.0:
         return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
     if candidate.duration_s < 45.0:
@@ -138,6 +142,7 @@ def _build_payload(
     requirements: ShortRequirements,
     words_per_minute: float,
     max_words_per_minute: float,
+    visual_scenes: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build the candidate JSON for the narration prompt.
 
@@ -163,6 +168,7 @@ def _build_payload(
                 f"Write {seg_count} (~{target_words} words)."
             ),
             "transcript": candidate.text,
+            "visual_scenes": visual_scenes or [],
         },
         "requirements": {
             "tone": requirements.tone or "",
@@ -197,6 +203,7 @@ def generate_narration(
     max_words_per_minute: float = 190.0,
     segment_gap_s: float = 0.3,
     prompt: PromptSpec | None = None,
+    visual_scenes: list[dict[str, Any]] | None = None,
 ) -> NarrationOutcome:
     """Generate, validate and normalize one narration script (untimed).
 
@@ -270,7 +277,9 @@ def generate_narration(
                 max_words_per_minute = 195.0
         else:
             prompt = load_prompt(NARRATE_PROMPT_PATH)
-    payload_json = _build_payload(candidate, requirements, words_per_minute, max_words_per_minute)
+    payload_json = _build_payload(
+        candidate, requirements, words_per_minute, max_words_per_minute, visual_scenes
+    )
     budget = word_budget(candidate, max_words_per_minute)
     if len(payload_json) > MAX_PROMPT_CHARS:
         payload_json = payload_json[:MAX_PROMPT_CHARS] + "\n…truncated"
@@ -280,6 +289,12 @@ def generate_narration(
         "Respond ONLY with a JSON object in the exact schema given. "
         "Do not output timestamps. Do not output any field not in the schema."
     ) + editorial_guidance(requirements)
+    if visual_scenes:
+        system += (
+            " Match the narration to the supplied visual_scenes in chronological order. "
+            "Describe the visible actions and reactions as they happen; use the transcript "
+            "for spoken facts and names. Do not narrate a different event or invent visuals."
+        )
     base_user = prompt.render(
         requirements=requirements.model_dump_json(), candidate_json=payload_json
     )

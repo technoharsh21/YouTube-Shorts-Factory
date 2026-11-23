@@ -88,6 +88,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from .openshorts_routes import init_openshorts_service
         init_openshorts_service(db, queue, settings, storage)
         init_batch_service(db, queue, settings)
+        from .core_routes import init_core
+        init_core(db, queue, settings)
         from .ai_routes import init_ai_routes
         from .autopilot_routes import init_autopilot_service
         from .branding_routes import init_branding_routes
@@ -142,10 +144,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .ai_routes import _ai
     from .autopilot_routes import _router as autopilot_router
     from .branding_routes import router as branding_router
+    from .core_routes import router as core_router
     from .product_routes import router as product_router
     from .storage_routes import router as storage_router
     from .template_routes import router as template_router
     app.include_router(_ai)
+    app.include_router(core_router)
     app.include_router(product_router)
     app.include_router(autopilot_router)
     app.include_router(storage_router)

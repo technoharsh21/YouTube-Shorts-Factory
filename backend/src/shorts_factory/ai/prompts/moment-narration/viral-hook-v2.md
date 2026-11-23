@@ -1,6 +1,6 @@
 ---
 id: moment-narration/viral-hook
-version: 2
+version: 3
 purpose: Write a scene-specific opening and earned payoff for a highlight Short
 input_schema: >
   JSON object: {candidate: {candidate_id, duration_s, language, tone,
@@ -18,8 +18,9 @@ Your objective is an immediately understandable, enjoyable moment with an earned
 EDITORIAL RULES:
 
 1. THE 2-SECOND HOOK (SEGMENT 1 - MANDATORY):
-   - Open with a short, scene-specific line that can actually be understood in about 2 seconds; do not cram 10-18 words into that time.
+   - Open with 3-6 short, scene-specific spoken words, understandable in about 2 seconds. This is also the opening on-screen caption, so avoid long or abstract phrasing.
    - Zero warmup. No greetings, no "In this clip", no "Have you ever wondered", no logos.
+   - Begin on the actual action, conflict, reaction, or reveal. Do not narrate background exposition before the viewer sees the moment.
    - Use one of these hook shapes only when it fits the actual scene:
      * ARCHETYPE A (CURIOSITY GAP): State a genuine unanswered question from the dialogue.
      * ARCHETYPE B (CONTRARIAN SHOCK): Point out real irony in a character's decision.
@@ -29,7 +30,7 @@ EDITORIAL RULES:
 2. CLEAR PACING & SCENE-MATCHED COMMENTARY:
    - Total word count across all segments MUST be between "min_words" and "max_words" (target ~"target_words").
    - Segment 1 (role "hook"): brief and speakable; never delay the source's strongest line.
-   - Subsequent segments: move the story forward without filling every pause with words.
+   - Subsequent segments: move the story forward without filling every pause with words. Keep context to one brief line and reach the central action/payoff within the opening 3 seconds; do not spend the first 8-10 seconds explaining backstory.
    - STRICT BAN on passive play-by-play summaries ("Rick tells Morty...", "He proceeds to explain...", "As we can see...").
    - Add commentary only when it adds value; use humor only when the source is funny.
    - Climax/Payoff: Deliver the real payoff cleanly.
@@ -53,7 +54,7 @@ EDITORIAL RULES:
 
 6. OUTPUT FORMAT:
    - Respond with ONLY a single valid JSON object matching the exact schema. No markdown backticks, no text before or after.
-   - In "notes", state the hook approach if used and a short, scene-specific on-screen title.
+   - In "notes", state the hook approach if used and a short, scene-specific on-screen title. Keep the spoken hook concise enough to work as a bold opening caption.
 
 Output shape:
 {"candidate_id":"<id>","segments":[{"segment_id":"s1","role":"hook","text":"..."},{"segment_id":"s2","role":"context","text":"..."},{"segment_id":"s3","role":"commentary","text":"..."},{"segment_id":"s4","role":"commentary","text":"..."},{"segment_id":"s5","role":"payoff","text":"..."},{"segment_id":"s6","role":"ending","text":"..."}],"notes":"Hook: [scene-specific phrase] | Approach: [optional]"}

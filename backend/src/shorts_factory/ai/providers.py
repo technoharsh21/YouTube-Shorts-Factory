@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -55,9 +55,15 @@ class LLMProvider(Protocol):
 class _HttpProviderBase:
     """Shared POST-JSON helper that scrubs the request from errors."""
 
-    def _post_json(self, url: str, payload: dict[str, object],
-                   headers: dict[str, str], *, timeout_s: float = HTTP_TIMEOUT_S
-                   ) -> dict[str, object]:
+    def _post_json(
+        self,
+        url: str,
+        payload: dict[str, object],
+        headers: dict[str, str],
+        *,
+        timeout_s: float = HTTP_TIMEOUT_S,
+        before_attempt: Callable[[], None] | None = None,
+    ) -> dict[str, object]:
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url, data=body,
@@ -67,6 +73,8 @@ class _HttpProviderBase:
         max_attempts = 4
         for attempt in range(max_attempts):
             try:
+                if before_attempt is not None:
+                    before_attempt()
                 with urllib.request.urlopen(req, timeout=timeout_s) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                     break
@@ -236,11 +244,28 @@ class GeminiProvider(_HttpProviderBase):
 
     _API = "https://generativelanguage.googleapis.com/v1beta/models"
 
-    def __init__(self, model: str, api_key: str) -> None:
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        *,
+        quota_db_path: Path | None = None,
+        quota_rpm: int = 15,
+        quota_tpm: int = 250_000,
+        quota_rpd: int = 500,
+    ) -> None:
         if not model or not api_key:
             raise ProviderError("gemini provider requires SSF_AI_MODEL and SSF_AI_API_KEY")
         self._model = model
         self._api_key = api_key
+        from .quota import GeminiQuotaLimiter
+
+        self._quota = GeminiQuotaLimiter(
+            quota_db_path or Path.cwd() / "storage" / "gemini_quota.sqlite3",
+            rpm=quota_rpm,
+            tpm=quota_tpm,
+            rpd=quota_rpd,
+        )
 
     def complete(self, system: str, user: str) -> str:
         return self._complete(system, user, None)
@@ -324,9 +349,10 @@ class GeminiProvider(_HttpProviderBase):
         data = self._post_json(
             f"{self._API}/{self._model}:countTokens?key={self._api_key}",
             {"contents": [{"parts": [{"text": user},
-                                     {"file_data": {"mime_type": "audio/wav",
-                                                    "file_uri": file_uri}}]}]},
+                                      {"file_data": {"mime_type": "audio/wav",
+                                                     "file_uri": file_uri}}]}]},
             headers={},
+            before_attempt=lambda: self._quota.acquire(self._model, self._api_key, 1),
         )
         count = data.get("totalTokens")
         if not isinstance(count, int) or count < 0:
@@ -341,14 +367,26 @@ class GeminiProvider(_HttpProviderBase):
                                           "data": base64.b64encode(audio).decode("ascii")}})
         if file_uri is not None:
             parts.append({"file_data": {"mime_type": "audio/wav", "file_uri": file_uri}})
+        input_tokens = len((system + user).encode("utf-8"))
+        if audio is not None:
+            input_tokens += (len(audio) + 1023) // 1024
+        if file_uri is not None:
+            input_tokens = max(input_tokens, self.count_audio_file_tokens(user, file_uri))
+        estimated_tokens = input_tokens + 8192
         data = self._post_json(
             f"{self._API}/{self._model}:generateContent?key={self._api_key}",
             {
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"responseMimeType": "application/json"},
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": 8192,
+                },
             },
             headers={}, timeout_s=600.0 if file_uri else HTTP_TIMEOUT_S,
+            before_attempt=lambda: self._quota.acquire(
+                self._model, self._api_key, estimated_tokens
+            ),
         )
         # Key never appears in raised errors — _post_json redacts this URL.
         if "error" in data:
@@ -530,6 +568,10 @@ def make_provider(
     model: str = "",
     base_url: str = "",
     api_key: str | None = None,
+    quota_db_path: Path | None = None,
+    quota_rpm: int | None = None,
+    quota_tpm: int | None = None,
+    quota_rpd: int | None = None,
 ) -> LLMProvider | None:
     """Factory from settings values. Returns None for ``none``."""
     key = provider.strip().lower()
@@ -542,5 +584,22 @@ def make_provider(
     if key in {"openai-compatible", "qwen", "webelight"}:
         return OpenAICompatibleProvider(model=model, base_url=base_url, api_key=api_key)
     if key == "gemini":
-        return GeminiProvider(model=model, api_key=api_key or "")
+        if None in (quota_db_path, quota_rpm, quota_tpm, quota_rpd):
+            from ..config import get_settings
+
+            settings = get_settings()
+            quota_db_path = quota_db_path or settings.resolved_db_path().with_name(
+                "gemini_quota.sqlite3"
+            )
+            quota_rpm = quota_rpm or settings.ai_gemini_rpm
+            quota_tpm = quota_tpm or settings.ai_gemini_tpm
+            quota_rpd = quota_rpd or settings.ai_gemini_rpd
+        return GeminiProvider(
+            model=model,
+            api_key=api_key or "",
+            quota_db_path=quota_db_path,
+            quota_rpm=quota_rpm or 15,
+            quota_tpm=quota_tpm or 250_000,
+            quota_rpd=quota_rpd or 500,
+        )
     raise ProviderError(f"unknown ai_provider {provider!r}")
