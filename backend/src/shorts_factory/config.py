@@ -105,7 +105,11 @@ class Settings(BaseSettings):
     ffmpeg_timeout_s: float = Field(default=1800.0, gt=0)
     ffprobe_timeout_s: float = Field(default=60.0, gt=0)
 
-    # Transcription (CPU-only friendly defaults; model swappable via config)
+    # Transcription (Qwen isolated from app Transformers due to Chatterbox pin)
+    transcription_backend: Literal["qwen3-asr", "faster-whisper"] = "qwen3-asr"
+    qwen_asr_python: Path = Path.home() / ".cache/youtube-shorts-factory-qwen/bin/python"
+    qwen_asr_model: str = "Qwen/Qwen3-ASR-1.7B"
+    qwen_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
     whisper_model: str = Field(default="base", max_length=50)
     whisper_device: Literal["cpu", "cuda", "auto"] = "cpu"
     whisper_compute_type: Literal[

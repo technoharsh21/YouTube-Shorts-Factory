@@ -37,10 +37,10 @@ from ..media.scenes import (
     build_scenes_document,
 )
 from ..media.transcribe import (
-    FasterWhisperTranscriber,
     RawTranscription,
     TranscriptionError,
     build_transcript_document,
+    make_transcriber,
     parse_srt_to_raw_transcription,
 )
 from ..models import Job
@@ -370,7 +370,7 @@ def handle_transcribe(
         return
 
     # Idempotency by fingerprint.
-    transcriber = FasterWhisperTranscriber(deps.settings)
+    transcriber = make_transcriber(deps.settings)
     fp = transcriber.config_fingerprint()
     existing = deps.artifacts.latest_for_source(sid, ARTIFACT_KIND["transcribe"])
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"

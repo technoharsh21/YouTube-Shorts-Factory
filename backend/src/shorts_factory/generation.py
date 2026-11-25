@@ -111,6 +111,17 @@ class GenerationConfig(BaseModel):
     #: "narrated" = AI voiceover; "original_audio" = source dialogue only.
     narration_preference: Literal["any", "narrated", "original_audio"] | None = None
 
+    # ── Hindi Companion & Bilingual Metadata ─────────────────────────────
+    #: When True (the system default for new shorts), automatically generate
+    #: a parallel Hindi companion short alongside this one.  The companion
+    #: uses Hinglish narration, the best available Hindi voice, and bilingual
+    #: metadata.  Set to False only to suppress the companion explicitly.
+    generate_hindi_companion: bool | None = None
+    #: When True, generate Hinglish bilingual metadata (Hindi+English mixed
+    #: title/description, dual-language tags).  Auto-set to True for Hindi
+    #: companion shorts; can also be set for any Hindi video explicitly.
+    bilingual_metadata: bool | None = None
+
     # ── Audio balance (same knobs as the global audio mix settings) ─────
     source_audio_volume: float | None = Field(default=None, ge=0, le=1)
     narration_audio_volume: float | None = Field(default=None, ge=0, le=2)
@@ -274,6 +285,10 @@ class GenerationConfig(BaseModel):
             updates["language"] = "hi"
         elif self.narration_voice and self.narration_voice.startswith("en"):
             updates["language"] = "en"
+        if self.bilingual_metadata is not None:
+            updates["bilingual_metadata"] = self.bilingual_metadata
+        if self.generate_hindi_companion is not None:
+            updates["generate_hindi_companion"] = self.generate_hindi_companion
         # Keep min/max coherent when only one bound is provided — the stored
         # requirements must stay ShortRequirements-valid (min < max).
         if "min_duration_s" in updates and "max_duration_s" not in updates:

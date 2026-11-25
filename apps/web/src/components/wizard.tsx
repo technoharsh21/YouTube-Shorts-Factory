@@ -152,6 +152,7 @@ type ShortFull = {
   review?: Review | null;
   meta?: { review?: Review; thumbnail?: { path?: string }; core_compilation_id?: string } | null;
   version?: { version_number: number; parent_short_id: string | null; lineage: string[] } | null;
+  requirements?: Record<string, unknown> | null;
 };
 
 /* ── Constants ───────────────────────────────────────────────────────────── */
@@ -402,6 +403,8 @@ export default function Wizard({ projectId }: { projectId: string }) {
   const [runId, setRunId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [highlightHooks, setHighlightHooks] = useState<Record<string, string>>({});
+  const [hooksBusy, setHooksBusy] = useState(false);
   const [usedCands, setUsedCands] = useState<string[]>([]);
   // All Shorts in the current flow (multi-pick → many Shorts; versions grow it).
   const [shortIds, setShortIds] = useState<string[]>([]);
@@ -443,7 +446,104 @@ export default function Wizard({ projectId }: { projectId: string }) {
     }
   }, [sub.data, subSynced]);
 
-  const gen = useGenerateConfigForm();
+  const gen = useGenerateConfigForm(`ssf:wizard-gen-config:${projectId}`);
+  const [step2Restored, setStep2Restored] = useState(false);
+
+  // Restore saved Step 2 configuration from localStorage so returning to this
+  // page preserves every choice made on Step 2.
+  useEffect(() => {
+    if (step2Restored || typeof window === 'undefined') return;
+    setStep2Restored(true);
+    try {
+      const raw =
+        localStorage.getItem(`ssf:wizard-step2:${projectId}`)
+        ?? localStorage.getItem('ssf:wizard-step2:last');
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof saved.selectedStyleId === 'string') setSelectedStyleId(saved.selectedStyleId);
+      if (saved.mode === 'highlights' || saved.mode === 'recap' || saved.mode === 'series') {
+        setMode(saved.mode);
+      }
+      if (typeof saved.recapS === 'number' && saved.recapS >= 30) setRecapS(saved.recapS);
+      if (typeof saved.minS === 'number' && saved.minS >= 1) setMinS(saved.minS);
+      if (typeof saved.maxS === 'number' && saved.maxS >= 2) setMaxS(saved.maxS);
+      if (typeof saved.count === 'number' && saved.count >= 1) setCount(saved.count);
+      if (typeof saved.introSkipS === 'number' && saved.introSkipS >= 0) setIntroSkipS(saved.introSkipS);
+      if (typeof saved.outroSkipS === 'number' && saved.outroSkipS >= 0) setOutroSkipS(saved.outroSkipS);
+      if (Array.isArray(saved.transitionSelection)) {
+        setTransitionSelection(saved.transitionSelection.filter((x): x is string => typeof x === 'string'));
+      }
+      if (Array.isArray(saved.effectSelection)) {
+        setEffectSelection(saved.effectSelection.filter((x): x is string => typeof x === 'string'));
+      }
+      if (Array.isArray(saved.momentTypes)) {
+        setMomentTypes(saved.momentTypes.filter((x): x is string => typeof x === 'string'));
+      }
+      if (typeof saved.seriesPartsCount === 'number' && saved.seriesPartsCount >= 1) {
+        setSeriesPartsCount(saved.seriesPartsCount);
+      }
+      if (saved.seriesVoiceMode === 'original_audio' || saved.seriesVoiceMode === 'narrated') {
+        setSeriesVoiceMode(saved.seriesVoiceMode);
+      }
+      if (typeof saved.seriesBgmVolume === 'number') setSeriesBgmVolume(saved.seriesBgmVolume);
+      if (typeof saved.seriesFocusTone === 'string') setSeriesFocusTone(saved.seriesFocusTone);
+      if (typeof saved.seriesAntiCopyrightShield === 'boolean') {
+        setSeriesAntiCopyrightShield(saved.seriesAntiCopyrightShield);
+      }
+      if (typeof saved.seriesBgmTrack === 'string') setSeriesBgmTrack(saved.seriesBgmTrack);
+    } catch {
+      // ignore corrupt localStorage
+    }
+  }, [projectId, step2Restored]);
+
+  useEffect(() => {
+    if (!step2Restored || typeof window === 'undefined') return;
+    try {
+      const payload = JSON.stringify({
+        selectedStyleId,
+        mode,
+        recapS,
+        minS,
+        maxS,
+        count,
+        introSkipS,
+        outroSkipS,
+        transitionSelection,
+        effectSelection,
+        momentTypes,
+        seriesPartsCount,
+        seriesVoiceMode,
+        seriesBgmVolume,
+        seriesFocusTone,
+        seriesAntiCopyrightShield,
+        seriesBgmTrack,
+      });
+      localStorage.setItem(`ssf:wizard-step2:${projectId}`, payload);
+      localStorage.setItem('ssf:wizard-step2:last', payload);
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    step2Restored,
+    projectId,
+    selectedStyleId,
+    mode,
+    recapS,
+    minS,
+    maxS,
+    count,
+    introSkipS,
+    outroSkipS,
+    transitionSelection,
+    effectSelection,
+    momentTypes,
+    seriesPartsCount,
+    seriesVoiceMode,
+    seriesBgmVolume,
+    seriesFocusTone,
+    seriesAntiCopyrightShield,
+    seriesBgmTrack,
+  ]);
 
   useEffect(() => {
     if (!source || gen.optionsLoading) return;
@@ -903,7 +1003,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     try {
       if (mode === 'recap') {
-        const resp = await api<{ short: { id: string } }>(
+        const resp = await api<{ short: { id: string }; companion_short?: { id: string } }>(
           `/sources/${source.id}/episode-recap`,
           {
             method: 'POST',
@@ -920,7 +1020,9 @@ export default function Wizard({ projectId }: { projectId: string }) {
             },
           },
         );
-        setShortIds([resp.short.id]);
+        const ids = [resp.short.id];
+        if (resp.companion_short?.id) ids.push(resp.companion_short.id);
+        setShortIds(ids);
         setShortsMap({});
         autoFlow.current = true;
         setPhase('generate');
@@ -964,7 +1066,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
               ? (isOriginalVoice
                   ? 'Find connected scenes with clear, interesting dialogue from the first line and a complete reaction or payoff in each part. Preserve the original joke; do not cut speech mid-sentence or force suspense.'
                   : 'Find connected scenes that each make sense on their own, deliver a payoff, and lead into the next only when the source supports it.')
-              : (gen.form.custom_instruction || ''),
+              : [
+                  'Prioritize moments that begin with the most surprising, funny, or emotionally engaging line/action; avoid setup before the hook. Keep enough context for the moment to make sense, preserve complete dialogue and its payoff, and do not invent a hook or cut speech mid-sentence.',
+                  gen.form.custom_instruction,
+                ].filter(Boolean).join('\n\n'),
             // Store wizard mode so the correct Pick / Series Studio screen is
             // restored when the user navigates away and comes back.
             wizard_mode: mode,
@@ -996,14 +1101,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
           ...base,
           ...(transitionSelection.length ? { transition_selection: transitionSelection } : {}),
           ...(effectSelection.length ? { effect_selection: effectSelection } : {}),
+          ...(highlightHooks[candidateId]?.trim() ? { hook_headline: highlightHooks[candidateId].trim() } : {}),
           min_duration_s: candidate?._minDuration ?? minS,
           max_duration_s: candidate?._maxDuration ?? maxS,
         };
-        const resp = await api<{ short: { id: string } }>('/shorts/', {
+        const resp = await api<{ short: { id: string }; companion_short?: { id: string } }>('/shorts/', {
           method: 'POST',
           json: { candidate_id: candidateId, config: cfg, force },
         });
         created.push(resp.short.id);
+        if (resp.companion_short?.id) created.push(resp.companion_short.id);
       }
       setShortIds((prev) => [...prev, ...created]);
       setShortsMap({});
@@ -1027,6 +1134,25 @@ export default function Wizard({ projectId }: { projectId: string }) {
       });
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function suggestHighlightHooks() {
+    setHooksBusy(true);
+    setError(null);
+    try {
+      const suggestions = await Promise.all(selectedIds.map(async (candidateId) => {
+        const response = await api<{ suggestions: Array<{ headline: string }> }>(
+          `/candidates/${candidateId}/suggest-hooks`,
+          { method: 'POST', json: { tone: gen.form.tone || 'viral_hook' } },
+        );
+        return [candidateId, response.suggestions?.[0]?.headline ?? ''] as const;
+      }));
+      setHighlightHooks((prev) => ({ ...prev, ...Object.fromEntries(suggestions) }));
+    } catch (e) {
+      setError({ message: e instanceof Error ? e.message : 'Could not suggest hooks.', retry: () => void suggestHighlightHooks() });
+    } finally {
+      setHooksBusy(false);
     }
   }
 
@@ -1541,612 +1667,314 @@ export default function Wizard({ projectId }: { projectId: string }) {
           </Card>
         )}
 
-        {/* ── 2. Configure (ONE screen) ─────────────────────────────────── */}
+        {/* ── 2. Configure (Flow-wise cards) ───────────────────────────── */}
         {phase === 'configure' && source && (
-          <Card title="Source video and Short settings">
-            <section className="wizard-timeline-section" aria-labelledby="wizard-timeline-title">
-              <h3 id="wizard-timeline-title">1. Preview and trim your source video</h3>
-              <p>Play the video to choose sections to exclude. These cuts apply to every Short style. Leave this empty to use the full video.</p>
-              <TimelineSectionEditor
-                cuts={timelineCuts}
-                onChange={handleTimelineCutsChange}
-                sourceDurationS={source.duration_s}
-                sourceId={source.id}
-              />
-            </section>
-
-            <fieldset className="gen-config-group">
-              <legend>Transitions</legend>
-              <p className="hint">Choose transitions for suitable scene changes. Leave all unchecked for automatic defaults.</p>
-              <p className="hint">Built-in previews use the same transitions as the render. Upload a transparent WEBM or MOV (up to 3 seconds) for use as a transition or visual effect.</p>
-              <button type="button" className="ghost sm" disabled={!visibleTransitionItems.length} onClick={() => {
-                const next = allTransitionsSelected ? [] : visibleTransitionItems.map((item) => item.id);
-                setTransitionSelection(next);
-                try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
-              }}>{allTransitionsSelected ? 'Clear all' : 'Select all'}</button>{' '}
-              <label>Transition style{' '}
-                <select value={transitionCategory} onChange={(e) => setTransitionCategory(e.target.value)}>
-                  <option value="neutral">Neutral</option><option value="action">Action</option><option value="soft">Soft</option>
-                </select>
-              </label>{' '}
-              <label>Upload overlay{' '}
-                <input type="file" accept=".webm,.mov" disabled={transitionUploading} onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (file) void uploadTransition(file);
-                }} />
-              </label>
-              {transitionUploading && <p className="hint">Uploading transition…</p>}
-              {transitionUploadError && <p role="alert">{transitionUploadError}</p>}
-              {transitions.data && !transitions.data.enabled && <p>Transitions are disabled in settings.</p>}
-              {transitions.error && <p role="alert">Could not load the transition library.</p>}
-              {visibleTransitionItems.map((item) => (
-                <label key={item.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
-                  {'file_url' in item && <video src={`${API_URL}${item.file_url}`} muted loop autoPlay playsInline width={120} />}
-                  {!('file_url' in item) && <video src={`${API_URL}/transitions/demo/${encodeURIComponent(item.id)}`} muted loop autoPlay playsInline width={120} />}
-                  <span><input type="checkbox" checked={transitionSelection.includes(item.id)}
-                    onChange={(e) => {
-                      const next = e.target.checked
-                        ? [...transitionSelection, item.id] : transitionSelection.filter((id) => id !== item.id);
-                      setTransitionSelection(next);
-                      try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
-                    }} /> {item.name}</span>
-                </label>
-              ))}
-            </fieldset>
-
-            <fieldset className="gen-config-group">
-              <legend>Visual effects</legend>
-              <p className="hint">Choose optional built-in effects for the finished video.</p>
-              <button type="button" className="ghost sm" onClick={() => {
-                const next = allEffectsSelected ? [] : selectableEffectAssets.map((asset) => asset.id);
-                setVisualEffect('zoom_effect', !allEffectsSelected);
-                setVisualEffect('color_grade_enabled', !allEffectsSelected);
-                setEffectSelection(next);
-                try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
-              }}>{allEffectsSelected ? 'Clear all' : 'Select all (max 10 overlays)'}</button>
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                <label><span aria-hidden="true" className="transition-demo effect-demo-zoom"><span /></span>
-                  <input type="checkbox" checked={Boolean(gen.form.zoom_effect)} onChange={(e) =>
-                    setVisualEffect('zoom_effect', e.target.checked)} /> Subtle zoom</label>
-                <label><span aria-hidden="true" className="transition-demo effect-demo-color"><span /></span>
-                  <input type="checkbox" checked={Boolean(gen.form.color_grade_enabled)} onChange={(e) =>
-                    setVisualEffect('color_grade_enabled', e.target.checked)} /> Color enhancement</label>
-              </div>
-              <p className="hint">Built-in previews are illustrations.</p>
-              <p className="hint">Choose up to 10 uploaded transparent video overlays from the shared library.</p>
-              {visibleEffectAssets.map((asset) => (
-                <label key={asset.id} style={{ display: 'inline-flex', flexDirection: 'column', gap: 6, margin: 8 }}>
-                  <video src={`${API_URL}${asset.file_url}`} muted loop autoPlay playsInline width={120} />
-                  <span><input type="checkbox" checked={effectSelection.includes(asset.id)}
-                    disabled={!effectSelection.includes(asset.id) && effectSelection.length >= 10}
-                    onChange={(e) => {
-                      const next = e.target.checked ? [...effectSelection, asset.id] : effectSelection.filter((id) => id !== asset.id);
-                      setEffectSelection(next);
-                      try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
-                    }} /> {asset.name}</span>
-                </label>
-              ))}
-            </fieldset>
-
-            <fieldset className="gen-config-group wizard-transcript">
-              <legend>2. Spoken words and captions</legend>
-              {subtitleStep(sub.data)}
-            </fieldset>
-
-            {mode !== 'recap' && <fieldset className="gen-config-group">
-              <legend>Moment types</legend>
-              <p className="hint">Choose any types to prioritize. Leave all unchecked for all engaging moments.</p>
-              {MOMENT_TYPES.map(([id, label]) => <label key={id} style={{ display: 'inline-flex', gap: 6, marginRight: 16 }}>
-                <input type="checkbox" checked={momentTypes.includes(id)} onChange={(event) => {
-                  const next = event.target.checked ? [...momentTypes, id] : momentTypes.filter((type) => type !== id);
-                  setMomentTypes(next);
-                  try { sessionStorage.setItem(`moment-types:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
-                }} /> {label}
-              </label>)}
-              <p className="hint">Visual tags use existing visual analysis when available; otherwise discovery uses dialogue.</p>
-            </fieldset>}
-
-            {gen.optionsLoading && <p className="hint">Loading framing options…</p>}
-            <GenerateConfigFields
-              form={gen.form}
-              onChange={gen.setForm}
-              options={gen.options}
-              showDuration={false}
-              showProductionStyle={false}
-              showViralRetention={false}
-              showFraming
-              framingLegend="3. Video style & Framing"
-              showNarration={false}
-              showTone={false}
-              showAudio={false}
-              showGenerationOptions={false}
-            />
-
-            {/* ── Short format selection ────────────────────────────────── */}
-            <fieldset className="gen-config-group">
-              <legend>4. Choose a Short style</legend>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
-                  gap: 10,
-                  marginBottom: 14,
-                }}
-              >
-                {WIZARD_STYLES.map((st) => {
-                  const isSelected = selectedStyleId === st.id;
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      className="wizard-style-card"
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectStyle(st)}
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 8,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                        whiteSpace: 'normal',
-                        minWidth: 0,
-                        width: '100%',
-                        overflowWrap: 'anywhere',
-                        color: 'var(--text)',
-                        border: isSelected
-                          ? '2px solid var(--accent)'
-                          : '1px solid var(--border)',
-                        background: isSelected
-                          ? 'rgba(99, 102, 241, 0.08)'
-                          : 'var(--panel-2)',
-                        boxShadow: isSelected
-                          ? '0 0 0 1px var(--accent)'
-                          : 'none',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      <div>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            flexWrap: 'wrap',
-                            gap: 6,
-                            marginBottom: 4,
-                          }}
-                        >
-                          <span
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 14,
-                              color: isSelected ? 'var(--accent)' : 'inherit',
-                            }}
-                          >
-                            {st.title}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: 11,
-                              fontWeight: 600,
-                              padding: '2px 6px',
-                              borderRadius: 4,
-                              background: isSelected
-                                ? 'var(--accent)'
-                                : 'rgba(255, 255, 255, 0.08)',
-                              color: isSelected ? '#ffffff' : 'var(--text-2)',
-                              whiteSpace: 'normal',
-                            }}
-                          >
-                            {isSelected ? '✓ Selected' : st.badge}
-                          </span>
-                        </div>
-                        <p
-                          style={{
-                            fontSize: 12,
-                            color: 'var(--text-2)',
-                            margin: '0 0 6px',
-                            lineHeight: 1.4,
-                          }}
-                        >
-                          {st.description}
-                        </p>
-                      </div>
-                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                        {st.tags.map((tg) => (
-                          <span
-                            key={tg}
-                            style={{
-                              fontSize: 10.5,
-                              padding: '1px 5px',
-                              borderRadius: 3,
-                              background: 'rgba(255,255,255,0.06)',
-                              color: 'var(--text-2)',
-                            }}
-                          >
-                            {tg}
-                          </span>
-                        ))}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
-
-            <section className="wizard-selected-style" aria-labelledby="wizard-style-settings-title">
-              <h3 id="wizard-style-settings-title">5. {WIZARD_STYLES.find((style) => style.id === selectedStyleId)?.title} settings</h3>
-              {/* Contextual Options for Episodic Shorts Series */}
-              {selectedStyleId === 'series' && (
+          <Card title="Step 2 · Configure Your Short">
+            <div className="wizard-flow">
+              {/* ── Flow 1: Choose Format & Duration ────────────────────── */}
+              <section className="wizard-flow-card" aria-labelledby="flow-style-title">
+                <div className="wizard-flow-head">
+                  <h3 id="flow-style-title" className="wizard-flow-title">
+                    <span className="wizard-flow-num">1</span>
+                    <span>Choose Short Format &amp; Duration</span>
+                  </h3>
+                  <span className="chip ghost">{WIZARD_STYLES.find((s) => s.id === selectedStyleId)?.title}</span>
+                </div>
+                <p className="wizard-flow-sub">Pick the type of Short you want to create, then set its target length or discovery bounds.</p>
                 <div
                   style={{
-                    padding: '14px 16px',
-                    background: 'var(--panel-2)',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
+                    gap: 10,
                   }}
                 >
-                  <div
-                    style={{
-                      fontWeight: 700,
-                      fontSize: 13,
-                      marginBottom: 10,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <span>🎬 Episodic Shorts Series Discovery & Audio Settings</span>
-                  </div>
-
-                  {/* 1. Voice & Narration Mode */}
-                  <div style={{ marginBottom: 14 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
-                      Voice & Narration Mode:
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {WIZARD_STYLES.map((st) => {
+                    const isSelected = selectedStyleId === st.id;
+                    return (
                       <button
+                        key={st.id}
                         type="button"
-                        className={`btn btn-sm ${seriesVoiceMode === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`}
-                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-                        onClick={() => {
-                          setSeriesVoiceMode('original_audio');
-                          setSeriesBgmVolume(0.08);
-                          gen.setForm((prev) => ({
-                            ...prev,
-                            narration_preference: 'original_audio',
-                            source_audio_volume: 1.0,
-                            narration_audio_volume: 0.0,
-                            bgm_volume: 0.08,
-                          }));
+                        className="wizard-style-card"
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectStyle(st)}
+                        style={{
+                          padding: '12px 14px',
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          whiteSpace: 'normal',
+                          minWidth: 0,
+                          width: '100%',
+                          overflowWrap: 'anywhere',
+                          color: 'var(--text)',
+                          border: isSelected ? '2px solid var(--accent)' : '1px solid var(--border)',
+                          background: isSelected ? 'rgba(99, 102, 241, 0.10)' : 'var(--panel)',
+                          boxShadow: isSelected ? '0 0 0 1px var(--accent)' : 'none',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          transition: 'all 0.15s ease',
                         }}
                       >
-                        🎙️ Original Voice (Clip Dialogue)
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                            <span style={{ fontWeight: 700, fontSize: 14, color: isSelected ? 'var(--accent)' : 'inherit' }}>
+                              {st.title}
+                            </span>
+                            <span style={{
+                              fontSize: 11, fontWeight: 600, padding: '2px 6px', borderRadius: 4,
+                              background: isSelected ? 'var(--accent)' : 'rgba(255, 255, 255, 0.08)',
+                              color: isSelected ? '#ffffff' : 'var(--text-2)',
+                            }}>
+                              {isSelected ? '✓ Selected' : st.badge}
+                            </span>
+                          </div>
+                          <p style={{ fontSize: 12, color: 'var(--text-2)', margin: '0 0 6px', lineHeight: 1.4 }}>
+                            {st.description}
+                          </p>
+                        </div>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          {st.tags.map((tg) => (
+                            <span key={tg} style={{ fontSize: 10.5, padding: '1px 5px', borderRadius: 3, background: 'rgba(255,255,255,0.06)', color: 'var(--text-2)' }}>
+                              {tg}
+                            </span>
+                          ))}
+                        </div>
                       </button>
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${seriesVoiceMode === 'narrated' ? 'btn-primary' : 'btn-subtle'}`}
-                        style={{ fontSize: '0.8rem', padding: '4px 10px' }}
-                        onClick={() => {
-                          setSeriesVoiceMode('narrated');
-                          setSeriesBgmVolume(0.12);
-                          gen.setForm((prev) => ({
-                            ...prev,
-                            narration_preference: 'narrated',
-                            source_audio_volume: 0.06,
-                            narration_audio_volume: 1.0,
-                            bgm_volume: 0.12,
-                          }));
-                        }}
-                      >
-                        🤖 AI Voiceover Narration
-                      </button>
-                    </div>
-                    <div className="hint" style={{ marginTop: 4 }}>
-                      {seriesVoiceMode === 'original_audio'
-                        ? '🎙️ Uses characters’ original spoken dialogue at 100% volume with animated subtitles. Recommended BGM is subtle ambient at 8%.'
-                        : '🤖 Synthesizes an AI voiceover script and ducks background video audio.'}
-                    </div>
-                  </div>
+                    );
+                  })}
+                </div>
 
-                  {/* 2. Moments Discovery Focus */}
-                  <div style={{ marginBottom: 14 }}>
-                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>
-                      Moments Discovery Focus:
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {[
-                        { id: 'suspense_mystery', label: '⚡ Suspense & Cliffhangers (Recommended)', desc: 'Finds tense moments with cliffhanger breaks' },
-                        { id: 'viral_hook', label: '🚀 Viral Hooks', desc: 'Finds high curiosity gap moments' },
-                        { id: 'karma_downfall', label: '⚖️ Drama & Downfall', desc: 'Finds emotional peaks and turning points' },
-                        { id: 'energetic', label: '🔥 High Energy Action', desc: 'Finds peak action and fast-paced sequences' },
-                      ].map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          className={`chip ${seriesFocusTone === t.id ? 'active' : 'ghost'}`}
-                          style={{ padding: '3px 8px', fontSize: 11 }}
-                          onClick={() => setSeriesFocusTone(t.id)}
-                          title={t.desc}
-                        >
-                          {t.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* 3. Parts count & Duration bounds */}
-                  <div className="grid cols-3" style={{ maxWidth: 650, gap: 10 }}>
-                    <div className="field">
-                      <label htmlFor="wz-series-parts">Number of Parts</label>
-                      <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                        {[2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`}
-                            style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }}
-                            onClick={() => setSeriesPartsCount(n)}
-                          >
-                            {n} Parts
+                {selectedStyleId === 'recap' && (
+                  <div className="wizard-subcard">
+                    <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 8 }}>📖 Full Episode Story Recap Settings</div>
+                    <div className="field" style={{ maxWidth: 260 }}>
+                      <label htmlFor="wz-recap">Recap duration (s)</label>
+                      <input id="wz-recap" type="number" min={30} max={180} step={5} value={recapS} onChange={(e) => setRecapS(Number(e.target.value))} />
+                      <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                        {[30, 45, 60, 75, 90].map((s) => (
+                          <button key={s} type="button" className={`chip ${recapS === s ? 'active' : 'ghost'}`} style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => setRecapS(s)}>
+                            {s}s
                           </button>
                         ))}
                       </div>
-                      <div className="hint" style={{ marginTop: 4 }}>
-                        Sequential [PART 1], [PART 2]... generated in this project.
-                      </div>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-min">Min length per part (s)</label>
-                      <input
-                        id="wz-series-min"
-                        type="number"
-                        min={10}
-                        max={179}
-                        value={minS}
-                        onChange={(e) => setMinS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-series-max">Max length per part (s)</label>
-                      <input
-                        id="wz-series-max"
-                        type="number"
-                        min={15}
-                        max={180}
-                        value={maxS}
-                        onChange={(e) => setMaxS(Number(e.target.value))}
-                      />
                     </div>
                   </div>
-                  {/* 4. Audio Controls for Series */}
-                  {seriesVoiceMode === 'original_audio' ? (
-                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                      <div className="field" style={{ marginBottom: 10 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <label htmlFor="wz-series-bgm">
-                            Subtle Background Music (BGM): {Math.round(seriesBgmVolume * 100)}%
-                          </label>
-                          <div style={{ display: 'flex', gap: 4 }}>
-                            {[
-                              { label: 'Mute (0%)', val: 0 },
-                              { label: 'Subtle 8% (Recommended)', val: 0.08 },
-                              { label: '12%', val: 0.12 },
-                              { label: '15%', val: 0.15 },
-                            ].map((preset) => (
-                              <button
-                                key={preset.val}
-                                type="button"
-                                className={`chip ${seriesBgmVolume === preset.val ? 'active' : 'ghost'}`}
-                                style={{ padding: '1px 6px', fontSize: 10 }}
-                                onClick={() => {
-                                  setSeriesBgmVolume(preset.val);
-                                  gen.setForm((prev) => ({ ...prev, bgm_volume: preset.val }));
-                                }}
-                              >
-                                {preset.label}
-                              </button>
-                            ))}
+                )}
+
+                {selectedStyleId === 'viral_hook' && (
+                  <div className="wizard-subcard">
+                    <div style={{ fontWeight: 600, fontSize: 12.5, marginBottom: 8 }}>✨ Moments Discovery Bounds</div>
+                    <div className="grid cols-3">
+                      <div className="field">
+                        <label htmlFor="wz-count">Candidates to find</label>
+                        <input id="wz-count" type="number" min={1} max={50} value={count} onChange={(e) => setCount(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wz-min">Min length (s)</label>
+                        <input id="wz-min" type="number" min={1} max={179} value={minS} onChange={(e) => setMinS(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wz-max">Max length (s)</label>
+                        <input id="wz-max" type="number" min={2} max={180} value={maxS} onChange={(e) => setMaxS(Number(e.target.value))} />
+                      </div>
+                    </div>
+                    <div style={{ marginTop: 10 }}>
+                      <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 4 }}>Moment Types to Prioritize</div>
+                      <div className="wizard-pill-row">
+                        {MOMENT_TYPES.map(([id, label]) => {
+                          const active = momentTypes.includes(id);
+                          return (
+                            <label key={id} className={`wizard-pill ${active ? 'active' : ''}`}>
+                              <input type="checkbox" checked={active} onChange={(event) => {
+                                const next = event.target.checked ? [...momentTypes, id] : momentTypes.filter((type) => type !== id);
+                                setMomentTypes(next);
+                                try { sessionStorage.setItem(`moment-types:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                              }} /> {label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <p className="hint" style={{ margin: 0 }}>Leave all unchecked to discover all engaging moments.</p>
+                    </div>
+                  </div>
+                )}
+
+                {selectedStyleId === 'series' && (
+                  <div className="wizard-subcard">
+                    <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <span>🎬 Episodic Shorts Series Discovery &amp; Audio Settings</span>
+                      <span className="chip" style={{ fontSize: 11 }}>Auto-named [PART 1], [PART 2]...</span>
+                    </div>
+                    <div style={{ marginBottom: 14 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>Voice &amp; Narration Mode:</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button type="button" className={`btn btn-sm ${seriesVoiceMode === 'original_audio' ? 'btn-primary' : 'btn-subtle'}`} style={{ fontSize: '0.8rem', padding: '4px 10px' }} onClick={() => {
+                          setSeriesVoiceMode('original_audio');
+                          setSeriesBgmVolume(0.08);
+                          gen.setForm((prev) => ({ ...prev, narration_preference: 'original_audio', source_audio_volume: 1.0, narration_audio_volume: 0.0, bgm_volume: 0.08 }));
+                        }}>🎙️ Original Voice (Clip Dialogue)</button>
+                        <button type="button" className={`btn btn-sm ${seriesVoiceMode === 'narrated' ? 'btn-primary' : 'btn-subtle'}`} style={{ fontSize: '0.8rem', padding: '4px 10px' }} onClick={() => {
+                          setSeriesVoiceMode('narrated');
+                          setSeriesBgmVolume(0.12);
+                          gen.setForm((prev) => ({ ...prev, narration_preference: 'narrated', source_audio_volume: 0.06, narration_audio_volume: 1.0, bgm_volume: 0.12 }));
+                        }}>🤖 AI Voiceover Narration</button>
+                      </div>
+                      <div className="hint" style={{ marginTop: 4 }}>
+                        {seriesVoiceMode === 'original_audio'
+                          ? '🎙️ Uses characters’ original spoken dialogue at 100% volume with animated subtitles. Recommended BGM is subtle ambient at 8%.'
+                          : '🤖 Synthesizes an AI voiceover script and ducks background video audio.'}
+                      </div>
+                    </div>
+                    <div style={{ marginBottom: 14 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 5 }}>Moments Discovery Focus:</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {[
+                          { id: 'suspense_mystery', label: '⚡ Suspense & Cliffhangers (Recommended)', desc: 'Finds tense moments with cliffhanger breaks' },
+                          { id: 'viral_hook', label: '🚀 Viral Hooks', desc: 'Finds high curiosity gap moments' },
+                          { id: 'karma_downfall', label: '⚖️ Drama & Downfall', desc: 'Finds emotional peaks and turning points' },
+                          { id: 'energetic', label: '🔥 High Energy Action', desc: 'Finds peak action and fast-paced sequences' },
+                        ].map((t) => (
+                          <button key={t.id} type="button" className={`chip ${seriesFocusTone === t.id ? 'active' : 'ghost'}`} style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setSeriesFocusTone(t.id)} title={t.desc}>
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="grid cols-3" style={{ maxWidth: 650, gap: 10 }}>
+                      <div className="field">
+                        <label htmlFor="wz-series-parts">Number of Parts</label>
+                        <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                          {[2, 3, 4, 5].map((n) => (
+                            <button key={n} type="button" className={`chip ${seriesPartsCount === n ? 'active' : 'ghost'}`} style={{ padding: '3px 8px', fontSize: 11, fontWeight: 700 }} onClick={() => setSeriesPartsCount(n)}>
+                              {n} Parts
+                            </button>
+                          ))}
+                        </div>
+                        <div className="hint" style={{ marginTop: 4 }}>Sequential [PART 1], [PART 2]... generated in this project.</div>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wz-series-min">Min length per part (s)</label>
+                        <input id="wz-series-min" type="number" min={10} max={179} value={minS} onChange={(e) => setMinS(Number(e.target.value))} />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="wz-series-max">Max length per part (s)</label>
+                        <input id="wz-series-max" type="number" min={15} max={180} value={maxS} onChange={(e) => setMaxS(Number(e.target.value))} />
+                      </div>
+                    </div>
+                    {seriesVoiceMode === 'original_audio' ? (
+                      <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                        <div className="field" style={{ marginBottom: 10 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <label htmlFor="wz-series-bgm">Subtle Background Music (BGM): {Math.round(seriesBgmVolume * 100)}%</label>
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              {[{ label: 'Mute (0%)', val: 0 }, { label: 'Subtle 8% (Recommended)', val: 0.08 }, { label: '12%', val: 0.12 }, { label: '15%', val: 0.15 }].map((preset) => (
+                                <button key={preset.val} type="button" className={`chip ${seriesBgmVolume === preset.val ? 'active' : 'ghost'}`} style={{ padding: '1px 6px', fontSize: 10 }} onClick={() => { setSeriesBgmVolume(preset.val); gen.setForm((prev) => ({ ...prev, bgm_volume: preset.val })); }}>
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <input id="wz-series-bgm" type="range" min={0} max={0.5} step={0.01} value={seriesBgmVolume} onChange={(e) => { const val = Number(e.target.value); setSeriesBgmVolume(val); gen.setForm((prev) => ({ ...prev, bgm_volume: val })); }} />
+                        </div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
+                          <input type="checkbox" checked={seriesAntiCopyrightShield} onChange={(e) => { setSeriesAntiCopyrightShield(e.target.checked); gen.setForm((prev) => ({ ...prev, anti_copyright_shield: e.target.checked })); }} style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }} />
+                          <span>🎚️ Dialogue Audio Processing (Default ON)</span>
+                        </label>
+                      </div>
+                    ) : (
+                      <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                        <div className="grid cols-2" style={{ maxWidth: 650, gap: 10 }}>
+                          <div className="field">
+                            <label htmlFor="wz-series-voice">AI Voiceover Narrator</label>
+                            <select id="wz-series-voice" value={gen.form.narration_voice} onChange={(e) => gen.setForm((prev) => ({ ...prev, narration_voice: e.target.value }))}>
+                              <option value="">Server default</option>
+                              {(gen.options?.voices ?? []).map((v) => (
+                                <option key={v.id} value={v.id}>{v.label}{v.language ? ` · ${v.language}` : ''}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="field">
+                            <label htmlFor="wz-series-speed">Speaking speed: {gen.form.speech_rate.toFixed(2)}x</label>
+                            <input id="wz-series-speed" type="range" min={0.5} max={2} step={0.05} value={gen.form.speech_rate} onChange={(e) => gen.setForm((prev) => ({ ...prev, speech_rate: Number(e.target.value) }))} />
                           </div>
                         </div>
-                        <input
-                          id="wz-series-bgm"
-                          type="range"
-                          min={0}
-                          max={0.5}
-                          step={0.01}
-                          value={seriesBgmVolume}
-                          onChange={(e) => {
-                            const val = Number(e.target.value);
-                            setSeriesBgmVolume(val);
-                            gen.setForm((prev) => ({ ...prev, bgm_volume: val }));
-                          }}
-                        />
                       </div>
-
-                      {/* Anti-Copyright Dialogue Shield */}
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>
-                        <input
-                          type="checkbox"
-                          checked={seriesAntiCopyrightShield}
-                          onChange={(e) => {
-                            setSeriesAntiCopyrightShield(e.target.checked);
-                            gen.setForm((prev) => ({ ...prev, anti_copyright_shield: e.target.checked }));
-                          }}
-                          style={{ width: 16, height: 16, cursor: 'pointer', accentColor: 'var(--accent)' }}
-                        />
-                        <span>🎚️ Dialogue Audio Processing (Default ON)</span>
-                      </label>
-                      <div className="hint" style={{ marginTop: 3, fontSize: 11, color: 'var(--muted)' }}>
-                        Dialogue bandpass (180Hz–4kHz), synchronized playback-speed adjustment, and background-music ducking.
-                      </div>
+                    )}
+                    <div style={{ marginTop: 12, padding: '8px 10px', background: 'rgba(99, 102, 241, 0.08)', borderRadius: 6, border: '1px dashed rgba(99, 102, 241, 0.3)', fontSize: 11, color: 'var(--muted)', lineHeight: 1.45 }}>
+                      💡 <strong>Two-Stage Series Production:</strong> After Whisper transcribes the video in Step 3, you will review the actual spoken dialogue for each part in Step 5, get AI-suggested viral hooks &amp; titles, reposition elements on the live 9:16 canvas, and batch render all parts into this project.
                     </div>
-                  ) : (
-                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                      <div className="grid cols-2" style={{ maxWidth: 650, gap: 10 }}>
-                        <div className="field">
-                          <label htmlFor="wz-series-voice">AI Voiceover Narrator</label>
-                          <select
-                            id="wz-series-voice"
-                            value={gen.form.narration_voice}
-                            onChange={(e) => gen.setForm((prev) => ({ ...prev, narration_voice: e.target.value }))}
-                          >
-                            <option value="">Server default</option>
-                            {(gen.options?.voices ?? []).map((v) => (
-                              <option key={v.id} value={v.id}>
-                                {v.label}{v.language ? ` · ${v.language}` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="field">
-                          <label htmlFor="wz-series-speed">
-                            Speaking speed: {gen.form.speech_rate.toFixed(2)}x
-                          </label>
-                          <input
-                            id="wz-series-speed"
-                            type="range"
-                            min={0.5}
-                            max={2}
-                            step={0.05}
-                            value={gen.form.speech_rate}
-                            onChange={(e) => gen.setForm((prev) => ({ ...prev, speech_rate: Number(e.target.value) }))}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      marginTop: 12,
-                      padding: '8px 10px',
-                      background: 'rgba(99, 102, 241, 0.08)',
-                      borderRadius: 6,
-                      border: '1px dashed rgba(99, 102, 241, 0.3)',
-                      fontSize: 11,
-                      color: 'var(--muted)',
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    💡 <strong>Two-Stage Series Production:</strong> After Whisper transcribes the video in Step 3, you will review the actual spoken dialogue for each part in Step 5, get AI-suggested viral hooks & titles, reposition elements on the live 9:16 canvas, and batch render all parts into this project.
                   </div>
+                )}
+              </section>
+
+              {/* ── Flow 2: Preview & Trim Source Video ─────────────────── */}
+              <section className="wizard-flow-card" aria-labelledby="wizard-timeline-title">
+                <div className="wizard-flow-head">
+                  <h3 id="wizard-timeline-title" className="wizard-flow-title">
+                    <span className="wizard-flow-num">2</span>
+                    <span>Preview &amp; Trim Source Video</span>
+                  </h3>
+                  <span className="hint">{timelineCuts.length ? `${timelineCuts.length} cut(s)` : 'Full video'}</span>
                 </div>
-              )}
+                <p className="wizard-flow-sub">Play the video to exclude intro/outro or unwanted sections. Leave empty to use the full source video.</p>
+                <TimelineSectionEditor
+                  cuts={timelineCuts}
+                  onChange={handleTimelineCutsChange}
+                  sourceDurationS={source.duration_s}
+                  sourceId={source.id}
+                />
+              </section>
 
-              {/* Contextual Options for Story Recap */}
-              {selectedStyleId === 'recap' && (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    background: 'var(--panel-2)',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      marginBottom: 8,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <span>📖 Full Episode Story Recap Settings</span>
-                  </div>
-                  <div className="field" style={{ maxWidth: 220 }}>
-                    <label htmlFor="wz-recap">Recap duration (s)</label>
-                    <input
-                      id="wz-recap"
-                      type="number"
-                      min={30}
-                      max={180}
-                      step={5}
-                      value={recapS}
-                      onChange={(e) => setRecapS(Number(e.target.value))}
-                    />
-                    <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                      {[45, 60, 75, 90].map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          className={`chip ${recapS === s ? 'active' : 'ghost'}`}
-                          style={{ padding: '1px 5px', fontSize: 10 }}
-                          onClick={() => setRecapS(s)}
-                        >
-                          {s}s
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
+              {/* ── Flow 3: Spoken Words & Captions ─────────────────────── */}
+              <section className="wizard-flow-card wizard-transcript" aria-labelledby="flow-captions-title">
+                <div className="wizard-flow-head">
+                  <h3 id="flow-captions-title" className="wizard-flow-title">
+                    <span className="wizard-flow-num">3</span>
+                    <span>Spoken Words &amp; Captions</span>
+                  </h3>
                 </div>
-              )}
+                {subtitleStep(sub.data)}
+              </section>
 
-              {/* Highlight moment discovery bounds */}
-              {selectedStyleId === 'viral_hook' && (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    background: 'var(--panel-2)',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12.5,
-                      marginBottom: 8,
-                    }}
-                  >
-                    ✨ Moments Discovery Bounds
-                  </div>
-                  <div className="grid cols-3">
-                    <div className="field">
-                      <label htmlFor="wz-count">Candidates to find</label>
-                      <input
-                        id="wz-count"
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={count}
-                        onChange={(e) => setCount(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-min">Min length (s)</label>
-                      <input
-                        id="wz-min"
-                        type="number"
-                        min={1}
-                        max={179}
-                        value={minS}
-                        onChange={(e) => setMinS(Number(e.target.value))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="wz-max">Max length (s)</label>
-                      <input
-                        id="wz-max"
-                        type="number"
-                        min={2}
-                        max={180}
-                        value={maxS}
-                        onChange={(e) => setMaxS(Number(e.target.value))}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
+              {/* ── Flow 4: Voice, Language & Audio ─────────────────────── */}
               {selectedStyleId !== 'series' && (
+                <section className="wizard-flow-card" aria-labelledby="flow-audio-title">
+                  <div className="wizard-flow-head">
+                    <h3 id="flow-audio-title" className="wizard-flow-title">
+                      <span className="wizard-flow-num">4</span>
+                      <span>Voice, Language &amp; Audio</span>
+                    </h3>
+                    <span className="hint">Hindi + English automatically generated</span>
+                  </div>
+                  <GenerateConfigFields
+                    form={gen.form}
+                    onChange={gen.setForm}
+                    options={gen.options}
+                    showDuration={false}
+                    showProductionStyle={false}
+                    showViralRetention={false}
+                    showFraming={false}
+                    showNarration
+                    showTone={false}
+                    showAudio
+                    allowOriginalVoice={selectedStyleId !== 'recap'}
+                    showShield={selectedStyleId !== 'recap' && gen.form.narration_preference === 'original_audio'}
+                  />
+                </section>
+              )}
+
+              {/* ── Flow 5: Framing, Visual Effects & Transitions ───────── */}
+              <section className="wizard-flow-card" aria-labelledby="flow-visuals-title">
+                <div className="wizard-flow-head">
+                  <h3 id="flow-visuals-title" className="wizard-flow-title">
+                    <span className="wizard-flow-num">5</span>
+                    <span>Framing, Visual Effects &amp; Transitions</span>
+                  </h3>
+                  <span className="hint">{transitionSelection.length} transitions · {effectSelection.length} overlays</span>
+                </div>
+                {gen.optionsLoading && <p className="hint">Loading framing options…</p>}
                 <GenerateConfigFields
                   form={gen.form}
                   onChange={gen.setForm}
@@ -2154,24 +1982,122 @@ export default function Wizard({ projectId }: { projectId: string }) {
                   showDuration={false}
                   showProductionStyle={false}
                   showViralRetention={false}
-                  showFraming={false}
-                  showNarration
+                  showFraming
+                  framingLegend="9:16 Video Framing & Watermark"
+                  showNarration={false}
                   showTone={false}
-                  showAudio
-                  allowOriginalVoice={selectedStyleId !== 'recap'}
-                  showShield={selectedStyleId !== 'recap' && gen.form.narration_preference === 'original_audio'}
+                  showAudio={false}
+                  showGenerationOptions={false}
                 />
-              )}
-            </section>
+
+                <div className="wizard-subcard">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
+                    <strong style={{ fontSize: 13 }}>Visual Effects</strong>
+                    <button type="button" className="ghost sm" onClick={() => {
+                      const next = allEffectsSelected ? [] : selectableEffectAssets.map((asset) => asset.id);
+                      setVisualEffect('zoom_effect', !allEffectsSelected);
+                      setVisualEffect('color_grade_enabled', !allEffectsSelected);
+                      setEffectSelection(next);
+                      try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                    }}>{allEffectsSelected ? 'Clear all' : 'Select all (max 10 overlays)'}</button>
+                  </div>
+                  <div className="wizard-pill-row">
+                    <label className={`wizard-pill ${gen.form.zoom_effect ? 'active' : ''}`}>
+                      <span aria-hidden="true" className="transition-demo effect-demo-zoom"><span /></span>
+                      <input type="checkbox" checked={Boolean(gen.form.zoom_effect)} onChange={(e) => setVisualEffect('zoom_effect', e.target.checked)} />
+                      Subtle zoom
+                    </label>
+                    <label className={`wizard-pill ${gen.form.color_grade_enabled ? 'active' : ''}`}>
+                      <span aria-hidden="true" className="transition-demo effect-demo-color"><span /></span>
+                      <input type="checkbox" checked={Boolean(gen.form.color_grade_enabled)} onChange={(e) => setVisualEffect('color_grade_enabled', e.target.checked)} />
+                      Color enhancement
+                    </label>
+                  </div>
+                  {visibleEffectAssets.length > 0 && (
+                    <div className="wizard-media-grid">
+                      {visibleEffectAssets.map((asset) => {
+                        const checked = effectSelection.includes(asset.id);
+                        return (
+                          <label key={asset.id} className={`wizard-media-tile ${checked ? 'active' : ''}`}>
+                            <video src={`${API_URL}${asset.file_url}`} muted loop autoPlay playsInline />
+                            <span>
+                              <input type="checkbox" checked={checked}
+                                disabled={!checked && effectSelection.length >= 10}
+                                onChange={(e) => {
+                                  const next = e.target.checked ? [...effectSelection, asset.id] : effectSelection.filter((id) => id !== asset.id);
+                                  setEffectSelection(next);
+                                  try { sessionStorage.setItem(`effect-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                                }} /> {asset.name}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="wizard-subcard">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
+                    <strong style={{ fontSize: 13 }}>Scene Transitions</strong>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <select value={transitionCategory} onChange={(e) => setTransitionCategory(e.target.value)} style={{ width: 'auto' }}>
+                        <option value="neutral">Neutral</option>
+                        <option value="action">Action</option>
+                        <option value="soft">Soft</option>
+                      </select>
+                      <button type="button" className="ghost sm" disabled={!visibleTransitionItems.length} onClick={() => {
+                        const next = allTransitionsSelected ? [] : visibleTransitionItems.map((item) => item.id);
+                        setTransitionSelection(next);
+                        try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                      }}>{allTransitionsSelected ? 'Clear all' : 'Select all'}</button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+                    <label className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      Upload overlay (.webm / .mov):
+                      <input type="file" accept=".webm,.mov" disabled={transitionUploading} onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) void uploadTransition(file);
+                      }} />
+                    </label>
+                    {transitionUploading && <span className="hint">Uploading…</span>}
+                  </div>
+                  {transitionUploadError && <p role="alert">{transitionUploadError}</p>}
+                  {transitions.data && !transitions.data.enabled && <p className="hint">Transitions are disabled in settings.</p>}
+                  {transitions.error && <p role="alert">Could not load the transition library.</p>}
+                  <div className="wizard-media-grid">
+                    {visibleTransitionItems.map((item) => {
+                      const checked = transitionSelection.includes(item.id);
+                      return (
+                        <label key={item.id} className={`wizard-media-tile ${checked ? 'active' : ''}`}>
+                          {'file_url' in item && <video src={`${API_URL}${item.file_url}`} muted loop autoPlay playsInline />}
+                          {!('file_url' in item) && <video src={`${API_URL}/transitions/demo/${encodeURIComponent(item.id)}`} muted loop autoPlay playsInline />}
+                          <span>
+                            <input type="checkbox" checked={checked} onChange={(e) => {
+                              const next = e.target.checked
+                                ? [...transitionSelection, item.id]
+                                : transitionSelection.filter((id) => id !== item.id);
+                              setTransitionSelection(next);
+                              try { sessionStorage.setItem(`transition-selection:${source.id}`, JSON.stringify(next)); } catch { /* storage unavailable */ }
+                            }} /> {item.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            </div>
 
             {gen.error && (
-              <p className="hint" role="alert" style={{ color: 'var(--err)' }}>{gen.error}</p>
+              <p className="hint" role="alert" style={{ color: 'var(--err)', marginTop: 10 }}>{gen.error}</p>
             )}
             {minS >= maxS && (
               <p className="hint" role="alert" style={{ color: 'var(--err)' }}>Minimum length must be shorter than maximum length.</p>
             )}
             {stepError}
-            <div className="btn-row wizard-action-bar" style={{ marginTop: 12 }}>
+            <div className="btn-row wizard-action-bar" style={{ marginTop: 14 }}>
               <button onClick={() => void startConfigure()}
                 disabled={busy || gen.error != null || minS >= maxS}>
                 {busy ? 'Starting…'
@@ -2182,7 +2108,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 disabled={busy}>
                 Back to project
               </button>
-              <span className="hint">Settings are applied when you start, not saved while editing.</span>
+              <span className="hint">Your Step 2 settings are saved automatically.</span>
             </div>
           </Card>
         )}
@@ -3082,6 +3008,23 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     })()}
                   </div>
                 )}
+                {selectedIds.length > 0 && (
+                  <section className="gen-config-group" aria-label="Hook headline suggestions" style={{ marginTop: 12 }}>
+                    <h3>Opening hook headlines</h3>
+                    <p className="hint">Generate editable suggestions grounded in each selected scene’s dialogue. They appear on-screen; review the result before publishing.</p>
+                    <button type="button" className="secondary sm" onClick={() => void suggestHighlightHooks()} disabled={hooksBusy}>
+                      {hooksBusy ? 'Suggesting…' : '✨ Suggest hook headlines'}
+                    </button>
+                    {selectedIds.map((id) => {
+                      const candidate = candidates.find((c) => c.id === id);
+                      return <label className="field" key={id} style={{ marginTop: 8 }}>
+                        <span>{candidate?.text ? candidate.text.slice(0, 90) : 'Selected scene'} · optional on-screen hook</span>
+                        <input maxLength={120} value={highlightHooks[id] ?? ''} placeholder="Generate a suggestion or write your own"
+                          onChange={(e) => setHighlightHooks((prev) => ({ ...prev, [id]: e.target.value }))} />
+                      </label>;
+                    })}
+                  </section>
+                )}
                 {stepError}
                 <div className="btn-row wizard-action-bar" style={{ marginTop: 12 }}>
                   <button onClick={() => void generateSelected()}
@@ -3226,15 +3169,22 @@ export default function Wizard({ projectId }: { projectId: string }) {
                 {reviewable.length > 1 && (
                   <div className="review-selector" role="group" aria-label="Choose a Short to review">
                     <span className="review-selector-label">Select a video</span>
-                    {(Array.isArray(reviewable) ? reviewable : []).map((id) => (
-                      <button key={id}
-                        className={id === activeId ? '' : 'secondary'}
-                        aria-label={`View Short ${shortIds.indexOf(id) + 1}`}
-                        aria-pressed={id === activeId}
-                        onClick={() => setActiveShortId(id)}>
-                        {shortIds.indexOf(id) + 1}
-                      </button>
-                    ))}
+                    {(Array.isArray(reviewable) ? reviewable : []).map((id) => {
+                      const sh = shortsMap[id];
+                      const req = sh?.requirements as Record<string, unknown> | undefined;
+                      const lang = (req?.language as string) || '';
+                      const isHi = lang.startsWith('hi');
+                      const label = `${shortIds.indexOf(id) + 1} · ${isHi ? 'Hindi 🇮🇳' : 'English 🇬🇧'}`;
+                      return (
+                        <button key={id}
+                          className={id === activeId ? '' : 'secondary'}
+                          aria-label={`View Short ${label}`}
+                          aria-pressed={id === activeId}
+                          onClick={() => setActiveShortId(id)}>
+                          {label}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
                 <div className="review-layout">

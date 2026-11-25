@@ -22,6 +22,7 @@ from ..ai.providers import LLMProvider, ProviderError
 from ..ai.registry import (
     ANIME_RECAP_PROMPT_PATH,
     EPISODIC_SERIES_PROMPT_PATH,
+    HINGLISH_FUNNY_PROMPT_PATH,
     KARMA_DOWNFALL_PROMPT_PATH,
     NARRATE_PROMPT_PATH,
     SUSPENSE_MYSTERY_PROMPT_PATH,
@@ -100,13 +101,15 @@ def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     """Minimum acceptable word count (tolerant lower bound to prevent hard failure)."""
     if candidate.generation_method == "episode_recap":
         # Keep target_words as the generation aim, but allow normal model and
-        # speech-rate variance instead of failing a nearly complete recap.
-        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.85))
+        # speech-rate variance (75% floor) instead of failing a nearly complete recap.
+        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.75))
     if candidate.duration_s < 15.0:
         return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
     if candidate.duration_s < 45.0:
-        return max(10, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.35))
-    return max(20, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.40))
+        # Raise the minimum floor to 70% so the LLM can't produce a 15s narration
+        # for a 30s video. This prevents under-length videos for Moments and Story Recap.
+        return max(10, math.floor(target_word_budget(candidate, words_per_minute) * 0.70))
+    return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.70))
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
@@ -115,11 +118,41 @@ def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     return max(10, round(effective_dur * (words_per_minute / 60.0)))
 
 
-def recap_word_rates(words_per_minute: float, max_words_per_minute: float) -> tuple[float, float]:
-    """Use a listenable recap budget when global narration rates are at their defaults."""
-    if words_per_minute == 150.0:
+def recap_word_rates(
+    words_per_minute: float,
+    max_words_per_minute: float,
+    *,
+    is_default: bool = False,
+    language: str = "en",
+) -> tuple[float, float]:
+    """Use a listenable recap budget when global narration rates are at their defaults.
+
+    Hindi Devanagari reads slower than English, so Hindi recaps get a
+    calibrated 135/160 wpm pace instead of the English 175/205 wpm pace.
+    """
+    if words_per_minute == 150.0 or is_default:
+        if language.lower().startswith("hi"):
+            return 135.0, 160.0
         return 175.0, 205.0
     return words_per_minute, max_words_per_minute
+
+
+def hindi_word_rates(words_per_minute: float, max_words_per_minute: float) -> tuple[float, float]:
+    """Hindi Devanagari reads slower than English — calibrate WPM budget accordingly.
+
+    Hindi TTS at the same length-scale produces longer audio than English because
+    Devanagari words are denser. Using English WPM budgets causes the LLM to write
+    too many words, resulting in narration that runs faster than the subtitle display
+    or overflows the candidate window.
+
+    Default Hindi rate: 120 wpm (target), 145 wpm (max).
+    If the user has manually configured a custom WPM (not the default 150), honour it.
+    """
+    if words_per_minute == 150.0:
+        return 120.0, 145.0
+    # Scale proportionally if user configured a non-default rate
+    scale = words_per_minute / 150.0
+    return round(120.0 * scale, 2), round(145.0 * scale, 2)
 
 
 def recommended_segment_count(duration_s: float) -> str:
@@ -250,9 +283,19 @@ def generate_narration(
             "story_explainer",
         ):
             prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
-            words_per_minute, max_words_per_minute = recap_word_rates(
-                words_per_minute, max_words_per_minute
-            )
+            if requirements.language.startswith("hi"):
+                if words_per_minute == 150.0:
+                    words_per_minute, max_words_per_minute = 135.0, 160.0
+                else:
+                    words_per_minute, max_words_per_minute = hindi_word_rates(
+                        words_per_minute, max_words_per_minute
+                    )
+            else:
+                words_per_minute, max_words_per_minute = recap_word_rates(
+                    words_per_minute,
+                    max_words_per_minute,
+                    language=requirements.language,
+                )
         elif gen_method == "karma_downfall" or tone_lower in (
             "karma_downfall",
             "karma",
@@ -275,8 +318,44 @@ def generate_narration(
             if words_per_minute == 150.0:
                 words_per_minute = 165.0
                 max_words_per_minute = 195.0
+        elif tone_lower in (
+            "hinglish_funny",
+            "hinglish",
+            "hindi_funny",
+            "desi_funny",
+        ) or (
+            requirements.language.startswith("hi")
+            and tone_lower in ("funny", "comedy", "roast", "viral_hook", "viral", "hook_optimized")
+        ):
+            # Hinglish Funny: Hindi+English mix for Indian audiences
+            prompt = load_prompt(HINGLISH_FUNNY_PROMPT_PATH)
+            if words_per_minute == 150.0:
+                words_per_minute = 140.0
+                max_words_per_minute = 170.0
+            else:
+                words_per_minute, max_words_per_minute = hindi_word_rates(
+                    words_per_minute, max_words_per_minute
+                )
         else:
             prompt = load_prompt(NARRATE_PROMPT_PATH)
+            # Apply Hindi-specific WPM budget for any Hindi-language narration
+            # (not just Hinglish/funny tone) — prevents fast narration and
+            # subtitle/audio desync when user explicitly selects Hindi output.
+            if requirements.language.startswith("hi"):
+                words_per_minute, max_words_per_minute = hindi_word_rates(
+                    words_per_minute, max_words_per_minute
+                )
+        # Ensure non-hinglish_funny Hindi branches (series, viral_hook, karma_downfall,
+        # suspense_mystery) also respect Hindi speech-rate limits so narrate matches _h_time.
+        if (
+            requirements.language.startswith("hi")
+            and prompt.id != "moment-narration/hinglish-funny"
+            and words_per_minute > 145.0
+        ):
+            words_per_minute, max_words_per_minute = hindi_word_rates(
+                deps_wpm := words_per_minute, max_words_per_minute
+            )
+            del deps_wpm
     payload_json = _build_payload(
         candidate, requirements, words_per_minute, max_words_per_minute, visual_scenes
     )

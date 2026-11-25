@@ -82,6 +82,8 @@ export type GenerationConfig = {
   zoom_scale?: number;
   zoom_effect?: boolean;
   color_grade_enabled?: boolean;
+  generate_hindi_companion?: boolean;
+  bilingual_metadata?: boolean;
 };
 
 type ProfileOption = {
@@ -137,6 +139,7 @@ const STORY_TONES: { id: string; label: string; desc: string }[] = [
   { id: 'karma_downfall', label: '⚖️ Karma & Downfall', desc: '5-beat arc: Hubris → Forbidden cheat → Poetic downfall' },
   { id: 'suspense_mystery', label: '🕵️ Suspense & Mystery', desc: '5-beat arc: Hidden truth → Creeping clues → Shock reveal' },
   { id: 'anime_recap', label: '📖 Story Recap', desc: 'Fast-paced episode explainer with seamless plot progression' },
+  { id: 'hinglish_funny', label: '🌶️ Hinglish Funny', desc: 'Natural Hindi+English comedy roast & high-energy commentary for Indian audiences' },
   { id: 'energetic', label: '⚡ High Energy', desc: 'Rapid punchlines and hype commentary' },
 ];
 
@@ -205,6 +208,8 @@ const DEFAULT_FORM: FormState = {
   zoom_scale: 1,
   zoom_effect: false,
   color_grade_enabled: false,
+  generate_hindi_companion: true,
+  bilingual_metadata: false,
 };
 
 export function useGenerationOptions() {
@@ -255,6 +260,9 @@ export function buildConfig(
   if (Object.keys(form.pronunciation_rules ?? {}).length)
     cfg.pronunciation_rules = form.pronunciation_rules;
   if (form.output_language !== d.output_language) cfg.output_language = form.output_language;
+  // Always include output_language when explicitly set to non-English so the
+  // backend knows to generate Hindi narration (not just rely on voice prefix).
+  if (form.output_language && form.output_language !== 'en') cfg.output_language = form.output_language;
   cfg.speech_rate = form.speech_rate;
   if (!opts.skipScript) {
     if (form.tone.trim() !== d.tone.trim()) cfg.tone = form.tone.trim();
@@ -298,6 +306,10 @@ export function buildConfig(
     cfg.zoom_effect = form.zoom_effect;
   if (form.color_grade_enabled !== d.color_grade_enabled)
     cfg.color_grade_enabled = form.color_grade_enabled;
+  // Hindi companion and bilingual metadata are always enabled (companion is skipped
+  // only when the primary output language is already Hindi).
+  cfg.generate_hindi_companion = !form.output_language?.startsWith('hi');
+  cfg.bilingual_metadata = true;
   // Drop undefined keys (e.g. preset cleared back to "server default").
   for (const k of Object.keys(cfg) as (keyof GenerationConfig)[]) {
     if (cfg[k] === undefined) delete cfg[k];
@@ -1938,18 +1950,40 @@ export function GenerateConfigFields({
 
 
 
-/** Inline (non-modal) usage — the batches page controls its own submit. */
-export function useGenerateConfigForm() {
+/** Inline (non-modal) usage — the batches page and wizard control their own submit. */
+export function useGenerateConfigForm(storageKey?: string) {
   const options = useGenerationOptions();
   const defaults = options.data?.defaults ?? DEFAULT_FORM;
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [synced, setSynced] = useState(false);
   useEffect(() => {
     if (options.data && !synced) {
-      setForm(options.data.defaults);
+      let merged = options.data.defaults;
+      if (storageKey && typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(storageKey);
+          if (raw) {
+            const saved = JSON.parse(raw) as Partial<FormState>;
+            if (saved && typeof saved === 'object') {
+              merged = { ...options.data.defaults, ...saved };
+            }
+          }
+        } catch {
+          // ignore corrupt localStorage
+        }
+      }
+      setForm(merged);
       setSynced(true);
     }
-  }, [options.data, synced]);
+  }, [options.data, synced, storageKey]);
+  useEffect(() => {
+    if (!synced || !storageKey || typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(form));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [form, synced, storageKey]);
   const error = validateForm(form);
   return {
     options: options.data ?? null,

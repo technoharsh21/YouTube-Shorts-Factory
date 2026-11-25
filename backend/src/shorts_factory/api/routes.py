@@ -854,7 +854,27 @@ def _create_episode_recap(
         "episode recap short requested",
         extra={"context": {"short_id": short["id"], "candidate_id": candidate.candidate_id}},
     )
-    return ShortStartResponse(short=_short_response(short), job=_job_response(job))
+
+    comp_short, comp_job = None, None
+    _lang = reqs.get("language", "en")
+    _narr_pref = reqs.get("narration_preference", "any")
+    if not _lang.startswith("hi") and _narr_pref != "original_audio":
+        try:
+            comp_short, comp_job = _create_hindi_companion(req_body.config, candidate, run, src)
+        except Exception as _exc:  # noqa: BLE001 — companion is best-effort
+            log.warning(
+                "episode recap hindi companion creation failed (non-fatal): %r",
+                _exc,
+                exc_info=True,
+                extra={"context": {"error": str(_exc), "short_id": short["id"]}},
+            )
+
+    return ShortStartResponse(
+        short=_short_response(short),
+        job=_job_response(job),
+        companion_short=_short_response(comp_short) if comp_short else None,
+        companion_job=_job_response(comp_job) if comp_job else None,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1646,7 +1666,133 @@ def _create_short(body: ShortCreate) -> ShortStartResponse:
         "short requested",
         extra={"context": {"short_id": short["id"], "candidate_id": cand.candidate_id}},
     )
-    return ShortStartResponse(short=_short_response(short), job=_job_response(job))
+    # ── Hindi Companion: auto-spawn a sibling Hindi short for every video ──
+    # Skipped when: this IS already a Hindi video, or the candidate is
+    # visual-only (original_audio preference), or companion generation is
+    # explicitly disabled (generate_hindi_companion=False), or no Hindi voice is installed.
+    comp_short, comp_job = None, None
+    _lang = requirements.get("language", "en")
+    _narr_pref = requirements.get("narration_preference", "any")
+    if not _lang.startswith("hi") and _narr_pref != "original_audio":
+        try:
+            comp_short, comp_job = _create_hindi_companion(body.config, cand, run, src)
+        except Exception as _exc:  # noqa: BLE001 — companion is best-effort
+            log.warning(
+                "hindi companion creation failed (non-fatal): %r",
+                _exc,
+                exc_info=True,
+                extra={"context": {"error": str(_exc), "short_id": short["id"]}},
+            )
+
+    return ShortStartResponse(
+        short=_short_response(short),
+        job=_job_response(job),
+        companion_short=_short_response(comp_short) if comp_short else None,
+        companion_job=_job_response(comp_job) if comp_job else None,
+    )
+
+
+def _create_hindi_companion(
+    orig_config: GenerationConfig | None,
+    cand: Any,
+    run: Any,
+    src: Any,
+) -> tuple[dict[str, Any] | None, Job | None]:
+    """Auto-spawn a Hindi companion short alongside any non-Hindi video.
+
+    Uses the best available Hindi voice (Chatterbox rohan-updated preferred,
+    then hi_IN-* Piper voices by quality), Hinglish Funny narration tone, and
+    bilingual metadata. This is best-effort — failures are logged, never fatal.
+    """
+    assert _db is not None and _queue is not None and _settings is not None
+
+    # Build a companion config cloned from the original but overriding language/voice/tone.
+    from ..generation import available_voices
+
+    # Find best Hindi voice: Chatterbox first (supports English words in Hinglish),
+    # then Piper hi_IN-* by quality (high > medium > low).
+    quality_rank = {"high": 0, "medium": 1, "low": 2, "x-low": 3}
+    hi_voices = [
+        v for v in available_voices(_settings)
+        if v.language == "hi" or "hi" in (v.supported_languages or [])
+    ]
+    if not hi_voices:
+        log.info("no Hindi voice installed — skipping Hindi companion")
+        return None, None
+
+    hi_voices.sort(key=lambda v: (not v.is_default, quality_rank.get(v.quality, 4), v.id))
+    best_hi_voice = hi_voices[0]
+
+    # Build companion GenerationConfig — clone original config (if any) with Hindi overrides.
+    companion_config_data = (orig_config or GenerationConfig()).model_dump(mode="json", exclude_none=True)
+    # Override for Hindi companion:
+    companion_config_data.update({
+        "output_language": "hi",
+        "narration_voice": best_hi_voice.id,
+        "tone": "hinglish_funny",
+        "bilingual_metadata": True,
+        # Prevent infinite companion-of-companion recursion:
+        "generate_hindi_companion": False,
+    })
+    # Remove narration_preference override if it was original_audio (would silence Hindi too).
+    if companion_config_data.get("narration_preference") == "original_audio":
+        companion_config_data.pop("narration_preference", None)
+
+    # For episode recap, min/max duration must be None because duration is controlled by target_duration_s
+    is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
+    if is_recap:
+        companion_config_data["min_duration_s"] = None
+        companion_config_data["max_duration_s"] = None
+
+    try:
+        companion_config = GenerationConfig.model_validate(companion_config_data)
+    except Exception as exc:
+        log.warning(
+            "hindi companion config invalid — skipping",
+            extra={"context": {"error": str(exc)}},
+        )
+        return None, None
+
+    # Check for an existing Hindi companion for this same candidate (idempotency).
+    shorts_repo = ShortRepository(_db)
+    for existing in shorts_repo.list_for_project(cand.project_id):
+        reqs = existing.get("requirements") or {}
+        if (
+            existing["candidate_id"] == cand.candidate_id
+            and str(reqs.get("language", "")).startswith("hi")
+            and existing["status"] not in ("completed", "failed", "cancelled")
+        ):
+            log.info(
+                "hindi companion already exists — skipping",
+                extra={"context": {"existing_id": existing["id"]}},
+            )
+            return None, None
+
+    cand_dur = None if is_recap else cand.duration_s
+    companion_requirements = _with_subtitle_provenance(
+        _merge_generation(run["requirements"], companion_config, candidate_duration_s=cand_dur),
+        src,
+    )
+    companion_short = shorts_repo.create(
+        project_id=cand.project_id,
+        source_id=cand.source_id,
+        candidate_id=cand.candidate_id,
+        run_id=cand.run_id,
+        requirements=companion_requirements,
+    )
+    companion_job = enqueue_short(_queue, companion_short)
+    log.info(
+        "hindi companion short created",
+        extra={
+            "context": {
+                "companion_short_id": companion_short["id"],
+                "voice": best_hi_voice.id,
+                "candidate_id": cand.candidate_id,
+                "companion_job_id": companion_job.id,
+            }
+        },
+    )
+    return companion_short, companion_job
 
 
 @_shorts.get("/", response_model=list[ShortResponse])

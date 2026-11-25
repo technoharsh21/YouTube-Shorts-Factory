@@ -31,6 +31,7 @@ from ..narration.timing import estimate_duration_s
 from .registry import (
     ANIME_RECAP_PROMPT_PATH,
     EPISODIC_SERIES_PROMPT_PATH,
+    HINGLISH_FUNNY_PROMPT_PATH,
     KARMA_DOWNFALL_PROMPT_PATH,
     NARRATE_PROMPT_PATH,
     SUSPENSE_MYSTERY_PROMPT_PATH,
@@ -127,6 +128,20 @@ def generate_narration_routed(
         if words_per_minute == 150.0:
             words_per_minute = 165.0
             max_words_per_minute = 195.0
+    elif tone_lower in (
+        "hinglish_funny",
+        "hinglish",
+        "hindi_funny",
+        "desi_funny",
+    ) or (
+        requirements.language.startswith("hi")
+        and tone_lower in ("funny", "comedy", "roast", "viral_hook", "viral", "hook_optimized")
+    ):
+        # Hinglish Funny: Hindi+English mix for Indian audiences
+        prompt = load_prompt(HINGLISH_FUNNY_PROMPT_PATH)
+        if words_per_minute == 150.0:
+            words_per_minute = 140.0
+            max_words_per_minute = 170.0
     else:
         prompt = load_prompt(NARRATE_PROMPT_PATH)
     payload_json = _build_payload(

@@ -10,7 +10,11 @@ requires a GPU or a specific model at test time.
 
 from __future__ import annotations
 
+import atexit
+import json
 import re
+import subprocess
+import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -159,6 +163,162 @@ class FasterWhisperTranscriber:
             duration_s=float(duration) if duration is not None else None,
             segments=raw_segments,
         )
+
+
+class _QwenBridge:
+    """Keep one Qwen model loaded in its dependency-isolated Python process."""
+
+    def __init__(self, python: Path, model: str, aligner: str) -> None:
+        self._python = python
+        self._model = model
+        self._aligner = aligner
+        self._process: subprocess.Popen[str] | None = None
+        self._lock = threading.RLock()
+        atexit.register(self.close)
+
+    def _start(self) -> subprocess.Popen[str]:
+        if not self._python.is_file():
+            raise TranscriptionError(
+                f"Qwen Python runtime not found at {self._python}; install the isolated runtime"
+            )
+        script = Path(__file__).with_name("qwen_asr_bridge.py")
+        self._process = subprocess.Popen(
+            [str(self._python), str(script), self._model, self._aligner],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        return self._process
+
+    def transcribe(self, audio_path: Path, language: str) -> dict[str, Any]:
+        with self._lock:
+            process = self._process
+            if process is None or process.poll() is not None:
+                process = self._start()
+            assert process.stdin is not None and process.stdout is not None
+            try:
+                process.stdin.write(json.dumps({
+                    "audio": str(audio_path),
+                    "language": _qwen_language(language),
+                }) + "\n")
+                process.stdin.flush()
+                line = process.stdout.readline()
+                if not line:
+                    raise TranscriptionError("Qwen runtime exited without returning a result")
+                result = json.loads(line)
+            except (OSError, json.JSONDecodeError) as exc:
+                self.close()
+                raise TranscriptionError(f"Qwen runtime communication failed: {exc}") from exc
+            if "error" in result:
+                raise TranscriptionError(str(result["error"]))
+            if not isinstance(result, dict):
+                raise TranscriptionError("Qwen runtime returned an invalid response")
+            return result
+
+    def close(self) -> None:
+        with self._lock:
+            process, self._process = self._process, None
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+_QWEN_BRIDGES: dict[tuple[str, str, str], _QwenBridge] = {}
+_QWEN_BRIDGES_LOCK = threading.Lock()
+
+
+def _qwen_language(language: str) -> str | None:
+    if not language:
+        return None
+    names = {
+        "ar": "Arabic", "de": "German", "en": "English", "es": "Spanish",
+        "fa": "Persian", "fil": "Filipino", "fr": "French", "hi": "Hindi",
+        "id": "Indonesian", "it": "Italian", "ja": "Japanese", "ko": "Korean",
+        "ms": "Malay", "nl": "Dutch", "pl": "Polish", "pt": "Portuguese",
+        "ru": "Russian", "th": "Thai", "tr": "Turkish", "vi": "Vietnamese",
+        "zh": "Chinese", "yue": "Cantonese",
+    }
+    return names.get(language.lower(), language)
+
+
+class Qwen3ASRTranscriber:
+    """Qwen3-ASR and its word-level ForcedAligner using the isolated CPU runtime."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    def _bridge(self) -> _QwenBridge:
+        s = self._settings
+        key = (str(s.qwen_asr_python), s.qwen_asr_model, s.qwen_aligner_model)
+        with _QWEN_BRIDGES_LOCK:
+            bridge = _QWEN_BRIDGES.get(key)
+            if bridge is None:
+                bridge = _QwenBridge(Path(key[0]), key[1], key[2])
+                _QWEN_BRIDGES[key] = bridge
+            return bridge
+
+    def _config(self) -> dict[str, Any]:
+        return {
+            "backend": "qwen3-asr",
+            "model": self._settings.qwen_asr_model,
+            "aligner": self._settings.qwen_aligner_model,
+            "device": "cpu",
+            "compute_type": "bfloat16",
+            "language": self._settings.whisper_language or "auto",
+            "word_timestamps": True,
+        }
+
+    def config_fingerprint(self) -> str:
+        return stable_fingerprint(self._config())
+
+    def provenance(self) -> dict[str, Any]:
+        return {
+            "model": self._settings.qwen_asr_model,
+            "device": "cpu",
+            "compute_type": "bfloat16",
+            "word_timestamps": True,
+            "configured_language": self._settings.whisper_language,
+        }
+
+    def transcribe(self, audio_path: Path) -> RawTranscription:
+        try:
+            result = self._bridge().transcribe(audio_path, self._settings.whisper_language)
+            segments = [
+                RawSegment(
+                    start=float(word["start"]),
+                    end=float(word["end"]),
+                    text=str(word["text"]).strip(),
+                    words=[RawWord(
+                        start=float(word["start"]),
+                        end=float(word["end"]),
+                        word=str(word["text"]).strip(),
+                    )],
+                )
+                for word in result.get("words", [])
+                if str(word.get("text", "")).strip()
+            ]
+            return RawTranscription(
+                language=str(result.get("language", "")),
+                language_probability=None,
+                duration_s=(float(result["duration_s"])
+                            if result.get("duration_s") is not None else None),
+                segments=segments,
+            )
+        except TranscriptionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise TranscriptionError(f"Qwen3-ASR transcription failed: {exc}") from exc
+
+
+def make_transcriber(settings: Settings) -> Transcriber:
+    if settings.transcription_backend == "faster-whisper":
+        return FasterWhisperTranscriber(settings)
+    return Qwen3ASRTranscriber(settings)
 
 
 _SRT_TIME_RE = re.compile(

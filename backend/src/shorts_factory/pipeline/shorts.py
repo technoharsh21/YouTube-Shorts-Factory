@@ -49,7 +49,7 @@ from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.hashing import sha256_file, stable_fingerprint
 from ..models import Job
-from ..narration.generate import disabled_narration, generate_narration, recap_word_rates
+from ..narration.generate import disabled_narration, generate_narration, hindi_word_rates, recap_word_rates
 from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
@@ -354,7 +354,10 @@ def _get_effective_recap_duration(
 
     if tts_dur_s is not None and tts_dur_s > 0:
         needed_narration_s = round(tts_dur_s + 0.4, 3)
-        return min(max_avail_s, needed_narration_s)
+        # Never shrink a requested 30s/60s video down to 15-20s or 45s if TTS
+        # finishes early; keep at least 85% of the target candidate duration.
+        min_target_s = candidate.duration_s * 0.85 if candidate.duration_s >= 15.0 else needed_narration_s
+        return min(max_avail_s, max(needed_narration_s, round(min_target_s, 3)))
 
     return candidate.duration_s
 
@@ -832,9 +835,27 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     )
     words_per_minute = deps.settings.narration_words_per_minute
     max_words_per_minute = deps.settings.narration_max_words_per_minute
-    if is_recap:
-        words_per_minute, max_words_per_minute = recap_word_rates(
+    # Apply language-specific WPM adjustments before recap rate override.
+    # Hindi Devanagari reads at a slower pace; calibrate budget so narration
+    # fits the window without rushing the subtitle display.
+    output_lang = str(
+        gen_cfg.get("output_language")
+        or (short.get("requirements") or {}).get("language")
+        or "en"
+    )
+    _wpm_is_default = words_per_minute == deps.settings.narration_words_per_minute == 150.0
+    if output_lang.startswith("hi"):
+        words_per_minute, max_words_per_minute = hindi_word_rates(
             words_per_minute, max_words_per_minute
+        )
+    if is_recap:
+        # Pass is_default and language so Hindi recap gets 135/160 wpm and
+        # English recap gets 175/205 wpm.
+        words_per_minute, max_words_per_minute = recap_word_rates(
+            words_per_minute,
+            max_words_per_minute,
+            is_default=_wpm_is_default,
+            language=output_lang,
         )
 
     try:
@@ -1031,11 +1052,27 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or (short.get("requirements") or {}).get("tone", "").lower()
         in ("viral_hook", "viral", "hook")
     )
+    tts_lang = str(
+        gen_cfg.get("output_language")
+        or (short.get("requirements") or {}).get("language")
+        or (short.get("requirements") or {}).get("output_language")
+        or "en"
+    )
+    is_hindi_tts = tts_lang.lower().startswith("hi")
     if is_recap:
-        eff_length_scale = deps.settings.piper_length_scale if gen_cfg.get("speech_rate") else 0.95
+        # Do not speed up Hindi TTS (0.95x makes Devanagari rush ahead of subtitles).
+        eff_length_scale = (
+            deps.settings.piper_length_scale
+            if (gen_cfg.get("speech_rate") or is_hindi_tts)
+            else 0.95
+        )
         eff_sentence_silence = 0.12
     elif is_viral_hook:
-        eff_length_scale = deps.settings.piper_length_scale if gen_cfg.get("speech_rate") else 0.95
+        eff_length_scale = (
+            deps.settings.piper_length_scale
+            if (gen_cfg.get("speech_rate") or is_hindi_tts)
+            else 0.95
+        )
         eff_sentence_silence = 0.10
     else:
         eff_length_scale = deps.settings.piper_length_scale
@@ -1051,12 +1088,7 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 else deps.settings.piper_config),
         length_scale=eff_length_scale,
         sentence_silence=eff_sentence_silence,
-        language=str(
-            gen_cfg.get("output_language")
-            or (short.get("requirements") or {}).get("language")
-            or (short.get("requirements") or {}).get("output_language")
-            or "en"
-        ),
+        language=tts_lang,
     )
     from ..generation import generation_from_requirements
     from ..tts.pronunciation import speech_script
@@ -1606,13 +1638,43 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or requirements.get("text_hook")
         or generation_config.get("hook_headline")
         or generation_config.get("text_hook")
+        or meta.get("thumbnail_hook")
+        or (meta.get("metadata") or {}).get("thumbnail_hook")
         or ""
     )
+    if not title_override and script and script.full_text.strip() and s.ai_provider not in ("none", ""):
+        from ..ai.metadata import generate_thumbnail_hook
+
+        _ai_prov = make_provider(
+            s.ai_provider,
+            model=s.ai_model,
+            base_url=s.ai_base_url,
+            api_key=(s.ai_api_key.get_secret_value() if s.ai_api_key else None),
+        )
+        if _ai_prov is not None:
+            _hook = generate_thumbnail_hook(
+                _ai_prov,
+                language=str(requirements.get("language") or script.language or "en"),
+                narration_text=script.full_text,
+            )
+            if _hook:
+                title_override = _hook
     title_font = s.thumbnail_title_font
     if script and script.language.startswith("hi") and title_font == "Noto Sans:style=Bold":
         title_font = "Noto Sans Devanagari:style=Bold"
     analysis = _candidate_analysis(short, candidate.candidate_id, deps)
     paths = deps.storage.project_paths(short["project_id"])
+
+    # Prefer uncropped 16:9 original source video when available so faces/action
+    # aren't cropped by 9:16 vertical framing.
+    source_video_path: Path | None = None
+    try:
+        src_rec = _source(short["source_id"], deps)
+        raw_src_path = src_rec.get("storage_path")
+        if raw_src_path and Path(raw_src_path).is_file():
+            source_video_path = Path(raw_src_path)
+    except Exception:
+        source_video_path = None
 
     t_width = s.thumbnail_width
     t_height = s.thumbnail_height
@@ -1645,6 +1707,8 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             title_font=title_font,
             emoji_font=s.thumbnail_emoji_font,
             job_id=job.id,
+            source_video_path=source_video_path,
+            source_offset_s=candidate.start_s,
         )
     except ThumbnailError as exc:
         queue.fail(job.id, f"thumbnail: {exc}")
@@ -2530,7 +2594,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     )
     candidate = _short_candidate(short, deps)
     req = short.get("requirements") or {}
-    from ..media.transcribe import FasterWhisperTranscriber, TranscriptionError
+    from ..media.transcribe import TranscriptionError, make_transcriber
 
     video_path = Path(short.get("output_path") or "")
     if not video_path.is_file():
@@ -2543,7 +2607,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 "-v", "error", "-y", "-i", str(video_path), "-vn", "-ac", "1",
                 "-ar", "16000", "-c:a", "pcm_s16le", str(audio_path),
             ], deps.media.ffmpeg_timeout_s)
-            raw = FasterWhisperTranscriber(deps.settings).transcribe(audio_path)
+            raw = make_transcriber(deps.settings).transcribe(audio_path)
         transcript_text = " ".join(segment.text for segment in raw.segments).strip()
     except (OSError, ValueError, RuntimeError, TranscriptionError) as exc:
         queue.fail(job.id, f"rendered audio transcription failed: {exc}")
@@ -2584,6 +2648,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             narration_text=transcript_text,
             transcript_text="",
             max_retries=s.ai_max_retries,
+            bilingual=bool(req.get("bilingual_metadata", True)),
         )
     except MetadataGenerationError as exc:
         reason = str(exc)[:400]

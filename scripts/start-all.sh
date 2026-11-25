@@ -30,7 +30,7 @@ else
     API_PID="$PORT_PID"
   else
     echo "[API] Starting ssf-api on http://127.0.0.1:8750..."
-    nohup "$REPO_ROOT/.venv/bin/ssf-api" </dev/null > "$REPO_ROOT/runtime/api.log" 2>&1 &
+    setsid "$REPO_ROOT/.venv/bin/ssf-api" </dev/null >> "$REPO_ROOT/runtime/api.log" 2>&1 &
     API_PID=$!
     disown "$API_PID" 2>/dev/null || true
     echo "$API_PID" > runtime/api.pid
@@ -51,7 +51,7 @@ else
     WORKER_PID="$EXISTING_WORKER"
   else
     echo "[Worker] Starting ssf-worker queue runner..."
-    nohup "$REPO_ROOT/.venv/bin/ssf-worker" </dev/null > "$REPO_ROOT/runtime/worker.log" 2>&1 &
+    setsid "$REPO_ROOT/.venv/bin/ssf-worker" </dev/null >> "$REPO_ROOT/runtime/worker.log" 2>&1 &
     WORKER_PID=$!
     disown "$WORKER_PID" 2>/dev/null || true
     echo "$WORKER_PID" > runtime/worker.pid
@@ -71,7 +71,7 @@ else
     WEB_PID="$PORT_PID"
   else
     echo "[Web] Starting Next.js UI on http://localhost:3000..."
-    nohup pnpm web </dev/null > "$REPO_ROOT/runtime/web.log" 2>&1 &
+    setsid bash -c "cd $REPO_ROOT && pnpm --prefer-offline web" </dev/null >> "$REPO_ROOT/runtime/web.log" 2>&1 &
     WEB_PID=$!
     disown "$WEB_PID" 2>/dev/null || true
     echo "$WEB_PID" > runtime/web.pid

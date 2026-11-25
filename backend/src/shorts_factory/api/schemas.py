@@ -318,6 +318,8 @@ class ShortResponse(BaseModel):
 class ShortStartResponse(BaseModel):
     short: ShortResponse
     job: JobResponse
+    companion_short: ShortResponse | None = None
+    companion_job: JobResponse | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -200,6 +200,27 @@ def _cover(image: np.ndarray, width: int, height: int) -> np.ndarray:
     return resized[y:y + height, x:x + width].copy()
 
 
+def _pick_sharpest_hero(images: list[np.ndarray]) -> np.ndarray:
+    """Pick the sharpest, highest-detail frame using Laplacian variance."""
+    best = images[0]
+    best_score = -1.0
+    for img in images:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        if score > best_score:
+            best_score = score
+            best = img
+    return best
+
+
+def _enhance_hero(img: np.ndarray) -> np.ndarray:
+    """Apply subtle YouTube-ready contrast and saturation boost."""
+    boosted = cv2.convertScaleAbs(img, alpha=1.10, beta=4)
+    hsv = cv2.cvtColor(boosted, cv2.COLOR_BGR2HSV).astype(np.float32)
+    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.15, 0, 255)
+    return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+
+
 def compose_designed_thumbnail(
     *,
     frame_paths: list[Path],
@@ -211,7 +232,7 @@ def compose_designed_thumbnail(
     title_font: str = "Noto Sans:style=Bold",
     emoji_font: str = "Noto Color Emoji",
 ) -> Path:
-    """Compose a hero frame, two supporting tiles, and outlined title text."""
+    """Compose a full-bleed hero frame with gradient vignette and bold curiosity title."""
     if not frame_paths:
         raise ThumbnailError("designed thumbnail requires at least one frame")
     images: list[np.ndarray] = []
@@ -220,81 +241,97 @@ def compose_designed_thumbnail(
         if image is None:
             raise ThumbnailError("could not decode a thumbnail source frame")
         images.append(image)
-    while len(images) < 3:
-        images.append(images[-1].copy())
 
-    hero_h = round(target_height * 0.68)
-    tile_h = target_height - hero_h
-    split = target_width // 2
-    canvas = _cover(images[0], target_width, target_height)
-    canvas = cv2.GaussianBlur(canvas, (0, 0), sigmaX=max(3, target_width / 80))
-    canvas = cv2.addWeighted(canvas, 0.55, np.zeros_like(canvas), 0.45, 0)
-    canvas[:hero_h] = _cover(images[0], target_width, hero_h)
-    canvas[hero_h:, :split] = _cover(images[1], split, tile_h)
-    canvas[hero_h:, split:] = _cover(images[2], target_width - split, tile_h)
+    hero = _enhance_hero(_pick_sharpest_hero(images))
+    hero_h, hero_w = hero.shape[:2]
+    if target_height > target_width and hero_w > hero_h:
+        # 9:16 Shorts portrait canvas from a 16:9 uncropped source frame:
+        # blurred full-bleed backdrop + crisp full-width 16:9 hero in upper-middle
+        # so faces and action are never cropped off at the sides.
+        backdrop = _cover(hero, target_width, target_height)
+        backdrop = cv2.GaussianBlur(backdrop, (0, 0), sigmaX=max(10, target_width / 32))
+        canvas = cv2.addWeighted(backdrop, 0.45, np.zeros_like(backdrop), 0.55, 0)
+        fit_h = max(1, min(target_height, round(target_width * hero_h / hero_w)))
+        fitted = cv2.resize(hero, (target_width, fit_h), interpolation=cv2.INTER_AREA)
+        y_top = max(0, round((target_height * 0.56 - fit_h) * 0.5))
+        canvas[y_top:y_top + fit_h, :] = fitted
+        border_px = max(2, target_width // 180)
+        cv2.line(canvas, (0, y_top), (target_width, y_top), (255, 255, 255), border_px)
+        cv2.line(canvas, (0, y_top + fit_h), (target_width, y_top + fit_h), (255, 255, 255), border_px)
+    else:
+        canvas = _cover(hero, target_width, target_height)
 
-    border = max(2, target_width // 120)
-    cv2.line(canvas, (0, hero_h), (target_width, hero_h), (255, 255, 255), border)
-    cv2.line(canvas, (split, hero_h), (split, target_height), (255, 255, 255), border)
+    # Smooth dark gradient across the bottom 45% so faces/action in the top
+    # 55% stay unobstructed while title text pops with high contrast.
+    grad_start = round(target_height * 0.48)
+    grad_h = target_height - grad_start
+    if grad_h > 0:
+        alpha = np.linspace(0.0, 0.86, grad_h, dtype=np.float32)[:, None, None]
+        region = canvas[grad_start:, :].astype(np.float32)
+        dark = np.zeros_like(region)
+        dark[:, :] = (12.0, 8.0, 5.0)  # deep cinematic navy-black in BGR
+        canvas[grad_start:, :] = np.clip(region * (1.0 - alpha) + dark * alpha, 0, 255).astype(
+            np.uint8
+        )
 
     if title:
         title_text, emojis = split_title_emojis(title)
         pil_image = Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)).convert("RGBA")
         overlay = Image.new("RGBA", pil_image.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
-        margin = max(12, round(target_width * 0.055))
-        max_text_width = target_width - 2 * margin
-        font_size = max(18, round(target_width * 0.105))
+        margin = max(16, round(target_width * 0.055))
+        accent_w = max(6, round(target_width * 0.010))
+        text_x = margin + accent_w + max(10, round(target_width * 0.015))
+        max_text_width = target_width - text_x - margin
+        font_size = max(20, round(target_width * 0.092))
         lines: list[str] = []
         font = _text_font(title_font, font_size)
         while font_size >= 16:
             font = _text_font(title_font, font_size)
             lines = _wrap_title(draw, title_text, font, max_text_width)
-            if len(lines) <= 3 and all(
+            if len(lines) <= 2 and all(
                 draw.textbbox((0, 0), line, font=font, stroke_width=1)[2] <= max_text_width
                 for line in lines
             ):
                 break
             font_size -= 2
-        lines = lines[:3]
+        lines = lines[:2]
         sample_box = draw.textbbox((0, 0), "Ag", font=font, stroke_width=1)
         line_h = sample_box[3] - sample_box[1]
-        gap = max(4, round(font_size * 0.18))
+        gap = max(6, round(font_size * 0.20))
         block_h = len(lines) * line_h + max(0, len(lines) - 1) * gap
-        pad_y = max(10, round(font_size * 0.42))
-        card_top = max(margin, min(hero_h - block_h - 2 * pad_y - margin, round(hero_h * 0.58)))
-        card_bottom = card_top + block_h + 2 * pad_y
+        block_top = max(margin, target_height - margin - block_h)
+
+        # Red high-tension accent bar next to the curiosity title
         draw.rounded_rectangle(
-            (margin // 2, card_top, target_width - margin // 2, card_bottom),
-            radius=max(10, round(target_width * 0.025)),
-            fill=(5, 8, 14, 205),
-            outline=(255, 212, 42, 225),
-            width=max(2, target_width // 180),
+            (margin, block_top, margin + accent_w, block_top + block_h),
+            radius=accent_w // 2,
+            fill=(239, 68, 68, 255),
         )
-        y = card_top + pad_y
-        stroke = max(1, font_size // 18)
+        y = block_top
+        stroke = max(2, font_size // 14)
         for index, line in enumerate(lines):
-            color = (255, 212, 42, 255) if index == 0 else (255, 255, 255, 255)
+            color = (255, 230, 0, 255) if index == 0 else (255, 255, 255, 255)
             draw.text(
-                (margin, y), line, font=font, fill=color,
-                stroke_width=stroke, stroke_fill=(0, 0, 0, 245),
+                (text_x, y), line, font=font, fill=color,
+                stroke_width=stroke, stroke_fill=(0, 0, 0, 255),
             )
             y += line_h + gap
 
-        emoji_size = max(28, round(target_width * 0.13))
+        emoji_size = max(28, round(target_width * 0.11))
         emoji_strip = _render_emoji_strip(emojis, emoji_size, emoji_font)
         if emoji_strip is not None:
-            badge_pad = max(5, emoji_size // 8)
+            badge_pad = max(6, emoji_size // 8)
             badge_w = emoji_strip.width + 2 * badge_pad
             badge_h = emoji_size + 2 * badge_pad
             badge_x = int(target_width - margin - badge_w)
-            badge_y = int(max(margin, card_top - badge_h // 2))
+            badge_y = int(margin)
             draw.rounded_rectangle(
                 (badge_x, badge_y, badge_x + badge_w, badge_y + badge_h),
                 radius=badge_h // 2,
-                fill=(5, 8, 14, 235),
-                outline=(255, 255, 255, 220),
-                width=max(2, target_width // 180),
+                fill=(10, 12, 18, 215),
+                outline=(255, 230, 0, 235),
+                width=max(2, target_width // 220),
             )
             overlay.alpha_composite(emoji_strip, (badge_x + badge_pad, badge_y + badge_pad))
         pil_image = Image.alpha_composite(pil_image, overlay).convert("RGB")

@@ -107,6 +107,8 @@ def ensure_thumbnail(
     title_font: str = "Noto Sans:style=Bold",
     emoji_font: str = "Noto Color Emoji",
     job_id: str | None = None,
+    source_video_path: Path | None = None,
+    source_offset_s: float = 0.0,
 ) -> ThumbnailArtifacts:
     """Produce (or reuse) the validated JPEG thumbnail for one short."""
     render_path = Path(render_path)
@@ -165,6 +167,22 @@ def ensure_thumbnail(
                 title_font=str(existing.meta.get("title_font") or title_font),
                 emoji_font=str(existing.meta.get("emoji_font") or emoji_font))
 
+    # Prefer uncropped original source video when available so 16:9 faces/action
+    # aren't cropped out; extract at landscape 16:9 and let compose_designed_thumbnail
+    # frame it cleanly inside the 9:16 Shorts thumbnail canvas.
+    extract_src = render_path
+    offset_s = 0.0
+    extract_w, extract_h = target_width, target_height
+    if (
+        style == "designed"
+        and source_video_path is not None
+        and Path(source_video_path).is_file()
+    ):
+        extract_src = Path(source_video_path)
+        offset_s = max(0.0, float(source_offset_s))
+        extract_w = max(target_width, target_height)
+        extract_h = min(target_width, target_height)
+
     renders_dir.mkdir(parents=True, exist_ok=True)
     out = renders_dir / f"{short_id}.thumb-{fp[:12]}.jpg"
     if style == "designed":
@@ -178,11 +196,11 @@ def ensure_thumbnail(
             ):
                 extract_thumbnail(
                     ffmpeg,
-                    video_path=render_path,
-                    timestamp_s=timestamp,
+                    video_path=extract_src,
+                    timestamp_s=offset_s + timestamp,
                     out_path=frame_path,
-                    target_width=target_width,
-                    target_height=target_height,
+                    target_width=extract_w,
+                    target_height=extract_h,
                     jpeg_quality=jpeg_quality,
                 )
             compose_designed_thumbnail(

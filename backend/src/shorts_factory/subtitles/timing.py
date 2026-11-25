@@ -132,7 +132,8 @@ def narration_words_from_audio(
         from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
         model = WhisperModel("base", device="cpu", compute_type="int8")
-        lang = language if language and language != "auto" else None
+        # Whisper expects 2-letter ISO code (e.g. "hi", not "hi-IN").
+        lang = language.split("-", 1)[0].lower() if language and language != "auto" else None
         segments_gen, _ = model.transcribe(
             p,
             word_timestamps=True,
@@ -170,10 +171,37 @@ def narration_words_from_audio(
         )
         if aligned is not None:
             return aligned
-    except Exception:  # noqa: BLE001 — fallback to theoretical timing
+    except Exception:  # noqa: BLE001 — fallback to WAV-scaled timing
         pass
 
-    return narration_words(script)
+    fallback = narration_words(script)
+    # If Whisper alignment failed (common when Hindi/Hinglish Devanagari script
+    # is transcribed as Roman/Urdu), scale theoretical word timestamps to match
+    # the actual synthesized WAV duration so subtitles stay synced to audio.
+    if fallback:
+        try:
+            import wave
+
+            with wave.open(p, "rb") as _w:
+                actual_dur_s = _w.getnframes() / float(_w.getframerate())
+            if max_duration_s is not None:
+                actual_dur_s = min(actual_dur_s, max_duration_s)
+            est_end_s = fallback[-1].end_s
+            if actual_dur_s > 0.2 and est_end_s > 0.2:
+                scale = actual_dur_s / est_end_s
+                return [
+                    TimedWord(
+                        text=w.text,
+                        start_s=round(w.start_s * scale, 3),
+                        end_s=round(max(w.start_s * scale + 0.02, w.end_s * scale), 3),
+                        segment_id=w.segment_id,
+                        origin="narration-segment-word-split",
+                    )
+                    for w in fallback
+                ]
+        except Exception:  # noqa: BLE001 — fall through to unscaled theoretical timing
+            pass
+    return fallback
 
 
 def _align_script_words_to_audio(

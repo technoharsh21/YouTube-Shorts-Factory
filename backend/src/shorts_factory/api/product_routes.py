@@ -593,6 +593,8 @@ def generation_config_options() -> dict[str, Any]:
             "hook_headline_duration_s": None,
             "hook_x": 540,
             "hook_y": 154,
+            "generate_hindi_companion": True,
+            "bilingual_metadata": False,
             "caption_y": 1420,
             "series_badge": "",
             "series_badge_x": 65,

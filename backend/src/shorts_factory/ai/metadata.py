@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from .providers import LLMProvider, ProviderError
-from .registry import METADATA_PROMPT_PATH, PromptSpec, load_prompt
+from .registry import METADATA_BILINGUAL_PROMPT_PATH, METADATA_PROMPT_PATH, PromptSpec, load_prompt
 from .schemas import extract_json_object
 
 #: YouTube-side hard limits (googleapis.com/youtube/reference/rest/v3/
@@ -32,6 +32,7 @@ class MetadataDraftModel(BaseModel):
     """Validated model output. Extra keys rejected; lengths clamped later."""
 
     title: str = Field(min_length=1, max_length=500)
+    thumbnail_hook: str = Field(default="", max_length=120)
     description: str = Field(default="", max_length=20000)
     tags: list[str] = Field(default_factory=list, max_length=64)
     title_suggestions: list[str] = Field(default_factory=list, max_length=12)
@@ -48,6 +49,7 @@ class MetadataDraft:
     model: str
     prompt_id: str
     prompt_version: int
+    thumbnail_hook: str = ""
     title_suggestions: tuple[str, ...] = ()
 
 
@@ -86,9 +88,15 @@ def _clean_description(desc: str) -> str:
 def clamp_draft(draft: MetadataDraftModel) -> MetadataDraftModel:
     """Enforce YouTube limits deterministically (never trust the model)."""
     title = " ".join(draft.title.split())[:TITLE_MAX].strip()
+    thumbnail_hook = " ".join(draft.thumbnail_hook.split())[:80].strip()
     description = _clean_description(draft.description)
-    return MetadataDraftModel(title=title, description=description,
-                              tags=draft.tags, title_suggestions=draft.title_suggestions)
+    return MetadataDraftModel(
+        title=title,
+        thumbnail_hook=thumbnail_hook,
+        description=description,
+        tags=draft.tags,
+        title_suggestions=draft.title_suggestions,
+    )
 
 
 def generate_metadata(
@@ -102,13 +110,23 @@ def generate_metadata(
     transcript_text: str,
     max_retries: int = 2,
     prompt: PromptSpec | None = None,
+    bilingual: bool = False,
 ) -> MetadataDraft:
     """Generate metadata from the short's OWN content.
+
+    When ``bilingual=True`` (or ``language`` starts with ``"hi"``), uses the
+    Hinglish bilingual prompt that produces Hindi+English mixed titles,
+    Hinglish descriptions, and dual-language tags for Indian audiences.
 
     Raises :class:`MetadataGenerationError` when nothing usable came back
     (provider errors, unparseable output) — callers record the failure.
     """
-    spec = prompt or load_prompt(METADATA_PROMPT_PATH)
+    # Auto-select bilingual prompt for Hindi videos or when explicitly requested.
+    _bilingual = bilingual or (language or "en").lower().startswith("hi")
+    if prompt is None:
+        spec = load_prompt(METADATA_BILINGUAL_PROMPT_PATH if _bilingual else METADATA_PROMPT_PATH)
+    else:
+        spec = prompt
     if not narration_text.strip():
         raise MetadataGenerationError(
             "no narration text to base metadata on — refusing to invent it")
@@ -138,6 +156,7 @@ def generate_metadata(
             continue
         return MetadataDraft(
             title=parsed.title,
+            thumbnail_hook=parsed.thumbnail_hook,
             description=parsed.description,
             tags=_clean_tags(parsed.tags),
             provider=provider.name,
@@ -154,6 +173,39 @@ def generate_metadata(
         + "; ".join(last_errors)[:400])
 
 
+def generate_thumbnail_hook(
+    provider: LLMProvider,
+    *,
+    language: str,
+    narration_text: str,
+) -> str:
+    """Generate a punchy 3-5 word curiosity/negative thumbnail hook from narration.
+
+    Returns ``""`` on any error so thumbnail generation can safely fall back.
+    """
+    if not narration_text.strip():
+        return ""
+    lang_label = "Hinglish (Hindi + English mix)" if (language or "").lower().startswith("hi") else "English"
+    system = (
+        "You write ultra-short YouTube thumbnail hooks. "
+        "Reply with ONLY a JSON object: {\"thumbnail_hook\": \"...\"}."
+    )
+    user = (
+        f"Language: {lang_label}\n"
+        "Write ONE punchy 3-to-5 word thumbnail text (max 36 chars) that creates high "
+        "curiosity or negative tension (warning, mistake, betrayal, shock, consequence) "
+        "about this video WITHOUT spoiling the ending and WITHOUT copying the first sentence.\n\n"
+        f"NARRATION:\n{narration_text.strip()[:2500]}"
+    )
+    try:
+        raw = provider.complete(system, user)
+        obj = extract_json_object(raw)
+        hook = " ".join(str(obj.get("thumbnail_hook") or "").split())[:60].strip()
+        return hook
+    except Exception:  # noqa: BLE001 — non-fatal helper
+        return ""
+
+
 def draft_to_meta(draft: MetadataDraft, *, at: str) -> dict[str, Any]:
     """Build the metadata fragment consumed by generation and metadata flows.
 
@@ -161,7 +213,7 @@ def draft_to_meta(draft: MetadataDraft, *, at: str) -> dict[str, Any]:
     downstream metadata builders read; ``metadata`` carries the provenance so
     the UI can show where the text came from.
     """
-    return {
+    out: dict[str, Any] = {
         "title": draft.title,
         "description": draft.description,
         "tags": list(draft.tags),
@@ -171,8 +223,12 @@ def draft_to_meta(draft: MetadataDraft, *, at: str) -> dict[str, Any]:
             "model": draft.model,
             "prompt_id": draft.prompt_id,
             "prompt_version": draft.prompt_version,
+            "thumbnail_hook": draft.thumbnail_hook,
             "title_suggestions": list(draft.title_suggestions),
             "error": None,
             "at": at,
         },
     }
+    if draft.thumbnail_hook:
+        out["thumbnail_hook"] = draft.thumbnail_hook
+    return out
