@@ -181,19 +181,14 @@ def generate_youtube_description(
     badge, format_label, hashtag_topic = get_short_category_label(stype, lang)
 
     if lang in ("hi", "hindi") or "hindi" in stype:
-        lang_label = "Hindi"
         hashtags = "#shorts #anime #recap #viral #trending #hindirecap #hindi"
     elif lang in ("en", "english") or "english" in stype:
-        lang_label = "English"
         hashtags = "#shorts #anime #recap #viral #trending #storyexplainer #recap"
     elif "action" in stype:
-        lang_label = "Original Audio"
         hashtags = "#shorts #anime #viral #trending #action #epicmoments"
     elif "comedy" in stype or "funny" in stype:
-        lang_label = "Original Audio"
         hashtags = "#shorts #anime #viral #trending #funnymoments #comedy"
     else:
-        lang_label = "Original Audio"
         hashtags = "#shorts #anime #viral #trending #moments"
 
     first_word = clean_series.split()[0].lower() if clean_series.split() else ""

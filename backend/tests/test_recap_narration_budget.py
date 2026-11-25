@@ -21,7 +21,7 @@ def test_episode_recap_minimum_requires_nearly_full_selected_runtime() -> None:
 
     target = target_word_budget(candidate, 175)
 
-    assert min_word_budget(candidate, 175) == int(target * 0.75)
+    assert min_word_budget(candidate, 175) == int(target * 0.60)
 
 
 def test_slightly_shorter_recap_script_is_not_rejected() -> None:

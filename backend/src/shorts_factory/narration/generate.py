@@ -101,15 +101,14 @@ def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
     """Minimum acceptable word count (tolerant lower bound to prevent hard failure)."""
     if candidate.generation_method == "episode_recap":
         # Keep target_words as the generation aim, but allow normal model and
-        # speech-rate variance (75% floor) instead of failing a nearly complete recap.
-        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.75))
+        # speech-rate variance (60% floor) instead of failing a natural recap.
+        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.60))
     if candidate.duration_s < 15.0:
         return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
     if candidate.duration_s < 45.0:
-        # Raise the minimum floor to 70% so the LLM can't produce a 15s narration
-        # for a 30s video. This prevents under-length videos for Moments and Story Recap.
+        # Keep a 70% floor for 15-45s clips so the LLM doesn't under-fill short scenes.
         return max(10, math.floor(target_word_budget(candidate, words_per_minute) * 0.70))
-    return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.70))
+    return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.60))
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:

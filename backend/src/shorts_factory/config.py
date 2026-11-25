@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # Application
     app_env: AppEnv = "development"
     log_level: str = "INFO"
+    #: Hardware compute mode: auto (use CUDA GPU if available, else CPU) | gpu | cpu
+    compute_mode: Literal["auto", "gpu", "cpu"] = "auto"
 
     # Storage
     db_path: Path = Path("storage/shorts_factory.db")
@@ -45,15 +47,31 @@ class Settings(BaseSettings):
     temp_dir: Path = Path("storage/tmp")
     core_rvc_python: Path = Path("storage/rvc-venv/bin/python")
 
-    # AI provider (Phase 3: providers are live; keys never logged)
-    ai_provider: str = "none"  # none|mock|qwen|gemini|ollama|openai-compatible
-    ai_model: str = ""
+    # AI provider (Phase 3: Gemini live; keys never logged)
+    ai_provider: str = "gemini"  # gemini|mock|none
+    ai_model: str = "gemini-flash-lite-latest"
     ai_base_url: str = ""
     ai_api_key: SecretStr | None = None
+    #: Gemini API key (resolved into ai_api_key when ai_provider == "gemini")
+    ai_gemini_api_key: SecretStr | None = None
     #: Local hard caps for the configured Gemini model (Google quota windows).
     ai_gemini_rpm: int = Field(default=15, ge=1)
     ai_gemini_tpm: int = Field(default=250_000, ge=1)
     ai_gemini_rpd: int = Field(default=500, ge=1)
+    #: Per-model requests-per-minute (RPM) limits.
+    ai_model_rpm: dict[str, int] = Field(
+        default_factory=lambda: {
+            "gemini-flash-lite-latest": 15,
+            "gemini-2.5-flash": 15,
+            "gemini-2.5-pro": 5,
+            "gemini-2.0-flash": 15,
+            "gemini-2.0-flash-lite": 30,
+        }
+    )
+    #: Fallback RPM for custom models not listed in ai_model_rpm.
+    ai_default_rpm: int = Field(default=15, ge=1, le=10_000)
+    #: Max concurrent parallel AI evaluation calls when RPM limit is not hit.
+    ai_max_parallel_calls: int = Field(default=4, ge=1, le=32)
     #: Bounded AI retries when output fails validation (spec §13).
     ai_max_retries: int = Field(default=2, ge=0, le=5)
     #: Max candidates sent in one evaluation call (context size control).
@@ -87,8 +105,8 @@ class Settings(BaseSettings):
 
     # Candidate engine (Phase 3) — window generation defaults documented in
     # candidates/windows.py; chunking in candidates/chunking.py.
-    candidate_target_duration_s: float = Field(default=30.0, gt=0)
-    candidate_min_duration_s: float = Field(default=15.0, gt=0)
+    candidate_target_duration_s: float = Field(default=45.0, gt=0)
+    candidate_min_duration_s: float = Field(default=30.0, gt=0)
     candidate_max_duration_s: float = Field(default=60.0, gt=0)
     candidate_overlap_s: float = Field(default=5.0, ge=0)
     candidate_context_padding_s: float = Field(default=5.0, ge=0, le=120)
@@ -105,19 +123,11 @@ class Settings(BaseSettings):
     ffmpeg_timeout_s: float = Field(default=1800.0, gt=0)
     ffprobe_timeout_s: float = Field(default=60.0, gt=0)
 
-    # Transcription (Qwen isolated from app Transformers due to Chatterbox pin)
-    transcription_backend: Literal["qwen3-asr", "faster-whisper"] = "qwen3-asr"
+    # Transcription (Qwen3-ASR isolated from app Transformers due to Chatterbox pin)
     qwen_asr_python: Path = Path.home() / ".cache/youtube-shorts-factory-qwen/bin/python"
     qwen_asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     qwen_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
-    whisper_model: str = Field(default="base", max_length=50)
-    whisper_device: Literal["cpu", "cuda", "auto"] = "cpu"
-    whisper_compute_type: Literal[
-        "int8", "int8_float16", "int8_float32", "float16", "float32"
-    ] = "int8"
-    whisper_model_dir: Path | None = None  # empty = HF default cache
-    whisper_language: str = ""  # empty = auto-detect
-    whisper_word_timestamps: bool = False  # optional, not required in Phase 2
+    transcription_language: str = ""  # empty = auto-detect
 
     # Scene detection (deterministic content detector)
     scene_threshold: float = Field(default=27.0, gt=0)
@@ -126,12 +136,12 @@ class Settings(BaseSettings):
     # Narration (Phase 4) — deterministic timing lives in narration/timing.py
     #: Target narration speech rate (words/minute) used for deterministic
     #: duration estimates and segment timing. Configurable, not magic.
-    narration_words_per_minute: float = Field(default=150.0, gt=0, le=400)
+    narration_words_per_minute: float = Field(default=170.0, gt=0, le=400)
     #: Pause inserted between narration segments when allocating timing.
-    narration_segment_gap_s: float = Field(default=0.3, ge=0, le=5)
+    narration_segment_gap_s: float = Field(default=0.25, ge=0, le=5)
     #: Speech-rate ceiling allowed when tightening to fit (timing stage
     #: compresses gap first, then raises rate up to this bound).
-    narration_max_words_per_minute: float = Field(default=190.0, gt=0, le=400)
+    narration_max_words_per_minute: float = Field(default=200.0, gt=0, le=400)
 
     # TTS providers. Model and reference paths are configuration, never AI output.
     tts_provider: str = "chatterbox"  # chatterbox | piper | mock
@@ -142,18 +152,18 @@ class Settings(BaseSettings):
     #: configuration form (per-short voice overrides resolve here).
     piper_voices_dir: Path = Path("runtime/piper-voices")
     #: Piper --length-scale: >1 slower, <1 faster (NOT a speed multiplier).
-    piper_length_scale: float = Field(default=1.0, gt=0, le=3)
+    piper_length_scale: float = Field(default=0.92, gt=0, le=3)
     piper_sentence_silence: float = Field(default=0.2, ge=0, le=2)
     chatterbox_reference_audio: Path = Path("runtime/voice-clones/rohan-updated.wav")
 
     # Audio mix (Phase 4) — narration primary, source bed low.
-    source_audio_volume: float = Field(default=0.06, ge=0, le=1)
+    source_audio_volume: float = Field(default=0.0, ge=0, le=1)
     narration_audio_volume: float = Field(default=1.0, ge=0, le=2)
 
     # Render (Phase 4) — 9:16 output; encoder settings configurable.
     #: cpu | nvenc | auto (NVENC only when explicitly configured or proven
     #: available; auto falls back to CPU with the fallback recorded).
-    render_encoder: Literal["cpu", "nvenc", "auto"] = "cpu"
+    render_encoder: Literal["cpu", "nvenc", "auto"] = "auto"
     #: Phase 14 named render preset (default_shorts | captioned_shorts |
     #: clean_shorts). EMPTY = derive the profile field-by-field from the
     #: legacy per-knob render settings below (byte-compatible behavior).
@@ -235,9 +245,8 @@ class Settings(BaseSettings):
     #: Minimum track length (samples) before a track can be the crop target.
     reframing_min_track_frames: int = Field(default=2, ge=1)
 
-    # Captions / subtitles (Phase 6) — OFF by default: with
-    # captions_enabled=false the render path is byte-identical to Phase 5.
-    captions_enabled: bool = False
+    # Captions / subtitles (Phase 6)
+    captions_enabled: bool = True
     #: What the burned text is: "narration" (generated AI voice-over — the
     #: primary mode for this commentary format) or "source" (the original
     #: speakers' transcript). The two are never mixed in one document.
@@ -245,25 +254,25 @@ class Settings(BaseSettings):
     #: BCP-47 tag written into the caption document ("" → "en").
     caption_language: str = ""
     # Grouping limits (see subtitles/grouping.py for the break rules).
-    caption_max_words: int = Field(default=6, ge=1, le=20)
-    caption_max_chars: int = Field(default=42, ge=4, le=160)
-    caption_max_duration_s: float = Field(default=2.5, gt=0, le=10)
-    caption_min_duration_s: float = Field(default=0.8, ge=0, le=5)
+    caption_max_words: int = Field(default=3, ge=1, le=20)
+    caption_max_chars: int = Field(default=24, ge=4, le=160)
+    caption_max_duration_s: float = Field(default=1.8, gt=0, le=10)
+    caption_min_duration_s: float = Field(default=0.35, ge=0, le=5)
     caption_max_lines: int = Field(default=2, ge=1, le=2)
-    caption_silence_gap_s: float = Field(default=0.6, gt=0, le=5)
-    caption_line_chars: int = Field(default=20, ge=2, le=80)
+    caption_silence_gap_s: float = Field(default=0.5, gt=0, le=5)
+    caption_line_chars: int = Field(default=16, ge=2, le=80)
     # Style (see subtitles/model.CaptionStyle — typed, never raw ASS).
     caption_font: str = "DejaVu Sans"
     #: Optional directory of .ttf/.otf fonts (libass fontsdir). A configured
     #: directory that does not exist is a hard error, never silently dropped.
     caption_font_dir: str = ""
-    caption_font_size: int = Field(default=64, ge=12, le=200)
+    caption_font_size: int = Field(default=68, ge=12, le=200)
     caption_primary_color: str = "#FFFFFF"
     caption_outline_color: str = "#000000"
-    caption_outline_width: int = Field(default=4, ge=0, le=20)
+    caption_outline_width: int = Field(default=5, ge=0, le=20)
     caption_shadow: bool = True
     caption_bold: bool = True
-    caption_italic: bool = False
+    caption_italic: bool = True
     caption_highlight_color: str = "#FFE600"
     caption_karaoke: bool = False
     caption_background: bool = False
@@ -279,9 +288,9 @@ class Settings(BaseSettings):
     caption_char_width_factor: float = Field(default=0.62, gt=0, le=1)
     caption_line_height_factor: float = Field(default=1.35, gt=0, le=3)
 
-    # Thumbnails (Phase 6) — OFF by default; extracted frames only, never
+    # Thumbnails (Phase 6) — extracted frames only, never
     # AI-generated imagery or AI-drawn text.
-    thumbnails_enabled: bool = False
+    thumbnails_enabled: bool = True
     #: YouTube's recommended thumbnail size (verified against 16:9 source
     #: frames by centre-crop; validated after extraction).
     thumbnail_width: int = Field(default=1280, ge=16, le=3840)
@@ -307,78 +316,6 @@ class Settings(BaseSettings):
     transition_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1_000_000)
     transition_asset_max_duration_s: float = Field(default=3.0, gt=0, le=10.0)
     transition_max_assets: int = Field(default=30, ge=0, le=200)
-
-    # YouTube OAuth + upload (Phase 8). Credentials are configuration only —
-    # never committed, never logged. ``yt_client=fake`` selects the in-package
-    # scripted client so tests and local development never touch YouTube.
-    yt_client: Literal["google", "fake"] = "fake"
-    #: OAuth2 client credentials from Google Cloud Console (Desktop-app type
-    #  credentials work without a secret; the secret stays a SecretStr).
-    yt_client_id: str = ""
-    yt_client_secret: SecretStr | None = None
-    #: Must exactly match a redirect URI registered in Google Cloud Console.
-    yt_redirect_uri: str = "http://127.0.0.1:8750/youtube/callback"
-    #: Base URL of the web UI — the OAuth callback redirects the browser here
-    #  (a RELATIVE tail only; never an attacker-supplied absolute URL).
-    yt_web_url: str = "http://localhost:3000"
-    #: Fernet key (base64) used to encrypt stored refresh tokens. When unset,
-    #  a key is auto-generated at storage/secrets/youtube.key (mode 0600).
-    yt_token_key: SecretStr | None = None
-    yt_default_privacy: Literal["public", "unlisted", "private"] = "public"
-    #: YouTube video category id (24 = Entertainment).
-    yt_default_category_id: str = "24"
-    yt_default_language: str = "en"
-    #: Resumable-upload chunk size; MUST be a multiple of 256 KiB.
-    yt_upload_chunk_bytes: int = Field(default=8 * 1024 * 1024, ge=262_144)
-    #: Maximum attempts for YouTube upload jobs before permanent failure.
-    yt_upload_max_attempts: int = Field(default=3, ge=1, le=10)
-    #: Refresh the access token this many seconds before its stated expiry.
-    yt_token_refresh_skew_s: int = Field(default=60, ge=0, le=300)
-    #: Seconds an OAuth ``state`` stays valid (single-use either way).
-    yt_oauth_state_ttl_s: int = Field(default=600, ge=30, le=3600)
-
-    # YouTube scheduling (Phase 9, ADR-021). Scheduling uploads the video as
-    # PRIVATE with ``status.publishAt`` set (official semantics: publishAt is
-    # only valid while privacyStatus is private; at the scheduled time YouTube
-    # itself flips the video to public — we never rely on a local timer to
-    # publish, we VERIFY the flip via videos.list).
-    #: How often the worker scans for due/pending schedules (seconds).
-    #: Deterministic index-backed query, not a busy poll (ADR-021 §Worker).
-    yt_schedule_poll_interval_s: float = Field(default=60.0, ge=5.0, le=3600)
-    #: Upload lead time: start the upload this many seconds BEFORE the
-    #: scheduled publish time so YouTube has time to process the video
-    #: (processing takes minutes; publishing at the scheduled time is only
-    #: reliable if the upload finished well before it).
-    yt_schedule_lead_s: int = Field(default=3600, ge=300, le=86_400)
-    #: Reject schedules less than this far in the future (clock-skew guard).
-    yt_schedule_min_advance_s: int = Field(default=300, ge=0, le=86_400)
-    #: After scheduled_at passes, verify publication via videos.list until
-    #: this many verification attempts have been used, then mark failed.
-    yt_schedule_verify_max_attempts: int = Field(default=10, ge=1, le=100)
-    #: Seconds between verification attempts for one schedule.
-    yt_schedule_verify_interval_s: float = Field(default=300.0, ge=30.0,
-                                                 le=86_400)
-
-    # OpenShorts (Phase 9, ADR-021) — OPTIONAL external processing source.
-    # OFF by default; the local pipeline stays the primary path. Only the
-    # documented public/self-hosted HTTP surface is used (health/process/
-    # status + static clip downloads). The API key is a SecretStr that is
-    # never logged, never returned, never stored in job input or provenance.
-    openshorts_enabled: bool = False
-    #: Self-hosted instance base URL, e.g. http://127.0.0.1:8000 (http/https
-    # only; validated on use — no arbitrary URLs).
-    openshorts_base_url: str = ""
-    #: HTTP timeout per request (seconds).
-    openshorts_timeout_s: float = Field(default=60.0, gt=0, le=600)
-    #: Hosted-plan API key (osk_...). Self-hosted needs no key. Optional.
-    openshorts_api_key: SecretStr | None = None
-    #: Seconds between status polls while an external job runs (the handler
-    # polls within the queue's bounded job retries — no second queue).
-    openshorts_poll_interval_s: float = Field(default=15.0, ge=1.0, le=600)
-    #: Hard ceiling for one external job's total wait (seconds); beyond it
-    # the job fails retryably and resumes by re-polling the SAME external id.
-    openshorts_max_wait_s: float = Field(default=3600.0, ge=60.0,
-                                         le=86_400)
 
     # VLM semantic understanding (Phase 12) — OPTIONAL, OFF by default.
     # When vlm_enabled=false the pipeline is bit-identical to Phase 11.
@@ -446,15 +383,39 @@ class Settings(BaseSettings):
     )
 
     @field_validator(
-        "ai_api_key", "vlm_api_key", "openshorts_api_key",
-        "yt_client_secret", "yt_token_key", "whisper_model_dir", "piper_model",
-        "piper_config", "watermark_path", mode="before"
+        "ai_api_key", "ai_gemini_api_key",
+        "vlm_api_key",
+        "piper_model", "piper_config", "watermark_path",
+        mode="before",
     )
     @classmethod
     def _clean_empty_optional_values(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("ai_model_rpm")
+    @classmethod
+    def _validate_model_rpm(cls, v: dict[str, int]) -> dict[str, int]:
+        cleaned: dict[str, int] = {}
+        for k, rpm in v.items():
+            key = str(k).strip()
+            if not key:
+                continue
+            val = int(rpm)
+            if val < 1:
+                raise ValueError(f"RPM for model {key!r} must be >= 1")
+            cleaned[key] = val
+        return cleaned
+
+    def rpm_for_model(self, provider: str, model: str) -> int:
+        """Return configured requests-per-minute limit for (provider, model)."""
+        m = model.strip()
+        if m and m in self.ai_model_rpm:
+            return max(1, int(self.ai_model_rpm[m]))
+        if provider.strip().lower() == "gemini":
+            return self.ai_gemini_rpm
+        return self.ai_default_rpm
 
     @field_validator("log_level")
     @classmethod
@@ -519,16 +480,6 @@ class Settings(BaseSettings):
         )
 
     @property
-    def yt_oauth_scopes(self) -> tuple[str, ...]:
-        """Verified scopes (accounts.google.com/.well-known/openid-configuration).
-        ``youtube.force-ssl`` is NOT covered by ``youtube.upload`` — both needed."""
-        return (
-            "https://www.googleapis.com/auth/youtube.upload",
-            "https://www.googleapis.com/auth/youtube.readonly",
-            "https://www.googleapis.com/auth/youtube.force-ssl",
-        )
-
-    @property
     def caption_language_tag(self) -> str:
         """Documented default: unset → English."""
         return self.caption_language or "en"
@@ -571,7 +522,7 @@ class Settings(BaseSettings):
                 base_url=self.ai_base_url,
                 api_key=self.ai_api_key.get_secret_value() if self.ai_api_key else None,
                 quota_db_path=self.resolved_db_path().with_name("gemini_quota.sqlite3"),
-                quota_rpm=self.ai_gemini_rpm,
+                quota_rpm=self.rpm_for_model(self.ai_provider, self.ai_model),
                 quota_tpm=self.ai_gemini_tpm,
                 quota_rpd=self.ai_gemini_rpd,
             )

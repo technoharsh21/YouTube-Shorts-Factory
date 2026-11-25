@@ -135,11 +135,15 @@ class ChatterboxTTS:
 
     name = "chatterbox"
     _model: Any = None
+    _model_device: str | None = None
     _reference_audio: str | None = None
     _lock = threading.Lock()
 
     def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
         import numpy as np
+
+        from ..compute import gpu_slot, resolve_device
+        from ..config import get_settings
 
         reference = cfg.model
         if reference is None or not reference.is_file():
@@ -148,16 +152,20 @@ class ChatterboxTTS:
         if language not in {"en", "hi"}:
             raise TTSError(f"Rohan Updated does not support language {cfg.language!r}")
 
-        with self._lock:
+        target_device = resolve_device(get_settings().compute_mode)
+
+        with self._lock, gpu_slot(target_device):
             try:
-                if self._model is None:
+                if self._model is None or self._model_device != target_device:
                     from chatterbox.mtl_tts import (  # type: ignore[import-untyped]
                         ChatterboxMultilingualTTS,
                     )
 
                     self.__class__._model = ChatterboxMultilingualTTS.from_pretrained(
-                        device="cpu"
+                        device=target_device
                     )
+                    self.__class__._model_device = target_device
+                    self.__class__._reference_audio = None
                 model: Any = self._model
                 reference_path = str(reference.resolve())
                 if self._reference_audio != reference_path:

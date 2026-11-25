@@ -1,4 +1,4 @@
-"""Cross-process rolling quota reservations for Gemini generation calls."""
+"""Cross-process rolling rate limiter for AI model generation calls."""
 
 from __future__ import annotations
 
@@ -9,32 +9,36 @@ from collections.abc import Callable
 from pathlib import Path
 
 
-class GeminiQuotaLimiter:
-    """Reserve Gemini RPM/TPM/RPD capacity in a shared SQLite ledger."""
+class ModelRateLimiter:
+    """Reserve per-model RPM (and optional TPM/RPD) capacity in a shared SQLite ledger."""
 
     def __init__(
         self,
         db_path: Path,
         *,
         rpm: int = 15,
-        tpm: int = 250_000,
-        rpd: int = 500,
+        tpm: int | None = 250_000,
+        rpd: int | None = 500,
         time_fn: Callable[[], float] = time.time,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
-        if min(rpm, tpm, rpd) < 1:
-            raise ValueError("Gemini quota limits must be positive")
+        if rpm < 1:
+            raise ValueError("Model RPM limit must be positive")
+        if tpm is not None and tpm < 1:
+            raise ValueError("Model TPM limit must be positive")
+        if rpd is not None and rpd < 1:
+            raise ValueError("Model RPD limit must be positive")
         self.db_path = Path(db_path)
         self.rpm, self.tpm, self.rpd = rpm, tpm, rpd
         self._time, self._sleep = time_fn, sleep_fn
 
-    def acquire(self, model: str, api_key: str, estimated_tokens: int) -> None:
+    def acquire(self, model: str, api_key: str, estimated_tokens: int = 1) -> None:
         """Wait until one request and its conservative token estimate fit."""
         if estimated_tokens < 1:
             raise ValueError("estimated_tokens must be positive")
-        if estimated_tokens > self.tpm:
+        if self.tpm is not None and estimated_tokens > self.tpm:
             raise ValueError(
-                f"Gemini request reservation {estimated_tokens} exceeds TPM limit {self.tpm}"
+                f"Model request reservation {estimated_tokens} exceeds TPM limit {self.tpm}"
             )
         key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,10 +63,11 @@ class GeminiQuotaLimiter:
                         (key_hash, model, now - 86_400),
                     ).fetchall()
                     minute_rows = [(at, tokens) for at, tokens in rows if at > now - 60]
-                    day_full = len(rows) >= self.rpd
+                    day_full = self.rpd is not None and len(rows) >= self.rpd
                     minute_full = len(minute_rows) >= self.rpm
                     tokens_full = (
-                        sum(tokens for _, tokens in minute_rows) + estimated_tokens > self.tpm
+                        self.tpm is not None
+                        and sum(tokens for _, tokens in minute_rows) + estimated_tokens > self.tpm
                     )
                     if not day_full and not minute_full and not tokens_full:
                         conn.execute(
@@ -85,3 +90,7 @@ class GeminiQuotaLimiter:
                         conn.execute("ROLLBACK")
                     raise
                 self._sleep(delay)
+
+
+# Backwards-compatible alias for existing imports and tests.
+GeminiQuotaLimiter = ModelRateLimiter

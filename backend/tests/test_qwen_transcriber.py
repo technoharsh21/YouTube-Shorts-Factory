@@ -20,7 +20,6 @@ from shorts_factory.media.transcribe import (
 
 def test_qwen_is_default_transcription_backend() -> None:
     settings = Settings.model_construct()
-    assert settings.transcription_backend == "qwen3-asr"
     assert isinstance(make_transcriber(settings), Qwen3ASRTranscriber)
 
 

@@ -650,12 +650,9 @@ def handle_evaluate(
                  and deps.media is not None and audio_path is not None and audio_path.is_file())
     transcript = _load_transcript(deps, run["source_id"]) if use_audio else None
     batch_size = 1 if use_audio else deps.settings.ai_eval_batch_size
-    evaluated = 0
-    failures = 0
-    total_prompt_chars = 0
-    for i in range(0, len(cands), batch_size):
-        _cancelled(queue, job.id)
-        batch = cands[i:i + batch_size]
+    batches = [cands[i:i + batch_size] for i in range(0, len(cands), batch_size)]
+
+    def _eval_one_batch(batch: list[Any]) -> tuple[list[Any], Any, bool]:
         audio_used = False
         outcome = None
         if use_audio and audio_path is not None and deps.media is not None:
@@ -689,8 +686,6 @@ def handle_evaluate(
             except (OSError, ValueError, RuntimeError) as exc:
                 log.warning("candidate audio evaluation unavailable: %s", type(exc).__name__)
 
-        # Phase 13: Use routed evaluation when router available
-        # Both evaluate_batch and evaluate_batch_routed return compatible result types
         if outcome is not None:
             pass
         elif router is not None:
@@ -703,7 +698,6 @@ def handle_evaluate(
                     context_text=visual_context,
                 )
             except Exception:  # noqa: BLE001
-                # Router failed, fall back to direct evaluation
                 outcome = evaluate_batch(
                     batch, req, provider,
                     provider_model=deps.settings.ai_model,
@@ -717,8 +711,10 @@ def handle_evaluate(
                 max_retries=deps.settings.ai_max_retries,
                 context_text=visual_context,
             )
+        return batch, outcome, audio_used
 
-        # Record AI job provenance
+    def _persist_batch_outcome(batch: list[Any], outcome: Any, audio_used: bool) -> None:
+        nonlocal evaluated, failures, total_prompt_chars
         ai_status = (
             "succeeded" if not outcome.failures
             else ("partial" if outcome.evaluations else "failed"))
@@ -756,8 +752,32 @@ def handle_evaluate(
             c.rejection_reason = f"eval_failed: {reason}"
             deps.candidates.update(c)
             failures += 1
-        _report(queue, job.id, "evaluate",
-                 (i + len(batch)) / len(cands))
+
+    evaluated = 0
+    failures = 0
+    total_prompt_chars = 0
+    done_cands = 0
+    model_rpm = deps.settings.rpm_for_model(deps.settings.ai_provider, deps.settings.ai_model)
+    max_workers = max(1, min(len(batches), deps.settings.ai_max_parallel_calls, model_rpm))
+
+    if max_workers > 1 and len(batches) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ai-eval") as pool:
+            futures = [pool.submit(_eval_one_batch, b) for b in batches]
+            for fut in as_completed(futures):
+                _cancelled(queue, job.id)
+                batch, outcome, audio_used = fut.result()
+                _persist_batch_outcome(batch, outcome, audio_used)
+                done_cands += len(batch)
+                _report(queue, job.id, "evaluate", done_cands / len(cands))
+    else:
+        for batch in batches:
+            _cancelled(queue, job.id)
+            _, outcome, audio_used = _eval_one_batch(batch)
+            _persist_batch_outcome(batch, outcome, audio_used)
+            done_cands += len(batch)
+            _report(queue, job.id, "evaluate", done_cands / len(cands))
 
     deps.runs.set_counts(run_id, {
         "evaluated": evaluated,

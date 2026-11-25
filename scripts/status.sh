@@ -18,7 +18,7 @@ if [[ -f runtime/api.pid ]] && kill -0 "$(cat runtime/api.pid)" 2>/dev/null; the
     API_STATUS="RUNNING (unresponsive, PID: $API_PID)"
   fi
 else
-  PORT_PID=$(lsof -ti:8750 2>/dev/null || true)
+  PORT_PID=$(lsof -ti:8750 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "$PORT_PID" ]]; then
     PORT_PID=$(echo "$PORT_PID" | head -n 1)
     echo "$PORT_PID" > runtime/api.pid
@@ -57,7 +57,7 @@ if [[ -f runtime/web.pid ]] && kill -0 "$(cat runtime/web.pid)" 2>/dev/null; the
     WEB_STATUS="RUNNING (starting or unresponsive, PID: $WEB_PID)"
   fi
 else
-  PORT_PID=$(lsof -ti:3000 2>/dev/null || true)
+  PORT_PID=$(lsof -ti:3000 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "$PORT_PID" ]]; then
     PORT_PID=$(echo "$PORT_PID" | head -n 1)
     echo "$PORT_PID" > runtime/web.pid

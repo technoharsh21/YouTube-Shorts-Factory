@@ -128,6 +128,20 @@ def _font_path(pattern: str) -> Path | None:
     return path if path.is_file() else None
 
 
+def _contains_devanagari(text: str) -> bool:
+    return any("\u0900" <= ch <= "\u097F" for ch in text)
+
+
+def _resolve_title_font_pattern(pattern: str, text: str) -> str:
+    """Use a Devanagari-capable bold font when Hindi/Devanagari script is present."""
+    if not _contains_devanagari(text):
+        return pattern
+    for candidate in ("Noto Sans Devanagari:style=Bold", "FreeSans:style=Bold"):
+        if _font_path(candidate) is not None:
+            return candidate
+    return pattern
+
+
 def _text_font(pattern: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     path = _font_path(pattern)
     return ImageFont.truetype(path, size) if path else ImageFont.load_default(size=size)
@@ -174,17 +188,23 @@ def _render_emoji_strip(emojis: list[str], size: int, pattern: str) -> Image.Ima
 
 
 def support_timestamps(primary_s: float, duration_s: float) -> tuple[float, float]:
-    """Choose frames on either side of the hero frame without touching fades."""
+    """Choose two distinct moments across the clip without touching edge fades."""
     if duration_s <= 0:
         raise ValueError("duration_s must be > 0")
-    edge = min(0.25, duration_s / 4)
+    edge = min(0.5, duration_s / 5)
     high = max(edge, duration_s - edge)
-    offset = max(0.25, min(2.0, duration_s * 0.2))
-    before = min(max(primary_s - offset, edge), high)
-    after = min(max(primary_s + offset, edge), high)
-    if before == after and high > edge:
-        before, after = edge, high
-    return round(before, 3), round(after, 3)
+    span = max(0.0, high - edge)
+    if span < 0.5:
+        return round(edge, 3), round(high, 3)
+    # Pick two well-separated anchors (early & late in the clip) away from primary_s.
+    candidates = [
+        edge + span * 0.15,
+        edge + span * 0.50,
+        edge + span * 0.85,
+    ]
+    candidates.sort(key=lambda t: abs(t - primary_s), reverse=True)
+    first, second = sorted(candidates[:2])
+    return round(first, 3), round(second, 3)
 
 
 def _cover(image: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -200,17 +220,22 @@ def _cover(image: np.ndarray, width: int, height: int) -> np.ndarray:
     return resized[y:y + height, x:x + width].copy()
 
 
-def _pick_sharpest_hero(images: list[np.ndarray]) -> np.ndarray:
-    """Pick the sharpest, highest-detail frame using Laplacian variance."""
-    best = images[0]
+def _is_blank_frame(img: np.ndarray) -> bool:
+    """Detect near-black or solid blank frames (e.g. fade-outs/transitions)."""
+    return float(img.mean()) < 14.0 or float(img.std()) < 8.0
+
+
+def _pick_sharpest_hero_index(images: list[np.ndarray]) -> int:
+    """Return index of the sharpest, highest-detail frame using Laplacian variance."""
+    best_idx = 0
     best_score = -1.0
-    for img in images:
+    for idx, img in enumerate(images):
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         if score > best_score:
             best_score = score
-            best = img
-    return best
+            best_idx = idx
+    return best_idx
 
 
 def _enhance_hero(img: np.ndarray) -> np.ndarray:
@@ -242,12 +267,36 @@ def compose_designed_thumbnail(
             raise ThumbnailError("could not decode a thumbnail source frame")
         images.append(image)
 
-    hero = _enhance_hero(_pick_sharpest_hero(images))
+    non_blank = [img for img in images if not _is_blank_frame(img)]
+    usable = non_blank if non_blank else images
+    enhanced = [_enhance_hero(img) for img in usable]
+    hero_idx = _pick_sharpest_hero_index(enhanced)
+    hero = enhanced[hero_idx]
+    others = [img for idx, img in enumerate(enhanced) if idx != hero_idx]
     hero_h, hero_w = hero.shape[:2]
-    if target_height > target_width and hero_w > hero_h:
-        # 9:16 Shorts portrait canvas from a 16:9 uncropped source frame:
-        # blurred full-bleed backdrop + crisp full-width 16:9 hero in upper-middle
-        # so faces and action are never cropped off at the sides.
+    border_px = max(2, min(target_width, target_height) // 180)
+
+    if target_height > target_width and len(others) >= 2:
+        # 9:16 portrait full-canvas 3-frame collage:
+        # Top 52% = hero frame, Bottom 48% = 2 side-by-side supporting frames.
+        canvas = np.zeros((target_height, target_width, 3), dtype=np.uint8)
+        split_y = round(target_height * 0.52)
+        half_w = target_width // 2
+        bot_h = target_height - split_y
+        canvas[:split_y, :] = _cover(hero, target_width, split_y)
+        canvas[split_y:, :half_w] = _cover(others[0], half_w, bot_h)
+        canvas[split_y:, half_w:] = _cover(others[1], target_width - half_w, bot_h)
+        cv2.line(canvas, (0, split_y), (target_width, split_y), (255, 255, 255), border_px)
+        cv2.line(canvas, (half_w, split_y), (half_w, target_height), (255, 255, 255), border_px)
+    elif target_height > target_width and len(others) == 1:
+        # 9:16 portrait 2-frame split collage
+        canvas = np.zeros((target_height, target_width, 3), dtype=np.uint8)
+        split_y = round(target_height * 0.54)
+        canvas[:split_y, :] = _cover(hero, target_width, split_y)
+        canvas[split_y:, :] = _cover(others[0], target_width, target_height - split_y)
+        cv2.line(canvas, (0, split_y), (target_width, split_y), (255, 255, 255), border_px)
+    elif target_height > target_width and hero_w > hero_h:
+        # Single 16:9 frame on 9:16 canvas: blurred backdrop + crisp centered hero
         backdrop = _cover(hero, target_width, target_height)
         backdrop = cv2.GaussianBlur(backdrop, (0, 0), sigmaX=max(10, target_width / 32))
         canvas = cv2.addWeighted(backdrop, 0.45, np.zeros_like(backdrop), 0.55, 0)
@@ -255,9 +304,26 @@ def compose_designed_thumbnail(
         fitted = cv2.resize(hero, (target_width, fit_h), interpolation=cv2.INTER_AREA)
         y_top = max(0, round((target_height * 0.56 - fit_h) * 0.5))
         canvas[y_top:y_top + fit_h, :] = fitted
-        border_px = max(2, target_width // 180)
         cv2.line(canvas, (0, y_top), (target_width, y_top), (255, 255, 255), border_px)
         cv2.line(canvas, (0, y_top + fit_h), (target_width, y_top + fit_h), (255, 255, 255), border_px)
+    elif len(others) >= 2:
+        # Landscape / square multi-frame collage: hero on left (62%), 2 supporting frames stacked on right (38%)
+        canvas = np.zeros((target_height, target_width, 3), dtype=np.uint8)
+        split_x = round(target_width * 0.62)
+        split_y = target_height // 2
+        right_w = target_width - split_x
+        canvas[:, :split_x] = _cover(hero, split_x, target_height)
+        canvas[:split_y, split_x:] = _cover(others[0], right_w, split_y)
+        canvas[split_y:, split_x:] = _cover(others[1], right_w, target_height - split_y)
+        cv2.line(canvas, (split_x, 0), (split_x, target_height), (255, 255, 255), border_px)
+        cv2.line(canvas, (split_x, split_y), (target_width, split_y), (255, 255, 255), border_px)
+    elif len(others) == 1:
+        # 2-frame split collage
+        canvas = np.zeros((target_height, target_width, 3), dtype=np.uint8)
+        split_x = round(target_width * 0.58)
+        canvas[:, :split_x] = _cover(hero, split_x, target_height)
+        canvas[:, split_x:] = _cover(others[0], target_width - split_x, target_height)
+        cv2.line(canvas, (split_x, 0), (split_x, target_height), (255, 255, 255), border_px)
     else:
         canvas = _cover(hero, target_width, target_height)
 
@@ -283,11 +349,12 @@ def compose_designed_thumbnail(
         accent_w = max(6, round(target_width * 0.010))
         text_x = margin + accent_w + max(10, round(target_width * 0.015))
         max_text_width = target_width - text_x - margin
+        effective_font = _resolve_title_font_pattern(title_font, title_text)
         font_size = max(20, round(target_width * 0.092))
         lines: list[str] = []
-        font = _text_font(title_font, font_size)
+        font = _text_font(effective_font, font_size)
         while font_size >= 16:
-            font = _text_font(title_font, font_size)
+            font = _text_font(effective_font, font_size)
             lines = _wrap_title(draw, title_text, font, max_text_width)
             if len(lines) <= 2 and all(
                 draw.textbbox((0, 0), line, font=font, stroke_width=1)[2] <= max_text_width
@@ -296,7 +363,8 @@ def compose_designed_thumbnail(
                 break
             font_size -= 2
         lines = lines[:2]
-        sample_box = draw.textbbox((0, 0), "Ag", font=font, stroke_width=1)
+        sample_str = "Agहिन्दी" if _contains_devanagari(title_text) else "Ag"
+        sample_box = draw.textbbox((0, 0), sample_str, font=font, stroke_width=1)
         line_h = sample_box[3] - sample_box[1]
         gap = max(6, round(font_size * 0.20))
         block_h = len(lines) * line_h + max(0, len(lines) - 1) * gap

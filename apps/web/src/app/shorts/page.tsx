@@ -162,8 +162,7 @@ export default function ShortsPage() {
           hint={
             <>
               Request one from a project page: open a finished moment run and press &ldquo;Render
-              short&rdquo; on a selected candidate — or generate several at once with a{' '}
-              <Link href="/batches">batch</Link>.
+              short&rdquo; on a selected candidate.
             </>
           }
         />

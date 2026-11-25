@@ -12,7 +12,6 @@ import contextlib
 import json
 import os
 import tempfile
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -23,10 +22,8 @@ from pydantic import BaseModel, Field, ValidationError
 from ..audio.bgm_library import BGMMood
 from ..db.database import Database
 from ..db.repos import (
-    ProjectRepository,
     ShortRepository,
     SourceVideoRepository,
-    YouTubeUploadRepository,
 )
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
@@ -76,166 +73,6 @@ _ACTIVE_JOB_STATES = {"PENDING", "RUNNING", "RETRYING"}
 _TERMINAL_JOB_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
 #: Review states that mean "a human owes this short attention".
 _NEEDS_REVIEW_STATES = {"ready_for_review", "reviewing", "needs_changes"}
-
-
-class DashboardResponse(BaseModel):
-    counts: dict[str, int]
-    active_jobs: list[dict[str, Any]]
-    recent_shorts: list[dict[str, Any]]
-    recent_activity: list[dict[str, Any]]
-    ai_health: list[dict[str, Any]]
-
-
-def _review_status(short: dict[str, Any]) -> str | None:
-    review = (short.get("meta") or {}).get("review") or {}
-    status_value = review.get("status")
-    return str(status_value) if status_value else None
-
-
-def _youtube_state(short_id: str, uploads: YouTubeUploadRepository) -> str | None:
-    """Coarse per-short YouTube state: published > scheduled > uploaded >
-    failed > pending. Derived, never stored — honest about what exists."""
-    from ..youtube.schedule import ScheduleRepository
-
-    schedules = ScheduleRepository(_db).list_for_short(short_id) if _db else []
-    states = {str(s.get("state")) for s in schedules}
-    if "published" in states:
-        return "published"
-    if states & {"scheduled", "processing", "retry_wait", "awaiting_publish"}:
-        return "scheduled"
-    uploads_rows = uploads.list_for_short(short_id)
-    if any(u.get("status") == "uploaded" for u in uploads_rows):
-        return "uploaded"
-    if any(u.get("status") == "failed" for u in uploads_rows):
-        return "failed"
-    if uploads_rows:
-        return "pending"
-    return None
-
-
-@router.get("/dashboard", response_model=DashboardResponse)
-def dashboard() -> DashboardResponse:
-    """Aggregate product overview (counts, active work, recents, AI health)."""
-    db = _require_db()
-    projs = ProjectRepository(db)
-    sources = SourceVideoRepository(db)
-    shorts_repo = ShortRepository(db)
-    uploads = YouTubeUploadRepository(db)
-
-    all_projects = projs.list()
-    project_names = {p.id: p.name for p in all_projects}
-    video_count = sum(len(sources.list_for_project(p.id)) for p in all_projects)
-    all_shorts: list[dict[str, Any]] = []
-    for p in all_projects:
-        all_shorts.extend(shorts_repo.list_for_project(p.id))
-
-    review_statuses = [(_s, _review_status(_s)) for _s in all_shorts]
-    yt_states = {s["id"]: _youtube_state(s["id"], uploads) for s in all_shorts}
-    counts = {
-        "projects": len(all_projects),
-        "videos": video_count,
-        "shorts": len(all_shorts),
-        "needs_review": sum(1 for _, st in review_statuses if st in _NEEDS_REVIEW_STATES),
-        "approved": sum(1 for _, st in review_statuses if st == "approved"),
-        "scheduled": sum(1 for st in yt_states.values() if st in ("scheduled",)),
-        "published": sum(1 for st in yt_states.values() if st == "published"),
-        "failed": sum(1 for s in all_shorts if s.get("status") == "failed"),
-    }
-
-    # ── active jobs ──────────────────────────────────────────────────────
-    active_jobs: list[dict[str, Any]] = []
-    if _queue is not None:
-        now = datetime.now(UTC)
-        for j in _queue.list_jobs(limit=100):
-            s = j.status.value
-            if s not in _ACTIVE_JOB_STATES:
-                continue
-            elapsed = max(0.0, (now - j.started_at).total_seconds()) if j.started_at else None
-            active_jobs.append(
-                {
-                    "id": j.id,
-                    "type": j.type,
-                    "project_name": project_names.get(j.project_id or ""),
-                    "status": s,
-                    "progress": j.progress,
-                    "stage": j.type,
-                    "started_at": (j.started_at.isoformat() if j.started_at else None),
-                    "elapsed_s": elapsed,
-                }
-            )
-        active_jobs.sort(
-            key=lambda x: (0 if x["status"] == "RUNNING" else 1, x["started_at"] or ""),
-            reverse=False,
-        )
-        active_jobs = active_jobs[:10]
-
-    # ── recent shorts ────────────────────────────────────────────────────
-    recent_shorts: list[dict[str, Any]] = []
-    for short in sorted(all_shorts, key=lambda x: x.get("updated_at") or "", reverse=True)[:10]:
-        meta = short.get("meta") or {}
-        thumb = meta.get("thumbnail") or {}
-        recent_shorts.append(
-            {
-                "id": short["id"],
-                "title": (short.get("requirements") or {}).get("title")
-                or f"Short {short['id'][:8]}",
-                "status": short.get("status", "unknown"),
-                "review_status": _review_status(short),
-                "thumbnail_available": bool(thumb.get("path")),
-                "project_name": project_names.get(short.get("project_id") or ""),
-                "created_at": short.get("created_at"),
-                "youtube_state": yt_states.get(short["id"]),
-            }
-        )
-
-    # ── recent activity (derived: completed/failed jobs + review stamps) ──
-    activity: list[dict[str, Any]] = []
-    if _queue is not None:
-        for j in _queue.list_jobs(limit=30):
-            if j.status.value not in _TERMINAL_JOB_STATES:
-                continue
-            label = j.type.replace("_", " ").capitalize()
-            proj_name = project_names.get(j.project_id or "")
-            if proj_name:
-                label = f"{label} · {proj_name}"
-            detail = j.status.value.lower()
-            if j.status.value == "FAILED" and j.error:
-                detail = j.error[:120]
-            activity.append(
-                {
-                    "kind": "job",
-                    "label": label,
-                    "detail": detail,
-                    "at": (j.finished_at or j.updated_at).isoformat()
-                    if (j.finished_at or j.updated_at)
-                    else None,
-                }
-            )
-    activity.sort(key=lambda x: x.get("at") or "", reverse=True)
-    activity = activity[:15]
-
-    # ── AI provider health (sanitized names only, no credentials) ────────
-    # Connectivity is read from the SHARED last-check store
-    # (``ai_health_check``): this API process never runs AI jobs, so neither
-    # its in-memory tracker nor "a key is configured" proves the gateway is
-    # reachable — only an explicit health check does. Configured provider
-    # with no check on record = "unknown", never absent, never green.
-    ai_health: list[dict[str, Any]] = []
-    try:
-        from ..ai.healthcheck import health_rows
-
-        if _settings is not None:
-            ai_health = [dict(r) for r in health_rows(db, _settings)]
-    except Exception as exc:  # pragma: no cover — health is best-effort
-        log.debug("ai health unavailable", extra={"context": {"error": str(exc)[:120]}})
-
-    return DashboardResponse(
-        counts=counts,
-        active_jobs=active_jobs,
-        recent_shorts=recent_shorts,
-        recent_activity=activity,
-        ai_health=ai_health,
-    )
 
 
 # ─── Render profiles ─────────────────────────────────────────────────────────

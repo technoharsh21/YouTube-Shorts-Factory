@@ -790,11 +790,25 @@ def _build_migrations() -> dict[int, str]:
     19: """
     ALTER TABLE core_compilations ADD COLUMN style_json TEXT NOT NULL DEFAULT '{}';
     """,
+    20: """
+    -- Runtime settings & encrypted API keys managed from the Settings UI.
+    CREATE TABLE app_settings (
+        key         TEXT PRIMARY KEY,
+        value_json  TEXT NOT NULL,
+        is_secret   INTEGER NOT NULL DEFAULT 0,
+        updated_at  TEXT NOT NULL
+    );
+    """,
+    21: """
+    -- Drop unused historical tables with zero remaining code references.
+    DROP TABLE IF EXISTS offline_job;
+    DROP TABLE IF EXISTS external_job;
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 19  # Core presentation options
+LATEST_SCHEMA_VERSION = 21  # Drop unused offline_job and external_job tables
 
 
 

@@ -1983,7 +1983,7 @@ def short_thumbnail(short_id: str) -> dict[str, Any]:
 @_shorts.post(
     "/{short_id}/thumbnail", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED
 )
-def enqueue_short_thumbnail(short_id: str) -> JobResponse:
+def enqueue_short_thumbnail(short_id: str, force: bool = True) -> JobResponse:
     """Enqueue the thumbnail sidecar job (retry after a thumbnail failure, or
     to pick up a thumbnail config change). Requires the finished MP4, so the
     short must already have rendered; the pipeline runs this automatically
@@ -2008,7 +2008,7 @@ def enqueue_short_thumbnail(short_id: str) -> JobResponse:
     try:
         job = _queue.enqueue(
             job_type="thumbnail",
-            input_data={"short_id": short_id},
+            input_data={"short_id": short_id, "force": force},
             project_id=short["project_id"],
             # Same key the pipeline uses, so this can never double-queue a
             # thumbnail job for a short that already has one pending.
@@ -2478,17 +2478,9 @@ router.include_router(_runs)
 router.include_router(_candidates)
 router.include_router(_shorts)
 
-# YouTube OAuth + upload (Phase 8)
-from . import (  # noqa: F401, E402
-    batch_routes,  # noqa: F401, E402
-    openshorts_routes,
-    transition_routes,
-)
+# Editorial transitions
+from . import transition_routes  # noqa: F401, E402
 
-router.include_router(openshorts_routes._os)
-router.include_router(openshorts_routes._os_jobs)
-router.include_router(openshorts_routes._os_projects)
-router.include_router(batch_routes.router)
 router.include_router(transition_routes.router)
 
 # Phase 12: VLM semantic understanding

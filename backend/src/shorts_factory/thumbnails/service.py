@@ -67,7 +67,7 @@ def thumbnail_fingerprint(
     emoji_font: str,
 ) -> str:
     return stable_fingerprint({
-        "schema": 1,
+        "schema": 2,
         "render_sha256": render_sha256,
         "strategy": selection.strategy,
         "timestamp_s": selection.timestamp_s,
@@ -109,6 +109,7 @@ def ensure_thumbnail(
     job_id: str | None = None,
     source_video_path: Path | None = None,
     source_offset_s: float = 0.0,
+    force: bool = False,
 ) -> ThumbnailArtifacts:
     """Produce (or reuse) the validated JPEG thumbnail for one short."""
     render_path = Path(render_path)
@@ -142,8 +143,8 @@ def ensure_thumbnail(
         title_source=title_source, support_timestamps_s=support, title_font=title_font,
         emoji_font=emoji_font)
 
-    for existing in reversed(
-            artifact_repo.list_for_source(source_id, KIND_THUMBNAIL)):
+    for existing in ([] if force else reversed(
+            artifact_repo.list_for_source(source_id, KIND_THUMBNAIL))):
         if existing.meta.get("fingerprint") != fp:
             continue
         stored = existing.storage_path

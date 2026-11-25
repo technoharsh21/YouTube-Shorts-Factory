@@ -9,7 +9,6 @@ from __future__ import annotations
 from ..vlm.providers import (
     GeminiVLMProvider,
     MockVLMProvider,
-    OpenAICompatibleVLMProvider,
     VLMProvider,
     VLMProviderCapabilities,
     VLMProviderCapabilityError,
@@ -25,7 +24,6 @@ __all__ = [
     "VLMProviderCapabilityError",
     "VLMProviderCapabilities",
     "MockVLMProvider",
-    "OpenAICompatibleVLMProvider",
     "GeminiVLMProvider",
     "make_vlm_provider",
     "require_vision_capability",

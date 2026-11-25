@@ -72,106 +72,14 @@ class Transcriber(Protocol):
         ...
 
 
-class FasterWhisperTranscriber:
-    """faster-whisper backend. Lazy model load; CPU int8 by default."""
-
-    def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-        self._model: Any = None  # loaded on first use, reused per process
-
-    def _config(self) -> dict[str, Any]:
-        s = self._settings
-        return {
-            "backend": "faster-whisper",
-            "model": s.whisper_model,
-            "device": s.whisper_device,
-            "compute_type": s.whisper_compute_type,
-            "language": s.whisper_language or "auto",
-            "word_timestamps": s.whisper_word_timestamps,
-        }
-
-    def config_fingerprint(self) -> str:
-        return stable_fingerprint(self._config())
-
-    def provenance(self) -> dict[str, Any]:
-        s = self._settings
-        return {
-            "model": s.whisper_model,
-            "device": s.whisper_device,
-            "compute_type": s.whisper_compute_type,
-            "word_timestamps": s.whisper_word_timestamps,
-            "configured_language": s.whisper_language,
-        }
-
-    def _load_model(self) -> Any:
-        if self._model is None:
-            try:
-                from faster_whisper import WhisperModel  # type: ignore[import-untyped]
-            except ImportError as exc:  # pragma: no cover
-                raise TranscriptionError("faster-whisper is not installed") from exc
-            s = self._settings
-            log.info(
-                "loading whisper model",
-                extra={"context": {"model": s.whisper_model,
-                                   "device": s.whisper_device,
-                                   "compute_type": s.whisper_compute_type}},
-            )
-            try:
-                self._model = WhisperModel(
-                    s.whisper_model,
-                    device=s.whisper_device,
-                    compute_type=s.whisper_compute_type,
-                    download_root=str(s.whisper_model_dir) if s.whisper_model_dir else None,
-                )
-            except Exception as exc:  # noqa: BLE001
-                raise TranscriptionError(f"whisper model load failed: {exc}") from exc
-        return self._model
-
-    def transcribe(self, audio_path: Path) -> RawTranscription:
-        model = self._load_model()
-        s = self._settings
-        try:
-            segments_iter, info = model.transcribe(
-                str(audio_path),
-                language=s.whisper_language or None,
-                word_timestamps=s.whisper_word_timestamps,
-                vad_filter=True,
-            )
-            raw_segments: list[RawSegment] = []
-            for seg in segments_iter:
-                words = [
-                    RawWord(start=w.start, end=w.end, word=w.word)
-                    for w in (getattr(seg, "words", None) or [])
-                ]
-                raw_segments.append(
-                    RawSegment(
-                        start=float(seg.start),
-                        end=float(seg.end),
-                        text=seg.text.strip(),
-                        words=words,
-                    )
-                )
-        except TranscriptionError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise TranscriptionError(f"transcription failed: {exc}") from exc
-        prob = getattr(info, "language_probability", None)
-        duration = getattr(info, "duration", None)
-        return RawTranscription(
-            language=str(getattr(info, "language", "") or ""),
-            language_probability=float(prob) if prob is not None else None,
-            duration_s=float(duration) if duration is not None else None,
-            segments=raw_segments,
-        )
-
-
 class _QwenBridge:
     """Keep one Qwen model loaded in its dependency-isolated Python process."""
 
-    def __init__(self, python: Path, model: str, aligner: str) -> None:
+    def __init__(self, python: Path, model: str, aligner: str, device: str = "cpu") -> None:
         self._python = python
         self._model = model
         self._aligner = aligner
+        self._device = device
         self._process: subprocess.Popen[str] | None = None
         self._lock = threading.RLock()
         atexit.register(self.close)
@@ -183,7 +91,7 @@ class _QwenBridge:
             )
         script = Path(__file__).with_name("qwen_asr_bridge.py")
         self._process = subprocess.Popen(
-            [str(self._python), str(script), self._model, self._aligner],
+            [str(self._python), str(script), self._model, self._aligner, self._device],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -247,29 +155,38 @@ def _qwen_language(language: str) -> str | None:
 
 
 class Qwen3ASRTranscriber:
-    """Qwen3-ASR and its word-level ForcedAligner using the isolated CPU runtime."""
+    """Qwen3-ASR and its word-level ForcedAligner using the isolated runtime."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
+    def _device(self) -> str:
+        from ..compute import resolve_device
+
+        return resolve_device(getattr(self._settings, "compute_mode", "auto"))
+
     def _bridge(self) -> _QwenBridge:
         s = self._settings
+        device = self._device()
         key = (str(s.qwen_asr_python), s.qwen_asr_model, s.qwen_aligner_model)
         with _QWEN_BRIDGES_LOCK:
             bridge = _QWEN_BRIDGES.get(key)
-            if bridge is None:
-                bridge = _QwenBridge(Path(key[0]), key[1], key[2])
+            if bridge is None or (hasattr(bridge, "_device") and bridge._device != device):
+                if bridge is not None:
+                    bridge.close()
+                bridge = _QwenBridge(Path(key[0]), key[1], key[2], device=device)
                 _QWEN_BRIDGES[key] = bridge
             return bridge
 
     def _config(self) -> dict[str, Any]:
+        device = self._device()
         return {
             "backend": "qwen3-asr",
             "model": self._settings.qwen_asr_model,
             "aligner": self._settings.qwen_aligner_model,
-            "device": "cpu",
-            "compute_type": "bfloat16",
-            "language": self._settings.whisper_language or "auto",
+            "device": device,
+            "compute_type": "float16" if device == "cuda" else "bfloat16",
+            "language": self._settings.transcription_language or "auto",
             "word_timestamps": True,
         }
 
@@ -277,17 +194,22 @@ class Qwen3ASRTranscriber:
         return stable_fingerprint(self._config())
 
     def provenance(self) -> dict[str, Any]:
+        device = self._device()
         return {
             "model": self._settings.qwen_asr_model,
-            "device": "cpu",
-            "compute_type": "bfloat16",
+            "device": device,
+            "compute_type": "float16" if device == "cuda" else "bfloat16",
             "word_timestamps": True,
-            "configured_language": self._settings.whisper_language,
+            "configured_language": self._settings.transcription_language,
         }
 
     def transcribe(self, audio_path: Path) -> RawTranscription:
+        from ..compute import gpu_slot
+
+        device = self._device()
         try:
-            result = self._bridge().transcribe(audio_path, self._settings.whisper_language)
+            with gpu_slot(device):
+                result = self._bridge().transcribe(audio_path, self._settings.transcription_language)
             segments = [
                 RawSegment(
                     start=float(word["start"]),
@@ -316,8 +238,6 @@ class Qwen3ASRTranscriber:
 
 
 def make_transcriber(settings: Settings) -> Transcriber:
-    if settings.transcription_backend == "faster-whisper":
-        return FasterWhisperTranscriber(settings)
     return Qwen3ASRTranscriber(settings)
 
 

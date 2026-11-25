@@ -131,14 +131,29 @@ def narration_words_from_audio(
     try:
         from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
-        model = WhisperModel("base", device="cpu", compute_type="int8")
-        # Whisper expects 2-letter ISO code (e.g. "hi", not "hi-IN").
+        from ..compute import gpu_slot, resolve_device
+        from ..config import get_settings
+
+        target_device = resolve_device(get_settings().compute_mode)
         lang = language.split("-", 1)[0].lower() if language and language != "auto" else None
-        segments_gen, _ = model.transcribe(
-            p,
-            word_timestamps=True,
-            language=lang,
-        )
+        with gpu_slot(target_device):
+            try:
+                compute_type = "float16" if target_device == "cuda" else "int8"
+                model = WhisperModel("base", device=target_device, compute_type=compute_type)
+                segments_gen, _ = model.transcribe(
+                    p,
+                    word_timestamps=True,
+                    language=lang,
+                )
+            except Exception:  # noqa: BLE001 — fall back to CPU int8 if CUDA CTranslate2 unavailable
+                if target_device != "cuda":
+                    raise
+                model = WhisperModel("base", device="cpu", compute_type="int8")
+                segments_gen, _ = model.transcribe(
+                    p,
+                    word_timestamps=True,
+                    language=lang,
+                )
         raw_intervals: list[tuple[float, float, str, str]] = []
         seg_list = script.segments or []
 

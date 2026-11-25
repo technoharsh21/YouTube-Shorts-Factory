@@ -169,97 +169,6 @@ def _load_image_bytes(path: Path) -> tuple[bytes, int, int]:
         raise VLMProviderError(f"unsupported image format: {path}") from None
 
 
-class OpenAICompatibleVLMProvider(_HttpVLMBase):
-    """OpenAI-compatible multimodal endpoint (GPT-4V, Qwen-VL, etc.)."""
-
-    name = "openai-compatible-vlm"
-
-    def __init__(
-        self,
-        model: str,
-        base_url: str,
-        api_key: str | None = None,
-        max_retries: int = 2,
-    ) -> None:
-        if not model or not base_url:
-            raise VLMProviderError(
-                "openai-compatible-vlm requires SSF_VLM_MODEL and SSF_VLM_BASE_URL"
-            )
-        self._model = model
-        self._base = base_url.rstrip("/")
-        self._api_key = api_key
-        self._max_retries = max_retries
-
-    def capabilities(self) -> VLMProviderCapabilities:
-        return VLMProviderCapabilities(
-            vision=True,
-            batch_vision=True,
-            structured_json=True,
-            max_images_per_call=20,
-        )
-
-    def analyze_images(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        timeout_s: float = HTTP_TIMEOUT_S,
-    ) -> str:
-        headers: dict[str, str] = {}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-
-        last_error = ""
-        for attempt in range(1, self._max_retries + 1):
-            try:
-                return self._call(messages, headers, timeout_s)
-            except VLMProviderError as exc:
-                last_error = str(exc)
-                log.warning(
-                    "vlm provider call failed",
-                    extra={"attempt": attempt, "error": last_error}
-                )
-
-        raise VLMProviderError(
-            f"{self.name}: failed after {self._max_retries} attempts: {last_error}"
-        )
-
-    def _call(
-        self,
-        messages: list[dict[str, Any]],
-        headers: dict[str, str],
-        timeout: float,
-    ) -> str:
-        payload = {
-            "model": self._model,
-            "messages": messages,
-            "max_tokens": 4096,
-        }
-        data = self._post_json(
-            f"{self._base}/chat/completions",
-            payload,
-            headers,
-            timeout=timeout,
-        )
-        # Handle both streaming and non-streaming
-        if "choices" in data:
-            choice = data["choices"][0]
-            if isinstance(choice, dict):
-                msg = choice.get("message", {})
-                if isinstance(msg, dict) and "content" in msg:
-                    content = msg["content"]
-                    if isinstance(content, str):
-                        return content
-                    # Content may be a list of blocks
-                    if isinstance(content, list):
-                        text_parts = [
-                            b.get("text", "")
-                            for b in content
-                            if isinstance(b, dict)
-                        ]
-                        return "".join(text_parts)
-        raise VLMProviderError(f"{self.name}: unexpected response shape: {str(data)[:200]}")
-
-
 # ----------------------------------------------------------------------
 # Gemini multimodal provider
 # ----------------------------------------------------------------------
@@ -537,13 +446,6 @@ def make_vlm_provider(
     key = provider.strip().lower()
     if key == "mock" or not key:
         return MockVLMProvider()
-    if key in {"openai-compatible", "openai-compatible-vlm", "qwen", "qwen-vl"}:
-        return OpenAICompatibleVLMProvider(
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-            max_retries=max_retries,
-        )
     if key == "gemini" or key == "gemini-vlm":
         return GeminiVLMProvider(
             model=model,

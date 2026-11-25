@@ -24,7 +24,10 @@ dist/
 *.tsbuildinfo
 
 # Runtime data (media, database, artifacts) — never commit
-runtime/
+runtime/*
+!runtime/voice-clones/
+runtime/voice-clones/*
+!runtime/voice-clones/rohan-updated.wav
 storage/
 blobs/
 data/

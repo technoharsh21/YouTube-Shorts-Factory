@@ -414,6 +414,37 @@ export default function Wizard({ projectId }: { projectId: string }) {
     { message: string; retry: (() => void) | null } | null
   >(null);
   const [busy, setBusy] = useState(false);
+  const [thumbBusy, setThumbBusy] = useState(false);
+  const [thumbBust, setThumbBust] = useState(0);
+
+  const regenerateThumbnail = async (shortId: string) => {
+    if (thumbBusy) return;
+    setThumbBusy(true);
+    setError(null);
+    try {
+      const job = await api<{ id: string }>(`/shorts/${shortId}/thumbnail?force=true`, {
+        method: 'POST',
+      });
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const status = await api<{ status: string; error?: string | null }>(`/jobs/${job.id}`);
+        if (status.status === 'COMPLETED') break;
+        if (status.status === 'FAILED' || status.status === 'CANCELLED') {
+          throw new Error(status.error || `Thumbnail job ${status.status.toLowerCase()}`);
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      const updated = await api<ShortFull>(`/shorts/${shortId}`);
+      setShortsMap((prev) => ({ ...prev, [shortId]: updated }));
+      setThumbBust((n) => n + 1);
+    } catch (e) {
+      setError({
+        message: e instanceof Error ? e.message : 'Failed to regenerate thumbnail',
+        retry: () => void regenerateThumbnail(shortId),
+      });
+    } finally {
+      setThumbBusy(false);
+    }
+  };
 
   // Home overview data
   const homeSources = useApi<Source[]>(
@@ -3194,10 +3225,10 @@ export default function Wizard({ projectId }: { projectId: string }) {
                     <span className="review-ready">Ready</span>
                   </div>
                   <div className="review-player"><video
-                  key={activeShort.id}
+                  key={`${activeShort.id}-${thumbBust}`}
                   controls
                   playsInline
-                  poster={activeShort.meta?.thumbnail?.path ? mediaUrl(`/shorts/${activeShort.id}/media/thumbnail`) : undefined}
+                  poster={activeShort.meta?.thumbnail?.path ? mediaUrl(`/shorts/${activeShort.id}/media/thumbnail?v=${thumbBust}`) : undefined}
                   src={mediaUrl(`/shorts/${activeShort.id}/media/video`)}
                 /></div>
                 <div className="review-download">
@@ -3217,6 +3248,14 @@ export default function Wizard({ projectId }: { projectId: string }) {
                       <MediaIcon kind={file === 'video' ? 'video' : 'thumbnail'} /> {file === 'video' ? 'Video' : 'Thumbnail'}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={thumbBusy}
+                    onClick={() => void regenerateThumbnail(activeShort.id)}
+                  >
+                    {thumbBusy ? 'Regenerating…' : 'Regenerate Thumbnail'}
+                  </button>
                 </div>
                 </div>
                 <ShortMetadataEditor key={activeShort.id} shortId={activeShort.id} />

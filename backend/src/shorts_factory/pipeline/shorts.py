@@ -1709,6 +1709,7 @@ def _h_thumbnail(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             job_id=job.id,
             source_video_path=source_video_path,
             source_offset_s=candidate.start_s,
+            force=bool(job.input.get("force")),
         )
     except ThumbnailError as exc:
         queue.fail(job.id, f"thumbnail: {exc}")
@@ -2636,11 +2637,12 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or meta.get("tone")
         or "energetic"
     )
+    lang = str(req.get("language") or "en")
     try:
         draft = generate_metadata(
             provider,
             provider_model=s.ai_model,
-            language=str(req.get("language") or "en"),
+            language=lang,
             tone=tone,
             duration_s=float(
                 (meta.get("validation") or {}).get("duration_s") or candidate.duration_s
@@ -2648,7 +2650,7 @@ def _h_metadata(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             narration_text=transcript_text,
             transcript_text="",
             max_retries=s.ai_max_retries,
-            bilingual=bool(req.get("bilingual_metadata", True)),
+            bilingual=lang.lower().startswith("hi") and bool(req.get("bilingual_metadata", True)),
         )
     except MetadataGenerationError as exc:
         reason = str(exc)[:400]

@@ -23,7 +23,7 @@ if [[ -f runtime/api.pid ]] && is_running "$(cat runtime/api.pid)"; then
   API_PID="$(cat runtime/api.pid)"
   echo "[API] Already running (PID: $API_PID)"
 else
-  PORT_PID=$(lsof -ti:8750 2>/dev/null || true)
+  PORT_PID=$(lsof -ti:8750 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "$PORT_PID" ]]; then
     echo "[API] Port 8750 already in use (PID: $PORT_PID)"
     echo "$PORT_PID" > runtime/api.pid
@@ -64,7 +64,7 @@ if [[ -f runtime/web.pid ]] && is_running "$(cat runtime/web.pid)"; then
   WEB_PID="$(cat runtime/web.pid)"
   echo "[Web] Already running (PID: $WEB_PID)"
 else
-  PORT_PID=$(lsof -ti:3000 2>/dev/null || true)
+  PORT_PID=$(lsof -ti:3000 -sTCP:LISTEN 2>/dev/null || true)
   if [[ -n "$PORT_PID" ]]; then
     echo "[Web] Port 3000 already in use (PID: $PORT_PID)"
     echo "$PORT_PID" > runtime/web.pid

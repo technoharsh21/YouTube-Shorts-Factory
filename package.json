@@ -12,8 +12,7 @@
     "start:all": "bash scripts/start-all.sh",
     "stop:all": "bash scripts/stop-all.sh",
     "status": "bash scripts/status.sh",
-    "dev:all": "bash scripts/dev.sh",
-    "check:pending": "bash scripts/check-pending-uploads.sh"
+    "dev:all": "bash scripts/dev.sh"
   },
   "engines": {
     "node": ">=20"

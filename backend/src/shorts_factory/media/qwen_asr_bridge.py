@@ -10,6 +10,7 @@ from typing import Any
 
 def main() -> None:
     model_name, aligner_name = sys.argv[1:3]
+    requested_device = sys.argv[3].strip().lower() if len(sys.argv) > 3 else "auto"
     model: Any = None
     for line in sys.stdin:
         try:
@@ -19,14 +20,24 @@ def main() -> None:
                     import torch
                     from qwen_asr import Qwen3ASRModel  # type: ignore[import-not-found]
 
+                    use_cuda = (
+                        requested_device == "cuda"
+                        or (requested_device == "auto" and torch.cuda.is_available())
+                    )
+                    device_map = "cuda:0" if use_cuda else "cpu"
+                    if use_cuda:
+                        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                    else:
+                        dtype = torch.bfloat16
+
                     model = Qwen3ASRModel.from_pretrained(
                         model_name,
-                        dtype=torch.bfloat16,
-                        device_map="cpu",
+                        dtype=dtype,
+                        device_map=device_map,
                         forced_aligner=aligner_name,
                         forced_aligner_kwargs={
-                            "dtype": torch.bfloat16,
-                            "device_map": "cpu",
+                            "dtype": dtype,
+                            "device_map": device_map,
                         },
                         max_inference_batch_size=1,
                         max_new_tokens=1024,

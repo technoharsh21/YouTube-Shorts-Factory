@@ -117,128 +117,6 @@ def _redact_url(url: str) -> str:
     return url.split("?", 1)[0] if "generativelanguage" in url else url
 
 
-class OllamaProvider(_HttpProviderBase):
-    name = "ollama"
-
-    def __init__(self, model: str, base_url: str = "http://127.0.0.1:11434") -> None:
-        if not model:
-            raise ProviderError("ollama provider requires SSF_AI_MODEL")
-        self._model = model
-        self._base = base_url.rstrip("/")
-
-    def complete(self, system: str, user: str) -> str:
-        data = self._post_json(
-            f"{self._base}/api/chat",
-            {
-                "model": self._model,
-                "format": "json",
-                "stream": False,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-            headers={},
-        )
-        msg = data.get("message")
-        if not isinstance(msg, dict) or "content" not in msg:
-            raise ProviderError("ollama: missing message.content in response")
-        return str(msg["content"])
-
-
-class OpenAICompatibleProvider(_HttpProviderBase):
-    """OpenAI chat-completions wire format (Qwen/Webelight gateway, vLLM…)."""
-
-    name = "openai-compatible"
-
-    def __init__(self, model: str, base_url: str,
-                 api_key: str | None = None) -> None:
-        if not model or not base_url:
-            raise ProviderError(
-                "openai-compatible provider requires SSF_AI_MODEL and SSF_AI_BASE_URL")
-        self._model = model
-        self._base = base_url.rstrip("/")
-        self._api_key = api_key
-
-    def complete(self, system: str, user: str) -> str:
-        headers: dict[str, str] = {}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-        return self._stream_completion(
-            f"{self._base}/chat/completions",
-            {
-                "model": self._model,
-                "response_format": {"type": "json_object"},
-                # Streamed SSE: some gateways implement the non-streaming
-                # chat/completions path unreliably upstream while streaming
-                # works; accumulating deltas is wire-compatible either way.
-                "stream": True,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            },
-            headers=headers,
-        )
-
-    def _stream_completion(self, url: str, payload: dict[str, object],
-                           headers: dict[str, str]) -> str:
-        """POST a streaming chat request and concatenate delta content."""
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=body,
-            headers={"Content-Type": "application/json",
-                     "Accept": "text/event-stream",
-                     "User-Agent": USER_AGENT, **headers})
-        chunks: list[str] = []
-        try:
-            with urllib.request.urlopen(
-                    req, timeout=HTTP_TIMEOUT_S) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8",
-                                           errors="replace").strip()
-                    if not line or line.startswith(":") \
-                            or not line.startswith("data:"):
-                        continue  # keep-alive pings / non-SSE noise
-                    data = line[len("data:"):].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(data)
-                    except json.JSONDecodeError:
-                        raise ProviderError(
-                            "openai-compatible: malformed SSE event") from None
-                    event_choices = event.get("choices")
-                    if not isinstance(event_choices, list):
-                        continue
-                    for choice in event_choices:
-                        if not isinstance(choice, dict):
-                            continue
-                        delta = choice.get("delta")
-                        if isinstance(delta, dict) \
-                                and isinstance(delta.get("content"), str):
-                            chunks.append(delta["content"])
-        except urllib.error.HTTPError as exc:
-            # Same redaction rules as _post_json: never echo headers, strip
-            # key-bearing URLs.
-            detail = ""
-            with contextlib.suppress(Exception):
-                detail = exc.read().decode("utf-8",
-                                           errors="replace")[:400]
-            raise ProviderError(
-                f"{self.name}: HTTP {exc.code} from {_redact_url(url)}: "
-                f"{detail}") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ProviderError(
-                f"{self.name}: request to {_redact_url(url)} failed: "
-                f"{exc}") from None
-        text = "".join(chunks)
-        if not text.strip():
-            raise ProviderError(
-                "openai-compatible: streamed content is empty")
-        return text
-
-
 class GeminiProvider(_HttpProviderBase):
     name = "gemini"
 
@@ -579,10 +457,6 @@ def make_provider(
         return None
     if key == "mock":
         return MockProvider()
-    if key == "ollama":
-        return OllamaProvider(model=model, base_url=base_url or "http://127.0.0.1:11434")
-    if key in {"openai-compatible", "qwen", "webelight"}:
-        return OpenAICompatibleProvider(model=model, base_url=base_url, api_key=api_key)
     if key == "gemini":
         if None in (quota_db_path, quota_rpm, quota_tpm, quota_rpd):
             from ..config import get_settings
@@ -591,7 +465,7 @@ def make_provider(
             quota_db_path = quota_db_path or settings.resolved_db_path().with_name(
                 "gemini_quota.sqlite3"
             )
-            quota_rpm = quota_rpm or settings.ai_gemini_rpm
+            quota_rpm = quota_rpm or settings.rpm_for_model("gemini", model)
             quota_tpm = quota_tpm or settings.ai_gemini_tpm
             quota_rpd = quota_rpd or settings.ai_gemini_rpd
         return GeminiProvider(

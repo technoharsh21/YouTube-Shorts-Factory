@@ -7,10 +7,8 @@ type NavItem = { href: string; label: string; icon: keyof typeof ICONS };
 type NavGroup = { title: string; items: NavItem[] };
 
 const ICONS = {
-  dashboard: 'M3 3h8v8H3z M13 3h8v5h-8z M13 10h8v11h-8z M3 13h8v8H3z',
   autopilot: 'm13 2-9 11h7l-1 9 10-12h-7l1-8z',
   projects: 'M3 7h18v13H3z M3 7V4h7l2 3',
-  batches: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01',
   shorts: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M10 9l5 3-5 3z',
   jobs: 'M12 6v6l4 2 M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z',
   ai: 'M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8z M19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7z',
@@ -29,10 +27,8 @@ const GROUPS: NavGroup[] = [
   {
     title: 'Workspace',
     items: [
-      { href: '/', label: 'Dashboard', icon: 'dashboard' },
-      { href: '/autopilot', label: 'Autopilot', icon: 'autopilot' },
+      { href: '/', label: 'Autopilot', icon: 'autopilot' },
       { href: '/projects', label: 'Projects', icon: 'projects' },
-      { href: '/batches', label: 'Batches', icon: 'batches' },
       { href: '/shorts', label: 'Shorts', icon: 'shorts' },
       { href: '/jobs', label: 'Jobs', icon: 'jobs' },
     ],
@@ -51,7 +47,7 @@ const GROUPS: NavGroup[] = [
 ];
 
 function isActive(pathname: string, href: string): boolean {
-  if (href === '/') return pathname === '/';
+  if (href === '/') return pathname === '/' || pathname === '/autopilot' || pathname.startsWith('/autopilot/');
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 

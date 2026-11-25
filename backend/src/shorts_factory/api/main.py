@@ -21,7 +21,6 @@ from ..jobs.queue import JobQueue
 from ..logging_setup import configure_logging, get_logger
 from ..media.ffmpeg import FFmpegService
 from ..storage.layout import StorageLayout
-from .batch_routes import init_batch_service
 from .routes import router, set_state
 
 if TYPE_CHECKING:
@@ -73,6 +72,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(settings.log_level)
         db = Database(settings.resolved_db_path())
         db.migrate()
+        from ..settings_store import apply_db_overrides
+        apply_db_overrides(settings, db)
         storage = StorageLayout(
             settings.resolved_media_root(), settings.resolved_temp_dir()
         )
@@ -85,15 +86,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "will fail until installed")
         set_state(db, queue, storage, settings=settings,
                   ffmpeg_available=ffmpeg_ok)
-        from .openshorts_routes import init_openshorts_service
-        init_openshorts_service(db, queue, settings, storage)
-        init_batch_service(db, queue, settings)
         from .core_routes import init_core
         init_core(db, queue, settings)
         from .ai_routes import init_ai_routes
         from .autopilot_routes import init_autopilot_service
         from .branding_routes import init_branding_routes
         from .product_routes import init_product_routes
+        from .settings_routes import init_settings_routes
         from .storage_routes import init_storage_routes
         from .template_routes import init_template_routes
         from .transition_routes import init_transition_routes
@@ -106,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         init_template_routes(db, storage, settings)
         init_transition_routes(db, storage, settings)
         init_branding_routes(db, settings)
+        init_settings_routes(db, settings)
         log.info("api started", extra={"context": {
             "db_path": str(db.path), "media_root": str(storage.media_root),
             "ffmpeg_available": ffmpeg_ok}})
@@ -146,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .branding_routes import router as branding_router
     from .core_routes import router as core_router
     from .product_routes import router as product_router
+    from .settings_routes import _settings_router
     from .storage_routes import router as storage_router
     from .template_routes import router as template_router
     app.include_router(_ai)
@@ -155,6 +156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(storage_router)
     app.include_router(template_router)
     app.include_router(branding_router)
+    app.include_router(_settings_router)
     return app
 
 

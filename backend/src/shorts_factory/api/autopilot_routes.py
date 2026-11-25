@@ -21,7 +21,6 @@ import json
 import shutil
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,20 +43,12 @@ from ..db.repos import (
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
 from ..storage.layout import StorageLayout
-from ..youtube.auto_scheduler import (
-    DailyCatchupReport,
-    PublishingSlotConfig,
-    ScheduledPublishSlot,
-    YouTubeAutoScheduler,
-)
 from ..youtube.metadata_builder import (
-    build_youtube_upload_metadata,
     clean_series_title,
     enrich_short_metadata,
     generate_clean_entertainment_title,
     is_placeholder_title,
 )
-from ..youtube.schedule import ScheduleRepository, normalize_timezone, parse_utc, to_utc_iso
 
 log = get_logger("api.autopilot_routes")
 
@@ -68,7 +59,6 @@ _queue: JobQueue | None = None
 _settings: Settings | None = None
 _storage: StorageLayout | None = None
 _orchestrator: AutopilotOrchestrator | None = None
-_scheduler: YouTubeAutoScheduler | None = None
 _active_states: dict[str, AutopilotState] = {}
 
 
@@ -79,13 +69,12 @@ def init_autopilot_service(
     storage: StorageLayout,
 ) -> None:
     """Initialize autopilot router services during API lifespan."""
-    global _db, _queue, _settings, _storage, _orchestrator, _scheduler
+    global _db, _queue, _settings, _storage, _orchestrator
     _db = db
     _queue = queue
     _settings = settings
     _storage = storage
     _orchestrator = AutopilotOrchestrator(db=db, queue=queue, settings=settings)
-    _scheduler = YouTubeAutoScheduler(db=db, settings=settings)
 
 
 def _get_db() -> Database:
@@ -104,123 +93,6 @@ def _get_orchestrator() -> AutopilotOrchestrator:
             detail="Autopilot orchestrator service not initialised",
         )
     return _orchestrator
-
-
-def _get_scheduler() -> YouTubeAutoScheduler:
-    if _scheduler is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="YouTube auto scheduler not initialised",
-        )
-    return _scheduler
-
-
-def _load_publishing_config() -> PublishingSlotConfig:
-    if _storage is not None:
-        cfg_path = _storage.media_root / "autopilot_publishing_config.json"
-        if cfg_path.is_file():
-            try:
-                data = json.loads(cfg_path.read_text(encoding="utf-8"))
-                return PublishingSlotConfig.model_validate(data)
-            except Exception:
-                pass
-    return PublishingSlotConfig(
-        daily_target=3,
-        time_slots=["09:30", "14:30", "19:30"],
-        timezone="Asia/Kolkata",
-    )
-
-
-def _save_publishing_config(cfg: PublishingSlotConfig) -> None:
-    if _storage is not None:
-        cfg_path = _storage.media_root / "autopilot_publishing_config.json"
-        cfg_path.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
-
-
-def find_next_available_publishing_slot(
-    db: Database,
-    config: PublishingSlotConfig,
-    short_id: str,
-    title: str,
-    short_type: str = "highlight",
-    language: str = "en",
-) -> ScheduledPublishSlot:
-    """Find the earliest future publishing slot in the daily target cadence."""
-    tz_name = normalize_timezone(config.timezone)
-    tz = ZoneInfo(tz_name)
-    now_utc_dt = datetime.datetime.now(datetime.UTC)
-    now_local = now_utc_dt.astimezone(tz)
-
-    with db.connect() as conn:
-        active_rows = conn.execute(
-            "SELECT scheduled_at_utc FROM youtube_schedule "
-            "WHERE state IN ('scheduled', 'awaiting_publish') AND scheduled_at_utc >= ?",
-            (now_utc_dt.isoformat(),),
-        ).fetchall()
-
-    occupied_instants: set[str] = set()
-    for row in active_rows:
-        try:
-            dt = parse_utc(row["scheduled_at_utc"]).astimezone(tz)
-            occupied_instants.add(dt.strftime("%Y-%m-%d %H:%M"))
-        except Exception:
-            pass
-
-    time_slots = config.time_slots or ["09:30", "14:30", "19:30"]
-    base_date = now_local.date()
-
-    for day_offset in range(45):
-        target_date = base_date + datetime.timedelta(days=day_offset)
-        date_str = target_date.strftime("%Y-%m-%d")
-
-        for time_str in time_slots:
-            slot_utc_str = to_utc_iso(date_str=date_str, time_str=time_str, timezone=tz_name)
-            slot_utc_dt = parse_utc(slot_utc_str)
-
-            if slot_utc_dt <= now_utc_dt + datetime.timedelta(minutes=5):
-                continue
-
-            slot_local = slot_utc_dt.astimezone(tz)
-            is_occupied = False
-            for occ in occupied_instants:
-                try:
-                    occ_dt = datetime.datetime.strptime(occ, "%Y-%m-%d %H:%M").replace(tzinfo=tz)
-                    if abs((slot_local - occ_dt).total_seconds()) < 1800:
-                        is_occupied = True
-                        break
-                except Exception:
-                    pass
-
-            if not is_occupied:
-                return ScheduledPublishSlot(
-                    slot_index=day_offset * len(time_slots),
-                    day_offset=day_offset,
-                    date_str=date_str,
-                    time_str=time_str,
-                    timezone=tz_name,
-                    scheduled_at_utc=slot_utc_str,
-                    short_id=short_id,
-                    short_type=short_type,
-                    language=language,
-                    title=title,
-                    status="assigned",
-                )
-
-    fallback_date = (base_date + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-    fallback_utc = to_utc_iso(date_str=fallback_date, time_str=time_slots[0], timezone=tz_name)
-    return ScheduledPublishSlot(
-        slot_index=0,
-        day_offset=1,
-        date_str=fallback_date,
-        time_str=time_slots[0],
-        timezone=tz_name,
-        scheduled_at_utc=fallback_utc,
-        short_id=short_id,
-        short_type=short_type,
-        language=language,
-        title=title,
-        status="assigned",
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -274,15 +146,6 @@ class AutopilotStartResponse(BaseModel):
     estimated_shorts_total: int
     estimated_publishing_days: float
     message: str
-
-
-class CatchupRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    project_id: str | None = None
-    daily_target: int = Field(default=3, ge=1, le=10)
-    time_slots: list[str] = Field(default_factory=lambda: ["09:30", "14:30", "19:30"])
-    timezone: str = Field(default="Asia/Kolkata")
-    playlist_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -449,140 +312,6 @@ def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, An
     return {"ok": True, "short_id": short_id, "review_status": "published"}
 
 
-def get_schedule_queue() -> list[dict[str, Any]]:
-    """Retrieve all approved shorts scheduled for upcoming channel publishing."""
-    db = _get_db()
-    with db.connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT ys.id AS schedule_id, ys.short_id, ys.state AS schedule_state,
-                   ys.scheduled_at_utc, ys.fingerprint,
-                   ys.upload_id, ys.youtube_video_id,
-                   s.project_id, s.requirements_json, s.meta_json, s.output_path, s.created_at,
-                   p.name AS project_name,
-                   sv.filename AS source_filename,
-                   yu.status AS upload_status
-            FROM youtube_schedule ys
-            JOIN shorts s ON s.id = ys.short_id
-            LEFT JOIN projects p ON p.id = s.project_id
-            LEFT JOIN source_videos sv ON sv.id = s.source_id
-            LEFT JOIN youtube_upload yu ON yu.id = ys.upload_id
-            WHERE ys.state IN ('scheduled', 'paused', 'retry_wait', 'awaiting_publish')
-            ORDER BY ys.scheduled_at_utc ASC
-            """
-        ).fetchall()
-
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        meta = json.loads(r["meta_json"] or "{}")
-        req = json.loads(r["requirements_json"] or "{}")
-        title = meta.get("title")
-        if not title or is_placeholder_title(title):
-            title = generate_clean_entertainment_title(
-                series_title=clean_series_title(r["source_filename"] or ""),
-                short_type=req.get("short_type") or "highlight",
-                language=req.get("language") or "en",
-            )
-        items.append(
-            {
-                "schedule_id": r["schedule_id"],
-                "short_id": r["short_id"],
-                "project_id": r["project_id"],
-                "project_name": r["project_name"] or "Untitled Project",
-                "source_filename": r["source_filename"] or "",
-                "title": title,
-                "short_type": req.get("short_type") or "highlight",
-                "language": req.get("language") or "en",
-                "scheduled_at_utc": r["scheduled_at_utc"],
-                "schedule_state": r["schedule_state"] or "scheduled",
-                "upload_status": r["upload_status"] or "scheduled",
-                "video_url": f"/shorts/{r['short_id']}/media/video",
-                "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
-                "created_at": r["created_at"],
-            }
-        )
-    return items
-
-
-def pause_all_schedules() -> dict[str, Any]:
-    """Pause all scheduled uploads across all projects so no shorts are uploaded until resumed."""
-    db = _get_db()
-    repo = ScheduleRepository(db)
-    count = repo.pause_all()
-    log.info("paused all %d active youtube upload schedules", count)
-    return {"ok": True, "paused_count": count}
-
-
-def resume_all_schedules() -> dict[str, Any]:
-    """Resume all paused uploads across all projects so they upload when due."""
-    db = _get_db()
-    repo = ScheduleRepository(db)
-    count = repo.resume_all()
-    log.info("resumed all %d paused youtube upload schedules", count)
-    return {"ok": True, "resumed_count": count}
-
-
-def publish_now(short_id: str) -> dict[str, Any]:
-    """Publish a scheduled short to YouTube immediately."""
-    db = _get_db()
-    short_repo = ShortRepository(db)
-    short = short_repo.get(short_id)
-    if not short:
-        raise HTTPException(status_code=404, detail="Short not found")
-
-    meta = build_youtube_upload_metadata(db, short, category_id="24", privacy_status="public")
-    scheduler = _get_scheduler()
-    res = scheduler.upload_service.request_upload(short_id=short_id, metadata=meta)
-    return {"ok": True, "short_id": short_id, "upload": res}
-
-
-def get_uploaded_shorts() -> list[dict[str, Any]]:
-    """Retrieve all shorts uploaded to YouTube across all projects."""
-    db = _get_db()
-    with db.connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT yu.id AS upload_id, yu.short_id, yu.youtube_video_id, yu.title,
-                   yu.category_id, yu.privacy_status, yu.status, yu.created_at, yu.updated_at,
-                   s.project_id, s.output_path, s.requirements_json, s.meta_json,
-                   p.name AS project_name,
-                   sv.filename AS source_filename
-            FROM youtube_upload yu
-            JOIN shorts s ON s.id = yu.short_id
-            LEFT JOIN projects p ON p.id = s.project_id
-            LEFT JOIN source_videos sv ON sv.id = s.source_id
-            WHERE yu.status = 'uploaded' AND yu.youtube_video_id IS NOT NULL
-                  AND yu.youtube_video_id != ''
-            ORDER BY yu.updated_at DESC
-            """
-        ).fetchall()
-
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        json.loads(r["meta_json"] or "{}")
-        req = json.loads(r["requirements_json"] or "{}")
-        yid = r["youtube_video_id"]
-        items.append(
-            {
-                "upload_id": r["upload_id"],
-                "short_id": r["short_id"],
-                "youtube_video_id": yid,
-                "youtube_url": f"https://youtube.com/shorts/{yid}",
-                "title": r["title"],
-                "project_id": r["project_id"],
-                "project_name": r["project_name"] or "Untitled Project",
-                "source_filename": r["source_filename"] or "",
-                "short_type": req.get("short_type") or "highlight",
-                "language": req.get("language") or "en",
-                "uploaded_at": r["updated_at"] or r["created_at"],
-                "video_url": f"/shorts/{r['short_id']}/media/video",
-                "thumbnail_url": f"/shorts/{r['short_id']}/media/thumbnail",
-                "can_delete": True,
-            }
-        )
-    return items
-
-
 @_router.delete("/shorts/{short_id}")
 def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
     """Delete a short from disk and database."""
@@ -601,23 +330,6 @@ def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
 
     short_repo.delete(short_id)
     return {"ok": True, "deleted_short_id": short_id}
-
-
-def get_autopilot_config() -> dict[str, Any]:
-    """Get global autonomous publishing configuration."""
-    cfg = _load_publishing_config()
-    return cfg.model_dump(mode="json")
-
-
-def update_autopilot_config(update: AutopilotConfigUpdate) -> dict[str, Any]:
-    """Update global autonomous publishing cadence."""
-    cfg = PublishingSlotConfig(
-        daily_target=update.daily_target,
-        time_slots=update.time_slots,
-        timezone=update.timezone,
-    )
-    _save_publishing_config(cfg)
-    return cfg.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------
@@ -883,35 +595,6 @@ def get_autopilot_status(
             f"{shorts_queued} queued, {shorts_completed} completed."
         ),
     }
-
-
-def trigger_daily_catchup(req: CatchupRequest) -> DailyCatchupReport:
-    """Catch-up trigger endpoint."""
-    scheduler = _get_scheduler()
-    config = PublishingSlotConfig(
-        daily_target=req.daily_target,
-        time_slots=req.time_slots,
-        timezone=req.timezone,
-    )
-    return scheduler.check_and_execute_daily_catchup(
-        project_id=req.project_id,
-        config=config,
-        playlist_id=req.playlist_id,
-    )
-
-
-def get_calendar(
-    start_date: str | None = Query(default=None),
-    days: int = Query(default=14, ge=1, le=60),
-    timezone: str = Query(default="Asia/Kolkata"),
-) -> list[dict[str, Any]]:
-    """Retrieve multi-day publishing calendar timeline."""
-    scheduler = _get_scheduler()
-    return scheduler.get_publishing_calendar(
-        start_date=start_date,
-        days=days,
-        timezone=timezone,
-    )
 
 
 @_router.post("/reset")
