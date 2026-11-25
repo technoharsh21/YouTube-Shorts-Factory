@@ -565,22 +565,46 @@ class JobQueue:
         wakeup = self._wakeup
         assert wakeup is not None
         runner = self._make_runner() if self._make_runner else None
+        active: set[asyncio.Task[None]] = set()
 
-        while not self._stopping:
-            job = await asyncio.to_thread(self.claim, self._settings.worker_id)
-            if job is None:
-                wakeup.clear()
-                # Timeout is required: jobs enqueued by ANOTHER process
-                # (the API) cannot set this process's wakeup event.
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(
-                        wakeup.wait(),
-                        timeout=self._settings.worker_poll_interval_s,
+        def _on_task_done(task: asyncio.Task[None]) -> None:
+            active.discard(task)
+            wakeup.set()
+
+        try:
+            while not self._stopping:
+                max_conc = max(1, int(getattr(self._settings, "worker_max_concurrency", 1)))
+                claimed_any = False
+                while len(active) < max_conc and not self._stopping:
+                    job = await asyncio.to_thread(self.claim, self._settings.worker_id)
+                    if job is None:
+                        break
+                    claimed_any = True
+                    self._publish_event(job.id)
+                    task = asyncio.create_task(
+                        self._run_job(job, runner),
+                        name=f"ssf-job-{job.id}",
                     )
-                continue
+                    active.add(task)
+                    task.add_done_callback(_on_task_done)
 
-            self._publish_event(job.id)
-            await self._run_job(job, runner)
+                if self._stopping:
+                    break
+                if len(active) >= max_conc or not claimed_any:
+                    wakeup.clear()
+                    # Re-check after clearing in case a task finished right before clear().
+                    if len(active) < max_conc and claimed_any:
+                        continue
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            wakeup.wait(),
+                            timeout=self._settings.worker_poll_interval_s,
+                        )
+        finally:
+            if active:
+                for task in list(active):
+                    task.cancel()
+                await asyncio.gather(*active, return_exceptions=True)
 
     async def _run_job(self, job: Job, runner: PipelineRunner | None) -> None:
         """Execute one job. Checks cancel before and during execution."""

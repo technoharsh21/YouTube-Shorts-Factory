@@ -62,6 +62,7 @@ logs/
 Thumbs.db
 .idea/
 .vscode/
+.agents/
 *.swp
 
 # Third-party reference repos — read-only, never vendored

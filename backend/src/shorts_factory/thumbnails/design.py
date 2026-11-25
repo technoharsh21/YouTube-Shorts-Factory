@@ -368,7 +368,12 @@ def compose_designed_thumbnail(
         line_h = sample_box[3] - sample_box[1]
         gap = max(6, round(font_size * 0.20))
         block_h = len(lines) * line_h + max(0, len(lines) - 1) * gap
-        block_top = max(margin, target_height - margin - block_h)
+        bottom_margin = (
+            max(margin, round(target_height * 0.14))
+            if target_height > target_width
+            else margin
+        )
+        block_top = max(margin, target_height - bottom_margin - block_h)
 
         # Red high-tension accent bar next to the curiosity title
         draw.rounded_rectangle(

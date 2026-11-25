@@ -370,7 +370,7 @@ class Settings(BaseSettings):
     # Worker / concurrency
     worker_id: str = "worker-local-1"
     worker_poll_interval_s: float = Field(default=1.0, gt=0)
-    worker_max_concurrency: int = Field(default=1, ge=1, le=16)
+    worker_max_concurrency: int = Field(default=2, ge=1, le=16)
     job_default_max_attempts: int = Field(default=3, ge=1, le=10)
 
     # API
