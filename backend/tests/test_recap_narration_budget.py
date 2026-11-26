@@ -195,3 +195,45 @@ def test_narration_words_from_audio_wav_scaled_validates_in_caption(tmp_path) ->
     assert words[-1].end_s > 5.0
     captions = group_timed_words(words, CaptionGroupingConfig(), source="narration", duration_s=6.0)
     assert len(captions) >= 1
+
+
+def test_viral_hook_english_uses_slower_word_rates_at_default_wpm() -> None:
+    from unittest.mock import MagicMock
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import generate_narration, viral_hook_word_rates
+
+    assert viral_hook_word_rates(170.0, 200.0) == (145.0, 180.0)
+    assert viral_hook_word_rates(150.0, 190.0) == (145.0, 180.0)
+    # Custom WPM is preserved
+    assert viral_hook_word_rates(130.0, 160.0) == (130.0, 160.0)
+
+    # A 72-word English viral_hook narration on a 35s clip should pass at default 170 WPM
+    # because viral_hook_word_rates lowers the budget to 145 WPM (min=70, target=83).
+    mock_provider = MagicMock()
+    mock_provider.name = "mock"
+    text_72_words = " ".join(["word"] * 72)
+    mock_provider.complete.return_value = (
+        '{"candidate_id": "vh_en_1", "segments": ['
+        f'{{"segment_id": "s1", "role": "hook", "text": "{text_72_words}."}}'
+        '], "notes": ""}'
+    )
+    cand = Candidate(
+        candidate_id="vh_en_1",
+        run_id="run_1",
+        project_id="project_1",
+        source_id="source_1",
+        source_sha256="a" * 64,
+        start_s=0.0,
+        end_s=35.0,
+        duration_s=35.0,
+        transcript_segment_ids=["segment_1"],
+        generation_method="transcript_window",
+        created_at=datetime.now(UTC),
+    )
+    reqs = ShortRequirements(language="en", tone="viral_hook")
+    res = generate_narration(
+        cand, reqs, mock_provider, words_per_minute=170.0, max_words_per_minute=200.0, max_retries=0
+    )
+    assert res.error is None
+    assert res.script is not None
+    assert res.script.words_per_minute == 145.0

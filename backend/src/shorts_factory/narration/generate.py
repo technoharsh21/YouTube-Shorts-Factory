@@ -166,6 +166,20 @@ def hindi_word_rates(words_per_minute: float, max_words_per_minute: float) -> tu
     return round(120.0 * scale, 2), round(145.0 * scale, 2)
 
 
+def viral_hook_word_rates(
+    words_per_minute: float,
+    max_words_per_minute: float,
+) -> tuple[float, float]:
+    """Use a slightly slower narration pace for English viral_hook moments.
+
+    Viral-hook commentary leaves breathing room for original dialogue, so the
+    default 170 WPM budget can over-require words on ~35s clips.
+    """
+    if words_per_minute in (150.0, 170.0):
+        return 145.0, 180.0
+    return words_per_minute, max_words_per_minute
+
+
 def recommended_segment_count(duration_s: float) -> str:
     """Recommended segment count based on moment duration."""
     if duration_s < 15.0:
@@ -284,9 +298,10 @@ def generate_narration(
             or prod_style == "viral_hook"
         ):
             prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
-            if words_per_minute == 150.0:
-                words_per_minute = 165.0
-                max_words_per_minute = 195.0
+            if not requirements.language.startswith("hi"):
+                words_per_minute, max_words_per_minute = viral_hook_word_rates(
+                    words_per_minute, max_words_per_minute
+                )
         elif gen_method == "episode_recap" or tone_lower in (
             "anime_recap",
             "anime",

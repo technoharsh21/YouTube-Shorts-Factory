@@ -49,7 +49,13 @@ from ..logging_setup import get_logger
 from ..media.ffmpeg import FFmpegService
 from ..media.hashing import sha256_file, stable_fingerprint
 from ..models import Job
-from ..narration.generate import disabled_narration, generate_narration, hindi_word_rates, recap_word_rates
+from ..narration.generate import (
+    disabled_narration,
+    generate_narration,
+    hindi_word_rates,
+    recap_word_rates,
+    viral_hook_word_rates,
+)
 from ..narration.model import NarrationScript, count_words
 from ..narration.timing import TimingError, apply_timing
 from ..render.vertical import (
@@ -860,6 +866,10 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             max_words_per_minute,
             is_default=_wpm_is_default,
             language=output_lang,
+        )
+    elif is_viral_hook and not output_lang.startswith("hi"):
+        words_per_minute, max_words_per_minute = viral_hook_word_rates(
+            words_per_minute, max_words_per_minute
         )
 
     try:

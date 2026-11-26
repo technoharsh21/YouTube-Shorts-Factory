@@ -24,6 +24,7 @@ from ..narration.generate import (
     recap_word_rates,
     series_ending_errors,
     target_word_budget,
+    viral_hook_word_rates,
     word_budget,
 )
 from ..narration.model import NarrationScript, NarrationSegment, count_words
@@ -93,9 +94,10 @@ def generate_narration_routed(
         or prod_style == "viral_hook"
     ):
         prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
-        if words_per_minute == 150.0:
-            words_per_minute = 165.0
-            max_words_per_minute = 195.0
+        if not requirements.language.startswith("hi"):
+            words_per_minute, max_words_per_minute = viral_hook_word_rates(
+                words_per_minute, max_words_per_minute
+            )
     elif gen_method == "episode_recap" or tone_lower in (
         "anime_recap",
         "anime",
