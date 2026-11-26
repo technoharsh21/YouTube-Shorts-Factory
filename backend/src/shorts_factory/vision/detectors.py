@@ -170,10 +170,15 @@ class HaarDetector:
 
             # cv2 ships no stubs for the cascades path or the classifier
             # class (generated opencv type hints omit both).
-            path = os.path.join(
-                cv2.data.haarcascades, self._cascade_file)  # type: ignore[attr-defined]
-            cascade = cv2.CascadeClassifier(path)  # type: ignore[attr-defined]
-            self._cascade = None if cascade.empty() else cascade
+            haarcascades_dir = getattr(
+                getattr(cv2, "data", None), "haarcascades", None)
+            cascade_cls = getattr(cv2, "CascadeClassifier", None)
+            if haarcascades_dir and cascade_cls is not None:
+                path = os.path.join(haarcascades_dir, self._cascade_file)
+                cascade = cascade_cls(path)
+                self._cascade = None if cascade.empty() else cascade
+            else:
+                self._cascade = None
             self._loaded = True
         return self._cascade
 

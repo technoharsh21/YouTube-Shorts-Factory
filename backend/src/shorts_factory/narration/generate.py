@@ -98,17 +98,29 @@ def word_budget(candidate: Candidate, max_words_per_minute: float) -> int:
 
 
 def min_word_budget(candidate: Candidate, words_per_minute: float) -> int:
-    """Minimum acceptable word count (tolerant lower bound to prevent hard failure)."""
+    """Minimum acceptable word count aligned with the video duration guard.
+
+    ``_get_effective_recap_duration`` extends any narrated video to at least
+    85 % of ``candidate.duration_s`` so the video never collapses to a stub.
+    The word-count floor must match: words < 85 % of target produce a TTS
+    clip shorter than the video, leaving audible silence at the end.
+
+    Floor per clip type:
+    - episode_recap        → 85 % (aligned with the 85 % video-duration guard)
+    - <15 s micro-clips    → 20 % (very short; any real narration is fine)
+    - 15–45 s short clips  → 85 % (match the 85 % video-duration guard)
+    - ≥45 s longer clips   → 85 % (same guard; previously too low, causing silence)
+    """
     if candidate.generation_method == "episode_recap":
-        # Keep target_words as the generation aim, but allow normal model and
-        # speech-rate variance (60% floor) instead of failing a natural recap.
-        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.60))
+        # 85 % floor — aligned with the 85 % video-duration guard in
+        # _get_effective_recap_duration so recaps never leave a silent tail.
+        return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.85))
     if candidate.duration_s < 15.0:
         return max(1, math.floor(candidate.duration_s * (words_per_minute / 60.0) * 0.20))
-    if candidate.duration_s < 45.0:
-        # Keep a 70% floor for 15-45s clips so the LLM doesn't under-fill short scenes.
-        return max(10, math.floor(target_word_budget(candidate, words_per_minute) * 0.70))
-    return max(20, math.floor(target_word_budget(candidate, words_per_minute) * 0.60))
+    # 85 % floor for all clips ≥15 s — aligned with the 85 % video-duration
+    # guard in _get_effective_recap_duration so narration always covers the
+    # rendered video length without leaving a silent tail.
+    return max(10, math.floor(target_word_budget(candidate, words_per_minute) * 0.85))
 
 
 def target_word_budget(candidate: Candidate, words_per_minute: float) -> int:
@@ -429,11 +441,12 @@ def generate_narration(
         min_words = min_word_budget(candidate, words_per_minute)
         target_words = target_word_budget(candidate, words_per_minute)
         if total_words < min_words:
+            deficit = min_words - total_words
             errors.append(
                 f"narration too short: {total_words} words is too brief for a "
                 f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
-                f"target {target_words} words) — expand the narrative commentary "
-                "across more segments to cover the full duration"
+                f"target {target_words} words) — add at least {deficit} more words "
+                "across the commentary/context segments to cover the full duration"
             )
         if collected.segments:
             last_seg = collected.segments[-1]

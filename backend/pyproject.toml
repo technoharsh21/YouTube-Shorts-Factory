@@ -21,7 +21,8 @@ dependencies = [
   # so `uv pip install -e .` works reproducibly (verified 2026-10-07).
   "av==14.2.0",
   "scenedetect>=0.6.4",
-  "opencv-python-headless>=4.10",
+  "opencv-python>=4.10,<5",
+  "opencv-python-headless>=4.10,<5",
   # Required by FastAPI for multipart/form-data (browser file uploads).
   "python-multipart>=0.0.9",
   "pillow>=11",

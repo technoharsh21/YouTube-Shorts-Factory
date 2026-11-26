@@ -1724,21 +1724,34 @@ def _create_hindi_companion(
     best_hi_voice = hi_voices[0]
 
     # Build companion GenerationConfig — clone original config (if any) with Hindi overrides.
-    companion_config_data = (orig_config or GenerationConfig()).model_dump(mode="json", exclude_none=True)
+    companion_config_data = (
+        (orig_config or GenerationConfig()).model_dump(mode="json", exclude_none=True)
+    )
     # Override for Hindi companion:
     companion_config_data.update({
         "output_language": "hi",
         "narration_voice": best_hi_voice.id,
+        # Use hinglish_funny tone for the fun/spicy energy, but override custom_instruction
+        # to enforce 100% Devanagari — no English words allowed.
         "tone": "hinglish_funny",
         "bilingual_metadata": True,
         # Prevent infinite companion-of-companion recursion:
         "generate_hindi_companion": False,
+        # Force pure Hindi Devanagari output — overrides the prompt's default 70/30 mix.
+        # Any English-specific instruction from the original short is cleared here.
+        "custom_instruction": (
+            "ZAROORI OVERRIDE: Sirf aur sirf shuddh Hindi Devanagari mein likho — "
+            "ek bhi English word nahi: 'bro', 'literally', 'seriously' bhi nahi. "
+            "Har shabd valid Hindi Devanagari hona chahiye. "
+            "Funny, spicy, energetic roast style rakho — bas poori tarah Hindi mein."
+        ),
     })
     # Remove narration_preference override if it was original_audio (would silence Hindi too).
     if companion_config_data.get("narration_preference") == "original_audio":
         companion_config_data.pop("narration_preference", None)
 
-    # For episode recap, min/max duration must be None because duration is controlled by target_duration_s
+    # For episode recap, min/max duration must be None — duration is
+    # controlled by target_duration_s
     is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
     if is_recap:
         companion_config_data["min_duration_s"] = None

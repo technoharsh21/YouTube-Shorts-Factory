@@ -57,6 +57,9 @@ PROVIDER_KEY_FIELD: dict[str, str] = {
 
 SUPPORTED_AI_MODELS: dict[str, list[dict[str, str]]] = {
     "gemini": [
+        {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"},
+        {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite"},
+        {"id": "gemini-3.5-flash", "label": "Gemini 3.5 Flash"},
         {"id": "gemini-flash-lite-latest", "label": "Gemini Flash Lite (Latest)"},
         {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"},
         {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"},
@@ -68,6 +71,9 @@ SUPPORTED_AI_MODELS: dict[str, list[dict[str, str]]] = {
 
 SUPPORTED_VLM_MODELS: dict[str, list[dict[str, str]]] = {
     "gemini": [
+        {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash Lite"},
+        {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash Lite"},
+        {"id": "gemini-3.5-flash", "label": "Gemini 3.5 Flash"},
         {"id": "gemini-2.5-flash", "label": "Gemini 2.5 Flash"},
         {"id": "gemini-2.5-pro", "label": "Gemini 2.5 Pro"},
         {"id": "gemini-flash-lite-latest", "label": "Gemini Flash Lite (Latest)"},

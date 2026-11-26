@@ -106,7 +106,7 @@ def compose_audio(
     if has_narration and has_bgm and not source_has_audio:
         if cfg.ducking:
             filter_str = (
-                f"[1:a]volume={cfg.narration_volume:.4f},asplit=2[voice_out][voice_side];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f},asplit=2[voice_out][voice_side];"
                 f"[2:a]volume={cfg.bgm_volume:.4f}[bgm];"
                 f"[bgm][voice_side]sidechaincompress=threshold={cfg.ducking_threshold:.4f}:"
                 f"ratio={cfg.ducking_ratio:.2f}:attack={cfg.ducking_attack_ms:.1f}:"
@@ -115,7 +115,7 @@ def compose_audio(
             )
         else:
             filter_str = (
-                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice];"
                 f"[2:a]volume={cfg.bgm_volume:.4f}[bgm];"
                 f"[bgm][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
@@ -126,7 +126,7 @@ def compose_audio(
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
-                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice];"
                 f"[voice]asplit=3[voice_out][voice_side1][voice_side2];"
                 f"[bed][voice_side1]sidechaincompress="
                 f"threshold={cfg.ducking_threshold:.4f}:"
@@ -144,7 +144,7 @@ def compose_audio(
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
                 f"[{bgm_idx}:a]volume={cfg.bgm_volume:.4f}[bgm];"
-                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice];"
                 f"[bed][bgm][voice]amix=inputs=3:duration=longest:normalize=0{norm_filter}[mix]"
             )
         args += ["-filter_complex", filter_str, "-map", "[mix]"]
@@ -152,7 +152,7 @@ def compose_audio(
         if cfg.ducking:
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
-                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice];"
                 f"[voice]asplit=2[voice_out][voice_side];"
                 f"[bed][voice_side]sidechaincompress="
                 f"threshold={cfg.ducking_threshold:.4f}:"
@@ -164,7 +164,7 @@ def compose_audio(
         else:
             filter_str = (
                 f"[0:a]volume={cfg.source_volume:.4f}{shield_filters}[bed];"
-                f"[1:a]volume={cfg.narration_volume:.4f}[voice];"
+                f"[1:a]volume={cfg.narration_volume:.4f},apad=whole_dur={duration_s:.3f}[voice];"
                 f"[bed][voice]amix=inputs=2:duration=longest:normalize=0{norm_filter}[mix]"
             )
         args += ["-filter_complex", filter_str, "-map", "[mix]"]

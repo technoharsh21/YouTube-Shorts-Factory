@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     #: Per-model requests-per-minute (RPM) limits.
     ai_model_rpm: dict[str, int] = Field(
         default_factory=lambda: {
+            "gemini-3.5-flash-lite": 5,
+            "gemini-3.1-flash-lite": 5,
+            "gemini-3.5-flash": 5,
             "gemini-flash-lite-latest": 15,
             "gemini-2.5-flash": 15,
             "gemini-2.5-pro": 5,

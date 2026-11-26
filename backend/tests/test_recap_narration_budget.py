@@ -21,7 +21,7 @@ def test_episode_recap_minimum_requires_nearly_full_selected_runtime() -> None:
 
     target = target_word_budget(candidate, 175)
 
-    assert min_word_budget(candidate, 175) == int(target * 0.60)
+    assert min_word_budget(candidate, 175) == int(target * 0.85)
 
 
 def test_slightly_shorter_recap_script_is_not_rejected() -> None:
@@ -59,10 +59,12 @@ def test_highlight_narration_covers_most_of_selected_scene() -> None:
 
     target = target_word_budget(candidate, 150)
 
-    assert min_word_budget(candidate, 150) == int(target * 0.70)
+    # 85% floor — aligned with the 85% video-duration guard in
+    # _get_effective_recap_duration so narration covers the full rendered video.
+    assert min_word_budget(candidate, 150) == int(target * 0.85)
 
 
-def test_validates_63_word_narration_for_32_second_highlight() -> None:
+def test_validates_77_word_narration_for_32_second_highlight() -> None:
     candidate = Candidate(
         candidate_id="highlight_2",
         run_id="run_1",
@@ -77,7 +79,26 @@ def test_validates_63_word_narration_for_32_second_highlight() -> None:
     )
 
     assert target_word_budget(candidate, 170) == 91
-    assert min_word_budget(candidate, 170) == 63
+    assert min_word_budget(candidate, 170) == int(91 * 0.85)
+
+
+def test_validates_78_word_narration_for_47_5_second_highlight() -> None:
+    candidate = Candidate(
+        candidate_id="highlight_3",
+        run_id="run_1",
+        project_id="project_1",
+        source_id="source_1",
+        source_sha256="a" * 64,
+        start_s=983.941,
+        end_s=1031.488,
+        duration_s=47.547,
+        transcript_segment_ids=["segment_1"],
+        created_at=datetime.now(UTC),
+    )
+
+    target = target_word_budget(candidate, 170)
+    # 85% floor — narration must cover the 85% video-duration guard.
+    assert min_word_budget(candidate, 170) == int(target * 0.85)
 
 
 def test_hindi_recap_word_rates_calibrated() -> None:

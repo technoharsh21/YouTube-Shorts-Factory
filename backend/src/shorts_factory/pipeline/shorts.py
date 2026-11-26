@@ -317,6 +317,24 @@ def _is_recap_short(short: dict[str, Any], candidate: Candidate) -> bool:
     )
 
 
+def _max_available_duration_s(
+    short: dict[str, Any], candidate: Candidate, deps: ShortDeps
+) -> float:
+    """Maximum video duration available from source media (capped at candidate + 5s)."""
+    max_avail_s = candidate.duration_s + 5.0
+    source_repo = getattr(deps, "sources", None)
+    if source_repo and hasattr(source_repo, "get"):
+        src_rec = source_repo.get(short.get("source_id", ""))
+        src_dur = getattr(src_rec, "duration_s", None)
+        if src_dur is None and isinstance(src_rec, dict):
+            src_dur = src_rec.get("duration_s")
+        if src_dur:
+            rem_source = float(src_dur) - candidate.start_s
+            if rem_source > 0:
+                max_avail_s = min(rem_source, candidate.duration_s + 5.0)
+    return max_avail_s
+
+
 def _get_effective_recap_duration(
     short: dict[str, Any], candidate: Candidate, deps: ShortDeps
 ) -> float:
@@ -339,25 +357,11 @@ def _get_effective_recap_duration(
             except Exception:
                 tts_dur_s = None
 
-    # Calculate max duration available from source media
-    max_avail_s = candidate.duration_s + 5.0
-    source_repo = getattr(deps, "sources", None)
-    if source_repo and hasattr(source_repo, "get"):
-        src_rec = source_repo.get(short.get("source_id", ""))
-        src_dur = getattr(src_rec, "duration_s", None)
-        if src_dur is None and isinstance(src_rec, dict):
-            src_dur = src_rec.get("duration_s")
-        if src_dur:
-            rem_source = float(src_dur) - candidate.start_s
-            if rem_source > 0:
-                max_avail_s = min(rem_source, candidate.duration_s + 5.0)
+    max_avail_s = _max_available_duration_s(short, candidate, deps)
 
     if tts_dur_s is not None and tts_dur_s > 0:
         needed_narration_s = round(tts_dur_s + 0.4, 3)
-        # Never shrink a requested 30s/60s video down to 15-20s or 45s if TTS
-        # finishes early; keep at least 85% of the target candidate duration.
-        min_target_s = candidate.duration_s * 0.85 if candidate.duration_s >= 15.0 else needed_narration_s
-        return min(max_avail_s, max(needed_narration_s, round(min_target_s, 3)))
+        return min(max_avail_s, needed_narration_s)
 
     return candidate.duration_s
 
@@ -1129,6 +1133,51 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         deps.shorts.set_status(short["id"], "failed", f"TTS: {exc}")
         queue.complete(job.id, {"status": "failed", "error": str(exc)})
         return
+
+    # If real TTS audio exceeds the maximum available video window (candidate + 5s or
+    # remaining source), speed it up gently (up to 1.50x) so the tail is never cut off.
+    max_tts_s = max(1.0, _max_available_duration_s(short, candidate, deps) - 0.4)
+    try:
+        with wave.open(str(wav_path), "rb") as _w:
+            tts_dur_s = _w.getnframes() / float(_w.getframerate())
+        if tts_dur_s > max_tts_s + 0.05:
+            tempo = min(tts_dur_s / max_tts_s, 1.50)
+            tmp_wav = wav_path.with_suffix(".atempo.wav")
+            try:
+                deps.media.run(
+                    deps.media.ffmpeg_path,
+                    [
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-i",
+                        str(wav_path),
+                        "-filter:a",
+                        f"atempo={tempo:.4f}",
+                        str(tmp_wav),
+                    ],
+                    deps.media.ffmpeg_timeout_s,
+                )
+                tmp_wav.replace(wav_path)
+                log.info(
+                    "TTS sped up to fit source window",
+                    extra={
+                        "context": {
+                            "short": short["id"],
+                            "tts_dur_s": round(tts_dur_s, 2),
+                            "max_tts_s": round(max_tts_s, 2),
+                            "atempo": round(tempo, 4),
+                        }
+                    },
+                )
+            finally:
+                tmp_wav.unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 — non-fatal fallback; keep original wav
+        log.warning(
+            "TTS atempo fit skipped",
+            extra={"context": {"short": short["id"], "error": str(exc)[:200]}},
+        )
 
     checksum = sha256_file(wav_path)
     deps.artifacts.record(

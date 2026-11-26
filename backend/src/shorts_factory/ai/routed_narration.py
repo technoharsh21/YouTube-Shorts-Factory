@@ -249,11 +249,12 @@ def generate_narration_routed(
             min_words = min_word_budget(candidate, words_per_minute)
             target_words = target_word_budget(candidate, words_per_minute)
             if total_words < min_words:
+                deficit = min_words - total_words
                 errors.append(
                     f"narration too short: {total_words} words is too brief for a "
                     f"{candidate.duration_s:.1f}s video (minimum {min_words} words, "
-                    f"target {target_words} words) — expand the narrative commentary "
-                    "across more segments to cover the full duration"
+                    f"target {target_words} words) — add at least {deficit} more words "
+                    "across the commentary/context segments to cover the full duration"
                 )
             if collected.segments:
                 last_seg = collected.segments[-1]

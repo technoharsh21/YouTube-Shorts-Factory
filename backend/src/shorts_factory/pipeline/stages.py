@@ -448,7 +448,7 @@ def handle_transcribe(
         try:
             srt_data = _read_track_as_srt(deps, src_file, track)
             info_lang = track.language or (
-                deps.settings.whisper_language or "en")
+                deps.settings.transcription_language or "en")
             duration_s = src.duration_s
             if duration_s is None:
                 duration_s = deps.media.probe(src_file).duration_s
