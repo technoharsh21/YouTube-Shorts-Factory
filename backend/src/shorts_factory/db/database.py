@@ -804,11 +804,46 @@ def _build_migrations() -> dict[int, str]:
     DROP TABLE IF EXISTS offline_job;
     DROP TABLE IF EXISTS external_job;
     """,
+    22: """
+    CREATE TABLE core_batches (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        source_ids_json TEXT NOT NULL,
+        run_ids_json TEXT NOT NULL DEFAULT '[]',
+        label TEXT NOT NULL DEFAULT 'CORE :',
+        language TEXT NOT NULL DEFAULT 'hi',
+        moments_per_short INTEGER NOT NULL DEFAULT 5,
+        style_json TEXT NOT NULL DEFAULT '{}',
+        timeline_cuts_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'running',
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX ix_core_batches_project ON core_batches(project_id);
+
+    CREATE TABLE core_batch_pool (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL REFERENCES core_batches(id) ON DELETE CASCADE,
+        candidate_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        start_s REAL NOT NULL,
+        end_s REAL NOT NULL,
+        score REAL NOT NULL,
+        compilation_id TEXT REFERENCES core_compilations(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(batch_id, candidate_id)
+    );
+    CREATE INDEX ix_core_batch_pool_unused ON core_batch_pool(batch_id, compilation_id);
+
+    ALTER TABLE core_compilations ADD COLUMN batch_id TEXT REFERENCES core_batches(id) ON DELETE SET NULL;
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 21  # Drop unused offline_job and external_job tables
+LATEST_SCHEMA_VERSION = 22  # Batch Core factory & moments pool
 
 
 

@@ -20,7 +20,7 @@ from ..review.model import initial_review
 from ..storage.layout import StorageLayout
 from .service import CoreRepository
 from .style import CoreStyle
-from .voice import convert_core_moment
+from .voice import convert_core_moment, dub_core_moment
 
 log = get_logger("core.worker")
 
@@ -51,6 +51,7 @@ class CoreRunner(PipelineRunner):
             if queue.is_cancelled(job.id):
                 raise JobCancelledError("render cancelled")
             moments = []
+            moment_texts: list[str] = []
             for item in compilation["moments"]:
                 candidate = CandidateRepository(self.db).get(item["candidate_id"])
                 if not candidate or candidate.run_id not in compilation["run_ids"]:
@@ -61,10 +62,14 @@ class CoreRunner(PipelineRunner):
                 moments.append(CoreMoment(
                     Path(source.storage_path), item["start_s"], item["end_s"]
                 ))
+                moment_texts.append(candidate.text or "")
             path.parent.mkdir(parents=True, exist_ok=True)
             cue = self.storage.media_root / "transitions" / "core-buzz.wav"
             logo = (Path(self.settings.branding_dir) / "logo.png") if self.settings else None
             style = CoreStyle.model_validate(compilation["style"])
+            short = shorts.get(short_id)
+            assert short is not None
+            source_language = (short.get("requirements") or {}).get("language", "en")
             self.storage.temp_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="ssf-core-", dir=self.storage.temp_dir) as tmp:
                 if style.voice == "caleb":
@@ -84,6 +89,28 @@ class CoreRunner(PipelineRunner):
                             moment.source, moment.start_s, moment.end_s, audio,
                         ))
                     moments = converted_moments
+                elif style.voice == "dub":
+                    if self.settings is None:
+                        raise ValueError("Core voice settings are unavailable")
+                    dubbed_moments = []
+                    for index, moment in enumerate(moments):
+                        if queue.is_cancelled(job.id):
+                            raise JobCancelledError("render cancelled")
+                        audio = Path(tmp) / f"moment-{index}.wav"
+                        dub_core_moment(
+                            self.media,
+                            moment,
+                            audio,
+                            transcript_text=moment_texts[index],
+                            source_language=source_language,
+                            output_language=style.output_language,
+                            tts_voice=style.tts_voice,
+                            settings=self.settings,
+                        )
+                        dubbed_moments.append(CoreMoment(
+                            moment.source, moment.start_s, moment.end_s, audio,
+                        ))
+                    moments = dubbed_moments
                 render_core(
                     self.media, moments, compilation["label"], path,
                     cue_path=cue if cue.is_file() else None,
@@ -94,8 +121,6 @@ class CoreRunner(PipelineRunner):
             info = self.media.probe(path)
             if not info.video or not info.audio or not info.duration_s:
                 raise ValueError("rendered output is invalid")
-            short = shorts.get(short_id)
-            assert short is not None
             shorts.set_stage_output(
                 short_id, output_path=str(path),
                 meta={"core_compilation_id": compilation_id,

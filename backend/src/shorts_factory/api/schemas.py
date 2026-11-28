@@ -15,6 +15,11 @@ from ..youtube.model import PrivacyStatus
 
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    project_type: Literal["shorts", "core"] | None = None
+
+
+class ProjectSetType(BaseModel):
+    project_type: Literal["shorts", "core"]
 
 
 class ProjectRename(BaseModel):
@@ -25,6 +30,7 @@ class ProjectResponse(BaseModel):
     id: str
     name: str
     status: str
+    project_type: str = "shorts"
     settings: dict[str, Any]
     created_at: datetime
     updated_at: datetime
@@ -39,6 +45,7 @@ class ProjectSummary(BaseModel):
     id: str
     name: str
     status: str
+    project_type: str = "shorts"
     source_count: int = 0
     short_total: int = 0
     short_completed: int = 0

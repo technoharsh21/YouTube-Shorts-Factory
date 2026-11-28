@@ -36,7 +36,7 @@ def test_converted_core_moment_uses_converted_audio_input(tmp_path: Path) -> Non
     assert str(audio) in media.args
     assert "[1:a]asetpts=PTS-STARTPTS" in filters
     assert "[0:a]asetpts=PTS-STARTPTS" not in filters
-    assert CoreStyle().voice == "caleb"
+    assert CoreStyle().voice == "original"
 
 
 def test_original_audio_option_keeps_source_audio(tmp_path: Path) -> None:
