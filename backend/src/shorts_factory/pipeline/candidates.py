@@ -424,7 +424,14 @@ def handle_generate(
         if visual_change is not None:
             sig.motion_score = visual_change
             sig.visual_interest = visual_change
-        pre_reason = None if visual_change is not None else signals.prefilter(sig, req)
+        if idx in discovered and req.narration_preference == "original_audio":
+            pre_reason = (
+                "duration_fit_zero: window cannot satisfy requested duration"
+                if sig.duration_fit is not None and sig.duration_fit <= 0.0
+                else None
+            )
+        else:
+            pre_reason = None if visual_change is not None else signals.prefilter(sig, req)
         cand = _build_candidate(w, idx, run_id, run["project_id"],
                                 run["source_id"], run["source_sha256"],
                                 analysis_versions, wcfg)
@@ -443,6 +450,7 @@ def handle_generate(
                 "content_type_scores": moment.content_type_scores,
                 "type_evidence": moment.type_evidence,
                 "evaluation_input": "audio_and_transcript", "discovery": "gemini_audio",
+                "discovery_rank": idx + 1,
                 "audio_scope": cand.generation_config.get("audio_scope"),
             }, cand.text)
             cand.status = "evaluated"

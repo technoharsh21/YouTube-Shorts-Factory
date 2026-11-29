@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..config import Settings
+from ..core.batch import CoreBatchRepository, sync_batch
 from ..core.service import CoreRepository
 from ..core.style import CoreStyle
 from ..db.database import Database
@@ -49,6 +50,16 @@ class CoreEdit(BaseModel):
     style: CoreStyle = Field(default_factory=CoreStyle)
 
 
+class CoreBatchCreate(BaseModel):
+    project_id: str
+    source_ids: list[str] = Field(min_length=1, max_length=500)
+    label: str = Field(default="CORE :", min_length=1, max_length=100)
+    language: str = Field(default="hi", min_length=2, max_length=10)
+    moments_per_short: int = Field(default=5, ge=1, le=20)
+    style: CoreStyle = Field(default_factory=CoreStyle)
+    timeline_cuts: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+
+
 def _check_logo(style: CoreStyle) -> None:
     if style.logo_enabled and (
         _settings is None or not (Path(_settings.branding_dir) / "logo.png").is_file()
@@ -68,6 +79,42 @@ def _get(compilation_id: str) -> dict[str, Any]:
 def list_core(project_id: str) -> list[dict[str, Any]]:
     assert _db is not None
     return CoreRepository(_db).list_for_project(project_id)
+
+
+@router.get("/batches/project/{project_id}")
+def list_core_batches(project_id: str) -> list[dict[str, Any]]:
+    assert _db is not None
+    return CoreBatchRepository(_db).list_for_project(project_id)
+
+
+@router.post("/batches", status_code=201)
+def create_core_batch(body: CoreBatchCreate) -> dict[str, Any]:
+    assert _db is not None and _queue is not None
+    if not body.label.strip() or "\n" in body.label or "\r" in body.label:
+        raise HTTPException(422, "label must be one nonempty line")
+    _check_logo(body.style)
+    try:
+        batch = CoreBatchRepository(_db).create(
+            body.project_id,
+            body.source_ids,
+            body.label,
+            body.language,
+            body.moments_per_short,
+            body.style,
+            body.timeline_cuts,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return sync_batch(_db, _queue, batch["id"]) or batch
+
+
+@router.get("/batches/{batch_id}")
+def get_core_batch(batch_id: str) -> dict[str, Any]:
+    assert _db is not None
+    batch = CoreBatchRepository(_db).get(batch_id)
+    if batch is None:
+        raise HTTPException(404, "batch not found")
+    return batch
 
 
 @router.post("/", status_code=201)
@@ -119,8 +166,8 @@ def edit_core(compilation_id: str, body: CoreEdit) -> dict[str, Any]:
                     or not math.isfinite(moment.start_s) or moment.end_s <= moment.start_s
                     or moment.end_s > src.duration_s + 0.01):
                 raise HTTPException(422, "moment boundaries must fit within the source")
-            if moment.end_s - moment.start_s > 15:
-                raise HTTPException(422, "each moment must be 15 seconds or less")
+            if moment.end_s - moment.start_s > 10:
+                raise HTTPException(422, "each moment must be 10 seconds or less")
             if (moment.start_s < max(0, cand.start_s - 5)
                     or moment.end_s > cand.end_s + 5
                     or moment.start_s >= cand.end_s or moment.end_s <= cand.start_s):
@@ -170,10 +217,17 @@ def start_render(compilation_id: str) -> dict[str, Any]:
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
         CoreRepository(_db).set_state(compilation_id, "rendering", short_id=short["id"])
+        style = CoreStyle.model_validate(compilation["style"])
+        needs_ai_step = (
+            ((style.bgm_track or "").strip().lower() == "auto" and style.bgm_volume > 0.0)
+            or style.ai_label
+        )
+        job_type = "core.bgm" if needs_ai_step else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if needs_ai_step else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=first.source_id,
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
     return _get(compilation_id)
 
@@ -191,10 +245,14 @@ def retry_render(compilation_id: str) -> dict[str, Any]:
         ShortRepository(_db).set_status(short["id"], "pending")
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
+        steps = CoreRepository(_db).steps(short["id"])
+        retry_bgm = steps.get("core.bgm", {}).get("status") in ("failed", "cancelled")
+        job_type = "core.bgm" if retry_bgm else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if retry_bgm else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=short["source_id"],
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
         CoreRepository(_db).set_state(compilation_id, "rendering")
     return _get(compilation_id)
@@ -215,10 +273,14 @@ def rerender_core(compilation_id: str) -> dict[str, Any]:
         short = shorts.create_version(old)
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
+        steps = CoreRepository(_db).steps(short["id"])
+        retry_bgm = steps.get("core.bgm", {}).get("status") in ("failed", "cancelled")
+        job_type = "core.bgm" if retry_bgm else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if retry_bgm else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=short["source_id"],
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
         CoreRepository(_db).set_state(compilation_id, "rendering", short_id=short["id"])
     return _get(compilation_id)

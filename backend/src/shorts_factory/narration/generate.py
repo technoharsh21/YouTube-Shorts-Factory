@@ -65,6 +65,16 @@ def editorial_guidance(requirements: ShortRequirements) -> str:
             guidance += " This is the FINAL PART: deliver closure; do not promise another part."
         else:
             guidance += " Bridge to the next part only when its supplied excerpt supports it."
+    if requirements.language.startswith("hi") and (requirements.tone or "").lower() not in (
+        "hinglish",
+        "hinglish_funny",
+    ):
+        guidance += (
+            " STRICT PURE HINDI RULE: Write 100% in natural Hindi using Devanagari script (हिन्दी) only. "
+            "Do NOT mix English words, Hinglish slang, or Latin letters (A-Z, a-z). "
+            "Transliterate all character names, gadgets, and proper nouns into Devanagari "
+            "(e.g. 'रिक', 'मॉर्टी'), and use natural Hindi words instead of English loanwords."
+        )
     return guidance
 
 
@@ -195,6 +205,34 @@ def recommended_segment_count(duration_s: float) -> str:
     return "10 to 13 segments (each 22-28 words)"
 
 
+def retry_feedback_prompt(
+    last_errors: list[str],
+    previous_draft: NarrationResponse | None = None,
+) -> str:
+    """Format validation feedback (and previous draft when available) for a retry attempt."""
+    if not last_errors:
+        return ""
+    msg = (
+        "\n\nYour previous response FAILED validation:\n- "
+        + "\n- ".join(last_errors[:10])
+    )
+    if previous_draft is not None and previous_draft.segments:
+        msg += (
+            "\n\nYour previous draft was:\n"
+            + previous_draft.model_dump_json()
+            + "\nExpand or adjust that draft to fix every issue above, "
+            "and respond with ONLY the updated JSON object."
+        )
+    else:
+        msg += "\nFix every issue and respond with ONLY the JSON object."
+    if any("narration too short" in e.lower() for e in last_errors):
+        msg += (
+            " It is OKAY to add extra commentary, context, setup, and reactions "
+            "across the segments — prioritize meeting the minimum word count over brevity."
+        )
+    return msg
+
+
 def _build_payload(
     candidate: Candidate,
     requirements: ShortRequirements,
@@ -262,6 +300,7 @@ def generate_narration(
     segment_gap_s: float = 0.3,
     prompt: PromptSpec | None = None,
     visual_scenes: list[dict[str, Any]] | None = None,
+    initial_errors: list[str] | None = None,
 ) -> NarrationOutcome:
     """Generate, validate and normalize one narration script (untimed).
 
@@ -347,13 +386,8 @@ def generate_narration(
         elif tone_lower in (
             "hinglish_funny",
             "hinglish",
-            "hindi_funny",
-            "desi_funny",
-        ) or (
-            requirements.language.startswith("hi")
-            and tone_lower in ("funny", "comedy", "roast", "viral_hook", "viral", "hook_optimized")
         ):
-            # Hinglish Funny: Hindi+English mix for Indian audiences
+            # Explicit Hinglish Funny: Hindi+English mix for Indian audiences
             prompt = load_prompt(HINGLISH_FUNNY_PROMPT_PATH)
             if words_per_minute == 150.0:
                 words_per_minute = 140.0
@@ -405,22 +439,19 @@ def generate_narration(
     )
 
     outcome = NarrationOutcome()
-    last_errors: list[str] = []
+    last_errors: list[str] = [e for e in (initial_errors or []) if e]
+    is_short_retry = any("narration too short" in e.lower() for e in last_errors)
+    last_draft: NarrationResponse | None = None
     collected: NarrationResponse | None = None
 
     for attempt in range(1, max_retries + 2):
-        user = base_user
-        if last_errors:
-            user += (
-                "\n\nYour previous response FAILED validation:\n- "
-                + "\n- ".join(last_errors[:10])
-                + "\nFix every issue and respond with ONLY the JSON object."
-            )
+        user = base_user + retry_feedback_prompt(last_errors, last_draft)
         outcome.attempts = attempt
         try:
             raw = provider.complete(system, user)
         except ProviderError as exc:
             last_errors = [f"provider error: {exc}"]
+            last_draft = None
             log.warning(
                 "narration provider call failed", extra={"attempt": attempt, "error": str(exc)}
             )
@@ -431,6 +462,7 @@ def generate_narration(
             collected = NarrationResponse.model_validate(obj)
         except (ValueError, TypeError) as exc:
             last_errors = [f"output invalid: {exc}"]
+            last_draft = None
             continue
 
         errors: list[str] = []
@@ -453,8 +485,12 @@ def generate_narration(
                 f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
                 "keeping only the strongest lines"
             )
-        min_words = min_word_budget(candidate, words_per_minute)
         target_words = target_word_budget(candidate, words_per_minute)
+        min_words = (
+            max(10, math.floor(target_words * 0.60))
+            if is_short_retry
+            else min_word_budget(candidate, words_per_minute)
+        )
         if total_words < min_words:
             deficit = min_words - total_words
             errors.append(
@@ -482,6 +518,7 @@ def generate_narration(
                     f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
                 )
         last_errors = errors
+        last_draft = collected if errors else None
         if not errors:
             break
 

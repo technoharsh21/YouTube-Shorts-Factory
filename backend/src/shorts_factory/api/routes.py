@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -13,7 +14,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .. import review as review_svc
@@ -73,6 +74,7 @@ from .schemas import (
     ProjectListResponse,
     ProjectRename,
     ProjectResponse,
+    ProjectSetType,
     ProjectSummary,
     PublishableResponse,
     QueueStatusResponse,
@@ -165,6 +167,15 @@ def health() -> HealthResponse:
 _projects = APIRouter(prefix="/projects", tags=["projects"])
 
 
+def _resolved_project_type(p: Project) -> str:
+    settings = p.settings or {}
+    if settings.get("project_type") in ("core", "shorts"):
+        return str(settings["project_type"])
+    if settings.get("project_type_pending"):
+        return ""
+    return "shorts"
+
+
 def _project_response(p: Project) -> ProjectResponse:
     """ProjectResponse for a project.
 
@@ -176,6 +187,7 @@ def _project_response(p: Project) -> ProjectResponse:
         id=p.id,
         name=p.name,
         status=p.status,
+        project_type=_resolved_project_type(p),
         settings=p.settings,
         created_at=p.created_at,
         updated_at=p.updated_at,
@@ -193,6 +205,7 @@ def _project_summary(p: Project, repo: ProjectRepository) -> ProjectSummary:
         id=p.id,
         name=p.name,
         status=p.status,
+        project_type=_resolved_project_type(p),
         source_count=repo.source_count(p.id),
         short_total=sum(sc.values()),
         short_completed=completed,
@@ -209,7 +222,16 @@ def create_project(body: ProjectCreate) -> ProjectResponse:
     assert _db is not None and _storage is not None
     repo = ProjectRepository(_db)
     try:
-        created = repo.create(body.name, storage_path="")
+        init_settings: dict[str, Any] = (
+            {"project_type": body.project_type}
+            if body.project_type in ("core", "shorts")
+            else {"project_type_pending": True}
+        )
+        created = repo.create(
+            body.name,
+            storage_path="",
+            settings=init_settings,
+        )
         paths = _storage.create_project_layout(created.id)
         with _db.connect() as conn:
             conn.execute(
@@ -254,6 +276,29 @@ def get_project(project_id: str) -> ProjectResponse:
     if proj is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
     return _project_response(proj)
+
+
+@_projects.patch("/{project_id}/type", response_model=ProjectResponse)
+def set_project_type(project_id: str, body: ProjectSetType) -> ProjectResponse:
+    assert _db is not None
+    repo = ProjectRepository(_db)
+    proj = repo.get(project_id)
+    if proj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    current = (proj.settings or {}).get("project_type")
+    if current in ("core", "shorts"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="project type is already locked")
+    next_settings = dict(proj.settings or {})
+    next_settings.pop("project_type_pending", None)
+    next_settings["project_type"] = body.project_type
+    with _db.connect() as conn:
+        conn.execute(
+            "UPDATE projects SET settings_json=? WHERE id=?",
+            (json.dumps(next_settings), project_id),
+        )
+    updated = repo.get(project_id)
+    assert updated is not None
+    return _project_response(updated)
 
 
 @_projects.patch("/{project_id}", response_model=ProjectResponse)
@@ -1727,32 +1772,36 @@ def _create_hindi_companion(
     companion_config_data = (
         (orig_config or GenerationConfig()).model_dump(mode="json", exclude_none=True)
     )
+    # For episode recap, min/max duration must be None — duration is
+    # controlled by target_duration_s
+    is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
+    orig_tone = (companion_config_data.get("tone") or "").strip().lower()
+    if is_recap:
+        hindi_tone = "recap"
+    elif orig_tone and orig_tone not in ("hinglish", "hinglish_funny"):
+        hindi_tone = companion_config_data["tone"]
+    else:
+        hindi_tone = "viral_hook"
+
     # Override for Hindi companion:
     companion_config_data.update({
         "output_language": "hi",
         "narration_voice": best_hi_voice.id,
-        # Use hinglish_funny tone for the fun/spicy energy, but override custom_instruction
-        # to enforce 100% Devanagari — no English words allowed.
-        "tone": "hinglish_funny",
+        "tone": hindi_tone,
         "bilingual_metadata": True,
         # Prevent infinite companion-of-companion recursion:
         "generate_hindi_companion": False,
-        # Force pure Hindi Devanagari output — overrides the prompt's default 70/30 mix.
-        # Any English-specific instruction from the original short is cleared here.
+        # Enforce pure Hindi Devanagari output (no English words or Latin script).
         "custom_instruction": (
-            "ZAROORI OVERRIDE: Sirf aur sirf shuddh Hindi Devanagari mein likho — "
-            "ek bhi English word nahi: 'bro', 'literally', 'seriously' bhi nahi. "
-            "Har shabd valid Hindi Devanagari hona chahiye. "
-            "Funny, spicy, energetic roast style rakho — bas poori tarah Hindi mein."
+            "केवल शुद्ध और स्वाभाविक हिन्दी (देवनागरी लिपि) में लिखें। "
+            "किसी भी अंग्रेज़ी शब्द या लैटिन अक्षर (A-Z) का प्रयोग न करें — "
+            "पात्रों के नाम भी देवनागरी में लिखें (जैसे रिक, मॉर्टी)।"
         ),
     })
     # Remove narration_preference override if it was original_audio (would silence Hindi too).
     if companion_config_data.get("narration_preference") == "original_audio":
         companion_config_data.pop("narration_preference", None)
 
-    # For episode recap, min/max duration must be None — duration is
-    # controlled by target_duration_s
-    is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
     if is_recap:
         companion_config_data["min_duration_s"] = None
         companion_config_data["max_duration_s"] = None
@@ -2395,6 +2444,9 @@ def retry_short_endpoint(short_id: str) -> ShortStartResponse:
             detail=f"short is {short['status']!r}; only failed shorts can be retried",
         )
     repo = ShortRepository(_db)
+    prev_error = short.get("error")
+    if prev_error:
+        repo.set_stage_output(short_id, meta={"last_retry_error": prev_error})
     # Explicit retry re-entry: SHORT_TRANSITIONS allows failed → pending.
     reset = repo.set_status(short_id, "pending")
     try:
@@ -2479,6 +2531,86 @@ def short_media_thumbnail(short_id: str, download: bool = False) -> FileResponse
         "image/jpeg",
         download_name=f"short-{short_id}-thumbnail.jpg" if download else None,
     )
+
+
+_SRT_TIMESTAMP_RE = re.compile(r"(\d{2}:\d{2}:\d{2}),(\d{3})")
+
+
+def _srt_to_vtt(srt_text: str) -> str:
+    """Convert SRT subtitle text to WebVTT for HTML5 <video><track> preview."""
+    normalized = srt_text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    body = _SRT_TIMESTAMP_RE.sub(r"\1.\2", normalized)
+    return f"WEBVTT\n\n{body}"
+
+
+class SubtitleContentUpdate(BaseModel):
+    srt: str = Field(min_length=1)
+
+
+@_shorts.get("/{short_id}/media/subtitles")
+def short_media_subtitles(
+    short_id: str,
+    download: bool = False,
+    format: Literal["srt", "vtt"] = "srt",
+) -> Response:
+    """The SRT subtitle sidecar for download or WebVTT preview."""
+    short = _load_short(short_id)
+    captions = (short.get("meta") or {}).get("captions") or {}
+    srt_path = captions.get("srt_path") if isinstance(captions, dict) else None
+    if format == "vtt":
+        assert _storage is not None
+        if not srt_path:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="no subtitle file recorded"
+            )
+        media_root = _storage.media_root.resolve()
+        resolved = Path(srt_path).resolve()
+        if not resolved.is_relative_to(media_root) or not resolved.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="subtitle file not found"
+            )
+        vtt_text = _srt_to_vtt(resolved.read_text(encoding="utf-8"))
+        return Response(content=vtt_text, media_type="text/vtt; charset=utf-8")
+    return _media_file(
+        short,
+        srt_path,
+        "application/x-subrip; charset=utf-8",
+        download_name=f"short-{short_id}.srt" if download else None,
+    )
+
+
+@_shorts.put("/{short_id}/media/subtitles")
+def update_short_subtitles(short_id: str, body: SubtitleContentUpdate) -> dict[str, Any]:
+    """Manually save or upload an SRT subtitle file for a short."""
+    assert _db is not None and _storage is not None
+    short = _load_short(short_id)
+    cleaned = body.srt.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="SRT content cannot be empty",
+        )
+    renders_dir = _storage.project_paths(short["project_id"]).renders
+    renders_dir.mkdir(parents=True, exist_ok=True)
+    target = renders_dir / f"{short_id}.manual.srt"
+    target.write_text(f"{cleaned}\n", encoding="utf-8", newline="\n")
+
+    existing_caps = (short.get("meta") or {}).get("captions")
+    caps_meta = dict(existing_caps) if isinstance(existing_caps, dict) else {}
+    caps_meta.update(
+        {
+            "enabled": True,
+            "source": caps_meta.get("source") or "manual",
+            "srt_path": str(target),
+            "manual": True,
+        }
+    )
+    ShortRepository(_db).set_stage_output(short_id, meta={"captions": caps_meta})
+    return {
+        "short_id": short_id,
+        "srt_path": str(target),
+        "subtitle_url": f"/shorts/{short_id}/media/subtitles",
+    }
 
 
 # Wire sub-routers into main

@@ -106,7 +106,9 @@ class Candidate(BaseModel):
 
     @model_validator(mode="after")
     def _check(self) -> Candidate:
-        if self.generation_method != "visual_window" and not self.transcript_segment_ids:
+        if (self.generation_method != "visual_window"
+                and self.generation_config.get("proposal") != "gemini_audio"
+                and not self.transcript_segment_ids):
             raise ValueError("transcript candidates require at least one transcript segment")
         if self.status not in VALID_CANDIDATE_STATUSES:
             raise ValueError(f"invalid status {self.status!r}")

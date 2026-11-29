@@ -19,6 +19,7 @@ type ProjectSummary = {
   id: string;
   name: string;
   status: string;
+  project_type?: string;
   source_count: number;
   short_total: number;
   short_completed: number;
@@ -36,6 +37,7 @@ export default function ProjectsPage() {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [sort, setSort] = useState<SortKey>('updated');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'core' | 'shorts'>('all');
   const [name, setName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(
@@ -61,7 +63,10 @@ export default function ProjectsPage() {
     `/projects/summary?${params.toString()}`,
   );
 
-  const projects = data?.projects ?? [];
+  const projects = (data?.projects ?? []).filter((p) => {
+    if (typeFilter === 'all') return true;
+    return (p.project_type || 'shorts') === typeFilter;
+  });
 
   async function create() {
     if (creatingRef.current || !name.trim()) return;
@@ -73,7 +78,7 @@ export default function ProjectsPage() {
         method: 'POST', json: { name: name.trim() },
       });
       setName('');
-      router.push(`/projects/${encodeURIComponent(project.id)}/create`);
+      router.push(`/projects/${encodeURIComponent(project.id)}`);
     } catch (e) {
       setCreateError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -153,11 +158,11 @@ export default function ProjectsPage() {
               aria-describedby="project-name-hint"
             />
             <div className="hint" id="project-name-hint">
-              You can rename it later and add more videos.
+              You can rename it later and choose the video mode next.
             </div>
           </div>
           <button type="submit" disabled={!name.trim() || creating}>
-            {creating ? 'Creating project…' : 'Create project and add video →'}
+            {creating ? 'Creating project…' : 'Create project →'}
           </button>
           {createError ? <div className="projects-form-error"><ErrorState error={{ message: createError }} /></div> : null}
         </form>
@@ -178,6 +183,15 @@ export default function ProjectsPage() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          <select
+            aria-label="Filter by project type"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as 'all' | 'core' | 'shorts')}
+          >
+            <option value="all">All types</option>
+            <option value="core">Core Compilation</option>
+            <option value="shorts">Shorts / Recap</option>
+          </select>
           <select
             aria-label="Sort projects"
             value={sort}
@@ -251,11 +265,28 @@ export default function ProjectsPage() {
                           </form>
                         ) : (
                           <>
-                            <h3>
-                              <Link href={`/projects/${p.id}`}>
-                                {p.name}
-                              </Link>
-                            </h3>
+                            <div className="projects-card-title-row">
+                              <h3>
+                                <Link href={`/projects/${p.id}`}>
+                                  {p.name}
+                                </Link>
+                              </h3>
+                              <span
+                                className={`projects-type-pill ${
+                                  p.project_type === 'core'
+                                    ? 'core'
+                                    : p.project_type === ''
+                                    ? 'pending'
+                                    : 'shorts'
+                                }`}
+                              >
+                                {p.project_type === 'core'
+                                  ? 'Core'
+                                  : p.project_type === ''
+                                  ? 'Choose Type'
+                                  : 'Shorts / Recap'}
+                              </span>
+                            </div>
                             <p className="muted projects-updated">
                               Updated {fmtAgo(p.updated_at)}
                             </p>
@@ -292,7 +323,11 @@ export default function ProjectsPage() {
 
                     <div className="projects-card-actions">
                       <Link className="btn" href={`/projects/${p.id}`}>
-                        Open project
+                        {p.project_type === 'core'
+                          ? 'Open Core Project →'
+                          : p.project_type === ''
+                          ? 'Choose Type →'
+                          : 'Open Shorts Workspace →'}
                       </Link>
                       <button
                         type="button"

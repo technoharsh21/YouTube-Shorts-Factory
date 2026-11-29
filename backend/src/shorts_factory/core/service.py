@@ -40,7 +40,7 @@ class CoreRepository:
             rows = conn.execute(
                 "SELECT type, status, error FROM jobs "
                 "WHERE json_extract(input_json, '$.short_id')=? "
-                "AND type IN ('core.render', 'thumbnail', 'metadata') ORDER BY created_at, id",
+                "AND type IN ('core.bgm', 'core.render', 'thumbnail', 'metadata') ORDER BY created_at, id",
                 (short_id,),
             ).fetchall()
         return {row["type"]: {"status": row["status"], "error": row["error"]}
@@ -87,9 +87,23 @@ class CoreRepository:
                 evaluation = candidate.ai_evaluation or {}
                 if candidate.status not in ("ranked", "selected") or not evaluation:
                     continue
-                funny = (evaluation.get("content_type_scores") or {}).get("funny", 0)
-                if funny < 0.7 or candidate.duration_s > 12:
+                scores = evaluation.get("content_type_scores") or {}
+                funny = float(scores.get("funny") or 0.0)
+                is_ai_discovered = evaluation.get("discovery") == "gemini_audio"
+                if candidate.duration_s > 10:
                     continue
+                if is_ai_discovered:
+                    hook = float(evaluation.get("hook_strength") or 0.0)
+                    ctx = float(evaluation.get("context_completeness") or 0.0)
+                    if funny < 0.70 or ctx < 0.60:
+                        continue
+                    score = round(0.55 * funny + 0.25 * ctx + 0.20 * hook, 4)
+                    rank_hint = int(evaluation.get("discovery_rank") or 9999)
+                else:
+                    if funny < 0.7:
+                        continue
+                    score = funny
+                    rank_hint = 9999
                 src = sources.get(candidate.source_id)
                 suggestions.append({
                     "candidate_id": candidate.candidate_id,
@@ -100,9 +114,16 @@ class CoreRepository:
                     "duration_s": candidate.duration_s,
                     "text": candidate.text,
                     "reason": evaluation.get("reasoning", ""),
-                    "score": funny,
+                    "score": score,
+                    "_rank_hint": rank_hint,
                 })
-        return sorted(suggestions, key=lambda c: (-c["score"], c["source_id"], c["start_s"]))
+        ordered = sorted(
+            suggestions,
+            key=lambda c: (-c["score"], c["_rank_hint"], c["source_id"], c["start_s"]),
+        )
+        for item in ordered:
+            item.pop("_rank_hint", None)
+        return ordered
 
     def save(
         self, compilation_id: str, moments: list[dict[str, Any]], label: str,
@@ -121,6 +142,28 @@ class CoreRepository:
                 "UPDATE core_compilations SET style_json=?, updated_at=? "
                 "WHERE id=? AND status IN ('draft', 'completed')",
                 (style.model_dump_json(), _now(), compilation_id),
+            )
+
+    def save_ai_selections(
+        self, compilation_id: str, *, style: CoreStyle | None = None, label: str | None = None,
+    ) -> None:
+        updates: list[str] = []
+        params: list[Any] = []
+        if style is not None:
+            updates.append("style_json=?")
+            params.append(style.model_dump_json())
+        if label is not None:
+            updates.append("label=?")
+            params.append(label)
+        if not updates:
+            return
+        updates.append("updated_at=?")
+        params.extend([_now(), compilation_id])
+        with self.db.connect() as conn:
+            conn.execute(
+                f"UPDATE core_compilations SET {', '.join(updates)} "
+                "WHERE id=? AND status IN ('draft', 'rendering', 'completed')",
+                params,
             )
 
     def set_state(

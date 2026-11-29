@@ -27,6 +27,7 @@ def render_core(
     cue_path: Path | None = None,
     style: CoreStyle | None = None,
     logo_path: Path | None = None,
+    bgm_path: Path | None = None,
 ) -> None:
     """Render moments with a supplied sound (or synthesized buzz) over black separators.
 
@@ -46,12 +47,19 @@ def render_core(
     )}
     cue_index = len(moments) + len(audio_inputs)
     logo_index = cue_index + (1 if cue_path is not None else 0)
+    has_bgm = bgm_path is not None and style.bgm_volume > 0.0
+    bgm_index = logo_index + (1 if style.logo_enabled else 0)
     args: list[str] = ["-y"]
     graphs: list[str] = []
     concat: list[str] = []
     with tempfile.TemporaryDirectory(prefix="ssf-core-") as tmp:
         label_file = Path(tmp) / "label.txt"
         label_file.write_text(label, encoding="utf-8")
+        title_text = " ".join(style.title_text.splitlines()).strip()
+        has_title = bool(style.title_enabled and title_text)
+        title_file = Path(tmp) / "title.txt"
+        if has_title:
+            title_file.write_text(title_text[:100], encoding="utf-8")
         if cue_path is not None:
             cue_info = media.probe(cue_path)
             if cue_info.audio is None or not cue_info.duration_s or cue_info.duration_s < 0.6:
@@ -102,24 +110,36 @@ def render_core(
             graphs.append(
                 f"[base{i}]"
                 f"drawtext=textfile='{label_file}':expansion=none:fontcolor=white:"
-                f"fontsize={int(32 * width / 720)}:borderw=2:bordercolor=black:"
+                f"fontsize={int(style.label_size * width / 720)}:borderw={max(2, int(3 * width / 720))}:bordercolor=black:"
                 rf"x=max(0\,min(w-text_w\,w*{style.label_x / 100:.4f}-text_w/2)):"
                 rf"y=max(0\,min(h-text_h\,h*{style.label_y / 100:.4f}-text_h/2))"
                 f"[text{i}]"
             )
+            cur_v = f"text{i}"
+            if has_title:
+                graphs.append(
+                    f"[{cur_v}]"
+                    f"drawtext=textfile='{title_file}':expansion=none:fontcolor=white:"
+                    f"fontsize={int(style.title_size * width / 720)}:borderw={max(2, int(3 * width / 720))}:bordercolor=black:"
+                    rf"x=max(0\,min(w-text_w\,w*{style.title_x / 100:.4f}-text_w/2)):"
+                    rf"y=max(0\,min(h-text_h\,h*{style.title_y / 100:.4f}-text_h/2))"
+                    f"[title{i}]"
+                )
+                cur_v = f"title{i}"
             if style.logo_enabled:
                 graphs.append(
-                    rf"[text{i}][wm{i}]overlay=x=min(W-w\,W*{style.logo_x / 100:.4f}):"
+                    rf"[{cur_v}][wm{i}]overlay=x=min(W-w\,W*{style.logo_x / 100:.4f}):"
                     rf"y=min(H-h\,H*{style.logo_y / 100:.4f}):"
                     f"shortest=1:format=auto,format=yuv420p[v{i}]"
                 )
             else:
-                graphs.append(f"[text{i}]format=yuv420p[v{i}]")
+                graphs.append(f"[{cur_v}]format=yuv420p[v{i}]")
             # Converted audio is already trimmed to this moment by the Core worker.
             audio_source = audio_inputs.get(i, i)
             graphs.append(
                 f"[{audio_source}:a]asetpts=PTS-STARTPTS,aresample=44100,"
-                f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={duration}[a{i}]"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration={duration},"
+                f"loudnorm=I=-16:TP=-1.5:LRA=11[a{i}]"
             )
             graphs.append(
                 f"color=c=black:s={width}x{height}:r=25:d=0.6,format=yuv420p[bv{i}]"
@@ -153,7 +173,21 @@ def render_core(
                 f"split={len(moments)}"
                 + "".join(f"[wm{i}]" for i in range(len(moments)))
             )
-        graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][a]")
+        if has_bgm:
+            assert bgm_path is not None
+            if media.probe(bgm_path).audio is None:
+                raise ValueError("background music file must contain an audio stream")
+            total_duration = sum(m.end_s - m.start_s + 0.6 for m in moments)
+            args.extend(["-stream_loop", "-1", "-t", f"{total_duration:.3f}", "-i", str(bgm_path)])
+            graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][main_a]")
+            graphs.append(
+                f"[{bgm_index}:a]asetpts=PTS-STARTPTS,aresample=44100,"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={style.bgm_volume:.4f}[bgm_a]"
+            )
+            graphs.append("[main_a][bgm_a]amix=inputs=2:duration=first:normalize=0[a]")
+        else:
+            graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][a]")
         args.extend([
             "-filter_complex", ";".join(graphs), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",

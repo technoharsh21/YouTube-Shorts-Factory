@@ -236,6 +236,9 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
         )
         desc = meta.get("description") or ""
         tags = meta.get("tags") or []
+        captions = meta.get("captions") or {}
+        srt_path = captions.get("srt_path") if isinstance(captions, dict) else None
+        has_subtitles = bool(srt_path and Path(str(srt_path)).is_file())
         items.append(
             {
                 "id": r["id"],
@@ -255,6 +258,8 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
                 "output_path": r["output_path"],
                 "video_url": f"/shorts/{r['id']}/media/video",
                 "thumbnail_url": f"/shorts/{r['id']}/media/thumbnail",
+                "subtitle_url": f"/shorts/{r['id']}/media/subtitles" if has_subtitles else None,
+                "has_subtitles": has_subtitles,
                 "review_status": rev_status or "ready_for_review",
                 "youtube_url": review.get("youtube_url"),
                 "created_at": r["created_at"],

@@ -703,6 +703,9 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             with contextlib.suppress(Exception):
                 router = deps.settings.build_router()
 
+        retry_error = (short.get("meta") or {}).get("last_retry_error")
+        initial_errors = [str(retry_error)] if retry_error else None
+
         audio_path = _artifact_for(short["source_id"], "audio-extract", deps)
         if isinstance(provider, GeminiProvider) and audio_path and audio_path.is_file():
             gemini = provider
@@ -721,6 +724,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
                     visual_scenes=visual_scenes,
+                    initial_errors=initial_errors,
                 )
         elif router is not None:
             from ..ai.routed_narration import generate_narration_routed
@@ -735,6 +739,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
                     visual_scenes=visual_scenes,
+                    initial_errors=initial_errors,
                 )
             except Exception:  # noqa: BLE001
                 # Router failed, fall back to direct generation
@@ -748,6 +753,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                     max_words_per_minute=deps.settings.narration_max_words_per_minute,
                     segment_gap_s=deps.settings.narration_segment_gap_s,
                     visual_scenes=visual_scenes,
+                    initial_errors=initial_errors,
                 )
         else:
             outcome = generate_narration(
@@ -760,6 +766,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                 max_words_per_minute=deps.settings.narration_max_words_per_minute,
                 segment_gap_s=deps.settings.narration_segment_gap_s,
                 visual_scenes=visual_scenes,
+                initial_errors=initial_errors,
             )
         outcome_attempts = outcome.attempts
         if outcome.error or outcome.script is None:
@@ -785,6 +792,7 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
             "model": script.model,
             "prompt_id": getattr(script, "prompt_id", ""),
             "prompt_version": getattr(script, "prompt_version", None),
+            "last_retry_error": None,
         },
     )
     deps.shorts.set_status(short["id"], "narrating")

@@ -13,6 +13,7 @@ import signal
 from typing import Any
 
 from ..config import Settings, get_settings
+from ..core.batch import sync_active_core_batches
 from ..core.worker import CoreRunner
 from ..db.database import Database
 from ..db.repos import (
@@ -60,6 +61,8 @@ class CompositeRunner(PipelineRunner):
         candidate_runner: CandidateRunner | None = None,
         short_runner: ShortRunner | None = None,
         core_runner: CoreRunner | None = None,
+        db: Database | None = None,
+        settings: Settings | None = None,
         on_before_run: Any = None,
     ) -> None:
         self._test = test_runner
@@ -67,6 +70,8 @@ class CompositeRunner(PipelineRunner):
         self._candidates = candidate_runner
         self._shorts = short_runner
         self._core = core_runner
+        self._db = db
+        self._settings = settings
         self._on_before_run = on_before_run
 
     async def run(self, job: Job, queue: JobQueue) -> None:
@@ -74,11 +79,15 @@ class CompositeRunner(PipelineRunner):
             self._on_before_run()
         if job.type in STAGE_ORDER:
             await self._stages.run(job, queue)
+            if self._db is not None:
+                await asyncio.to_thread(sync_active_core_batches, self._db, queue, self._settings)
         elif job.type in CANDIDATE_JOB_TYPES and self._candidates is not None:
             await self._candidates.run(job, queue)
+            if self._db is not None:
+                await asyncio.to_thread(sync_active_core_batches, self._db, queue, self._settings)
         elif job.type in SHORT_JOB_TYPES and self._shorts is not None:
             await self._shorts.run(job, queue)
-        elif job.type == "core.render" and self._core is not None:
+        elif job.type in ("core.bgm", "core.render") and self._core is not None:
             await self._core.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)
@@ -138,6 +147,8 @@ async def amain(settings: Settings) -> None:
             CandidateRunner(candidate_deps),
             ShortRunner(short_deps),
             CoreRunner(db, storage, media, settings),
+            db=db,
+            settings=settings,
             on_before_run=lambda: apply_db_overrides(settings, db),
         )
 

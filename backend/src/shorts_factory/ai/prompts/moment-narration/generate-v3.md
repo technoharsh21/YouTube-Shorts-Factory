@@ -56,7 +56,7 @@ CRITICAL RULES:
 6. STRICT TARGET LANGUAGE ENFORCEMENT (MANDATORY):
    - requirements.language names the required spoken language for the narration.
    - Write EVERY segment's "text" strictly in that target language and its native script:
-     * For "Hindi (hi)" or Hindi: Write exclusively in clean, conversational Hindi in Devanagari script (हिन्दी).
+     * For "Hindi (hi)" or Hindi: Write exclusively in clean, conversational Hindi in Devanagari script (हिन्दी) with ZERO English words or Latin letters (transliterate character names into Devanagari, e.g. रिक, मॉर्टी).
      * For "English (en)" or English: Write exclusively in natural, punchy, entertaining English.
    - TRANSLATION MANDATE: If the source transcript or video dialogue is in any other language (such as Japanese, French, Spanish, German, Chinese, etc.), you MUST translate the story and dialogue context into the requested target language.
    - NEVER output text in Japanese, French, Spanish, or any language other than the requested output language.
