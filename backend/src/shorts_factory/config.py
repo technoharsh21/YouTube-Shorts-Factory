@@ -7,6 +7,7 @@ All settings come from environment variables (prefix ``SSF_``) or a local
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -23,6 +24,13 @@ if TYPE_CHECKING:
     )
 
     from .ai.router import AIRouter
+
+
+def _default_qwen_asr_python() -> Path:
+    base = Path.home() / ".cache" / "youtube-shorts-factory-qwen"
+    if sys.platform == "win32":
+        return base / "Scripts" / "python.exe"
+    return base / "bin" / "python"
 
 
 class Settings(BaseSettings):
@@ -127,7 +135,7 @@ class Settings(BaseSettings):
     ffprobe_timeout_s: float = Field(default=60.0, gt=0)
 
     # Transcription (Qwen3-ASR isolated from app Transformers due to Chatterbox pin)
-    qwen_asr_python: Path = Path.home() / ".cache/youtube-shorts-factory-qwen/bin/python"
+    qwen_asr_python: Path = Field(default_factory=_default_qwen_asr_python)
     qwen_asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     qwen_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
     transcription_language: str = ""  # empty = auto-detect
