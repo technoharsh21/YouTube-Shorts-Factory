@@ -95,6 +95,7 @@ class _QwenBridge:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             bufsize=1,
         )
         return self._process

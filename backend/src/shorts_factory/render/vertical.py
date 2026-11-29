@@ -153,11 +153,13 @@ def escape_filter_path(path: str) -> str:
     """Escape a filesystem path for use inside a filtergraph quoted value.
 
     FFmpeg's filtergraph parser applies two escaping layers; inside single
-    quotes a literal ``'`` must become ``\\'`` and a literal ``\\`` ``\\\\``.
+    quotes a literal ``'`` must become ``\\'``, a literal ``\\`` ``\\\\``,
+    and ``:`` (e.g. Windows drive letters like ``G:``) must become ``\\:``
+    so it is not parsed as an option separator.
     Callers pass plain filesystem paths (never AI text, never raw filter
     strings); this just makes the emitted argument correct for any path.
     """
-    return path.replace("\\", "\\\\").replace("'", "\\'")
+    return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
 def ass_subtitle_filter(ass_path: Path, font_dir: str | None = None) -> str:
