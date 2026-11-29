@@ -166,8 +166,8 @@ def edit_core(compilation_id: str, body: CoreEdit) -> dict[str, Any]:
                     or not math.isfinite(moment.start_s) or moment.end_s <= moment.start_s
                     or moment.end_s > src.duration_s + 0.01):
                 raise HTTPException(422, "moment boundaries must fit within the source")
-            if moment.end_s - moment.start_s > 8:
-                raise HTTPException(422, "each moment must be 8 seconds or less")
+            if moment.end_s - moment.start_s > 10:
+                raise HTTPException(422, "each moment must be 10 seconds or less")
             if (moment.start_s < max(0, cand.start_s - 5)
                     or moment.end_s > cand.end_s + 5
                     or moment.start_s >= cand.end_s or moment.end_s <= cand.start_s):
@@ -217,10 +217,17 @@ def start_render(compilation_id: str) -> dict[str, Any]:
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
         CoreRepository(_db).set_state(compilation_id, "rendering", short_id=short["id"])
+        style = CoreStyle.model_validate(compilation["style"])
+        needs_ai_step = (
+            ((style.bgm_track or "").strip().lower() == "auto" and style.bgm_volume > 0.0)
+            or style.ai_label
+        )
+        job_type = "core.bgm" if needs_ai_step else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if needs_ai_step else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=first.source_id,
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
     return _get(compilation_id)
 
@@ -238,10 +245,14 @@ def retry_render(compilation_id: str) -> dict[str, Any]:
         ShortRepository(_db).set_status(short["id"], "pending")
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
+        steps = CoreRepository(_db).steps(short["id"])
+        retry_bgm = steps.get("core.bgm", {}).get("status") in ("failed", "cancelled")
+        job_type = "core.bgm" if retry_bgm else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if retry_bgm else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=short["source_id"],
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
         CoreRepository(_db).set_state(compilation_id, "rendering")
     return _get(compilation_id)
@@ -262,10 +273,14 @@ def rerender_core(compilation_id: str) -> dict[str, Any]:
         short = shorts.create_version(old)
         with _db.connect() as conn:
             conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
+        steps = CoreRepository(_db).steps(short["id"])
+        retry_bgm = steps.get("core.bgm", {}).get("status") in ("failed", "cancelled")
+        job_type = "core.bgm" if retry_bgm else "core.render"
+        job_key = f"core:{compilation_id}:{'bgm' if retry_bgm else 'render'}"
         _queue.enqueue(
-            "core.render", {"compilation_id": compilation_id, "short_id": short["id"]},
+            job_type, {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=compilation["project_id"], source_id=short["source_id"],
-            idempotency_key=f"core:{compilation_id}:render", max_attempts=2,
+            idempotency_key=job_key, max_attempts=2,
         )
         CoreRepository(_db).set_state(compilation_id, "rendering", short_id=short["id"])
     return _get(compilation_id)

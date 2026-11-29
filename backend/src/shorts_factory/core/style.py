@@ -24,3 +24,6 @@ class CoreStyle(BaseModel):
     logo_y: float = Field(default=8, ge=0, le=100)
     logo_width: float = Field(default=14, ge=2, le=50)
     logo_opacity: float = Field(default=0.6, ge=0.05, le=1)
+    bgm_track: str = Field(default="none", max_length=200)
+    bgm_volume: float = Field(default=0.12, ge=0.0, le=1.0)
+    ai_label: bool = False

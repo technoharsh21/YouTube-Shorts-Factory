@@ -45,7 +45,7 @@ EDITORIAL RULES:
 
 4. STRICT TARGET LANGUAGE ENFORCEMENT:
    - requirements.language determines the voiceover language.
-   - For "hi" or Hindi: Write exclusively in natural, conversational, punchy Hindi in Devanagari script (हिन्दी).
+   - For "hi" or Hindi: Write exclusively in natural, conversational, punchy Hindi in Devanagari script (हिन्दी) with ZERO English words or Latin letters (transliterate character names into Devanagari, e.g. रिक, मॉर्टी).
    - For "en" or English: Write exclusively in natural, gripping English.
    - If the source transcript is in any other language, translate and adapt the narrative fully into the target language.
 

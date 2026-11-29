@@ -87,7 +87,7 @@ class CompositeRunner(PipelineRunner):
                 await asyncio.to_thread(sync_active_core_batches, self._db, queue, self._settings)
         elif job.type in SHORT_JOB_TYPES and self._shorts is not None:
             await self._shorts.run(job, queue)
-        elif job.type == "core.render" and self._core is not None:
+        elif job.type in ("core.bgm", "core.render") and self._core is not None:
             await self._core.run(job, queue)
         elif job.type.startswith("test."):
             await self._test.run(job, queue)

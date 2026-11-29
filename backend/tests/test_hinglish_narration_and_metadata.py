@@ -189,3 +189,209 @@ def test_designed_thumbnail_hero_composition(tmp_path) -> None:
     rendered = cv2.imread(str(out))
     assert rendered is not None
     assert rendered.shape == (1280, 720, 3)
+
+
+def test_pure_hindi_narration_routing_avoids_hinglish() -> None:
+    mock_provider = MagicMock()
+    mock_provider.name = "mock"
+    mock_provider.complete.return_value = json.dumps({
+        "candidate_id": "cand_hi_1",
+        "segments": [
+            {
+                "segment_id": "s1",
+                "role": "hook",
+                "text": "रिक ने एक गलती से पूरी दुनिया को खतरे में डाल दिया और सब कुछ बदल गया।",
+            },
+            {
+                "segment_id": "s2",
+                "role": "commentary",
+                "text": "हालात तेजी से बिगड़ते गए और कोई भी रास्ता नहीं बचा था।",
+            },
+            {
+                "segment_id": "s3",
+                "role": "ending",
+                "text": "आखिरकार मॉर्टी की सूझबूझ से यह बड़ा संकट टल गया और सब बच गए।",
+            },
+        ],
+        "notes": "",
+    })
+
+    cand = Candidate(
+        candidate_id="cand_hi_1",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_1"],
+        text="Sample transcript",
+        created_at=datetime.now(UTC),
+    )
+
+    for tone, expected_prompt in [
+        ("funny", "moment-narration/generate"),
+        ("viral_hook", "moment-narration/viral-hook"),
+        ("recap", "moment-narration/anime-recap"),
+    ]:
+        mock_provider.reset_mock()
+        reqs = ShortRequirements(language="hi", tone=tone)
+        result = generate_narration(cand, reqs, mock_provider)
+        assert result.script is not None
+        assert result.metadata["prompt_id"] == expected_prompt
+        called_system = mock_provider.complete.call_args[0][0]
+        assert "STRICT PURE HINDI RULE" in called_system
+
+
+def test_generate_narration_includes_initial_retry_error_on_first_attempt() -> None:
+    mock_provider = MagicMock()
+    mock_provider.name = "mock"
+    mock_provider.complete.return_value = json.dumps({
+        "candidate_id": "cand_retry_1",
+        "segments": [
+            {
+                "segment_id": "s1",
+                "role": "hook",
+                "text": "Rick made one huge mistake that immediately put the entire room in total danger.",
+            },
+            {
+                "segment_id": "s2",
+                "role": "commentary",
+                "text": "Nobody expected the device to backfire so fast while Morty tried to stop him before everything collapsed.",
+            },
+            {
+                "segment_id": "s3",
+                "role": "ending",
+                "text": "In the end they barely escaped the explosion and learned never to push that button again.",
+            },
+        ],
+        "notes": "",
+    })
+
+    cand = Candidate(
+        candidate_id="cand_retry_1",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_1"],
+        text="Sample transcript",
+        created_at=datetime.now(UTC),
+    )
+    reqs = ShortRequirements(language="en", tone="viral_hook")
+    prev_err = "narration too short: 25 words is too brief for a 20.0s video (minimum 40 words)"
+
+    result = generate_narration(cand, reqs, mock_provider, initial_errors=[prev_err])
+    assert result.script is not None
+    assert result.attempts == 1
+    called_user = mock_provider.complete.call_args[0][1]
+    assert "Your previous response FAILED validation:" in called_user
+    assert prev_err in called_user
+
+
+def test_generate_narration_includes_previous_draft_on_validation_retry() -> None:
+    short_draft = json.dumps({
+        "candidate_id": "cand_retry_2",
+        "segments": [
+            {"segment_id": "s1", "role": "hook", "text": "Too short hook line."},
+            {"segment_id": "s2", "role": "ending", "text": "Too short ending line."},
+        ],
+        "notes": "",
+    })
+    expanded_draft = json.dumps({
+        "candidate_id": "cand_retry_2",
+        "segments": [
+            {
+                "segment_id": "s1",
+                "role": "hook",
+                "text": "Rick made one huge mistake that immediately put the entire room in total danger.",
+            },
+            {
+                "segment_id": "s2",
+                "role": "commentary",
+                "text": "Nobody expected the device to backfire so fast while Morty tried to stop him before everything collapsed.",
+            },
+            {
+                "segment_id": "s3",
+                "role": "ending",
+                "text": "In the end they barely escaped the explosion and learned never to push that button again.",
+            },
+        ],
+        "notes": "",
+    })
+    mock_provider = MagicMock()
+    mock_provider.name = "mock"
+    mock_provider.complete.side_effect = [short_draft, expanded_draft]
+
+    cand = Candidate(
+        candidate_id="cand_retry_2",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=20.0,
+        duration_s=20.0,
+        transcript_segment_ids=["seg_1"],
+        text="Sample transcript",
+        created_at=datetime.now(UTC),
+    )
+    reqs = ShortRequirements(language="en", tone="viral_hook")
+
+    result = generate_narration(cand, reqs, mock_provider)
+    assert result.script is not None
+    assert result.attempts == 2
+    second_call_user = mock_provider.complete.call_args_list[1][0][1]
+    assert "Your previous draft was:" in second_call_user
+    assert "Too short hook line." in second_call_user
+    assert "Expand or adjust that draft" in second_call_user
+
+
+def test_narration_retry_after_too_short_relaxes_floor_and_allows_extra_commentary() -> None:
+    # 43.9s viral_hook clip -> target ~105 words, normal min 89 words (85%), retry min 63 words (60%).
+    # Build a 68-word script: rejected in normal flow, accepted on short-narration retry.
+    segments = [
+        {"segment_id": "s1", "role": "hook", "text": " ".join(["word"] * 22) + "."},
+        {"segment_id": "s2", "role": "commentary", "text": " ".join(["word"] * 24) + "."},
+        {"segment_id": "s3", "role": "ending", "text": " ".join(["word"] * 22) + "."},
+    ]
+    payload = json.dumps({"candidate_id": "cand_floor_1", "segments": segments, "notes": ""})
+    cand = Candidate(
+        candidate_id="cand_floor_1",
+        run_id="run_1",
+        project_id="proj_1",
+        source_id="src_1",
+        source_sha256="0" * 64,
+        start_s=0.0,
+        end_s=43.9,
+        duration_s=43.9,
+        transcript_segment_ids=["seg_1"],
+        text="Sample transcript",
+        created_at=datetime.now(UTC),
+    )
+    reqs = ShortRequirements(language="en", tone="viral_hook")
+
+    mock_normal = MagicMock()
+    mock_normal.name = "mock"
+    mock_normal.complete.return_value = payload
+    normal_res = generate_narration(cand, reqs, mock_normal, max_retries=0)
+    assert normal_res.script is None
+    assert "narration too short" in (normal_res.error or "")
+
+    mock_retry = MagicMock()
+    mock_retry.name = "mock"
+    mock_retry.complete.return_value = payload
+    retry_res = generate_narration(
+        cand,
+        reqs,
+        mock_retry,
+        max_retries=0,
+        initial_errors=["narration too short: 67 words is too brief for a 43.9s video"],
+    )
+    assert retry_res.script is not None
+    called_user = mock_retry.complete.call_args[0][1]
+    assert "OKAY to add extra commentary" in called_user

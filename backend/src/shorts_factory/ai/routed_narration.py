@@ -22,6 +22,7 @@ from ..narration.generate import (
     editorial_guidance,
     min_word_budget,
     recap_word_rates,
+    retry_feedback_prompt,
     series_ending_errors,
     target_word_budget,
     viral_hook_word_rates,
@@ -63,6 +64,7 @@ def generate_narration_routed(
     segment_gap_s: float = 0.3,
     max_retries: int = 2,
     visual_scenes: list[dict[str, Any]] | None = None,
+    initial_errors: list[str] | None = None,
 ) -> NarrationOutcome:
     """Generate narration using router-selected provider with fallback chains.
 
@@ -133,13 +135,8 @@ def generate_narration_routed(
     elif tone_lower in (
         "hinglish_funny",
         "hinglish",
-        "hindi_funny",
-        "desi_funny",
-    ) or (
-        requirements.language.startswith("hi")
-        and tone_lower in ("funny", "comedy", "roast", "viral_hook", "viral", "hook_optimized")
     ):
-        # Hinglish Funny: Hindi+English mix for Indian audiences
+        # Explicit Hinglish Funny: Hindi+English mix for Indian audiences
         prompt = load_prompt(HINGLISH_FUNNY_PROMPT_PATH)
         if words_per_minute == 150.0:
             words_per_minute = 140.0
@@ -168,7 +165,9 @@ def generate_narration_routed(
         requirements=requirements.model_dump_json(), candidate_json=payload_json
     )
 
-    last_errors: list[str] = []
+    last_errors: list[str] = [e for e in (initial_errors or []) if e]
+    is_short_retry = any("narration too short" in e.lower() for e in last_errors)
+    last_draft: NarrationResponse | None = None
     collected: NarrationResponse | None = None
     attempts = 0
 
@@ -190,18 +189,13 @@ def generate_narration_routed(
     for prov_name, _prov_model in all_providers:
         for attempt in range(1, max_retries + 2):
             attempts += 1
-            user = base_user
-            if last_errors:
-                user += (
-                    "\n\nYour previous response FAILED validation:\n- "
-                    + "\n- ".join(last_errors[:10])
-                    + "\nFix every issue and respond with ONLY the JSON object."
-                )
+            user = base_user + retry_feedback_prompt(last_errors, last_draft)
 
             # Get provider
             llm = router._registry.llm_providers.get(prov_name)
             if llm is None:
                 last_errors = [f"provider {prov_name} not available"]
+                last_draft = None
                 break
 
             try:
@@ -212,6 +206,7 @@ def generate_narration_routed(
                 router.record_failure(prov_name, category)
                 sanitized = sanitize_error(str(exc))
                 last_errors = [f"provider error: {sanitized}"]
+                last_draft = None
                 log.warning(
                     "narration provider call failed",
                     extra={"context": {"attempt": attempt, "error": sanitized}},
@@ -226,6 +221,7 @@ def generate_narration_routed(
                 collected = NarrationResponse.model_validate(obj)
             except (ValueError, TypeError) as exc:
                 last_errors = [f"output invalid: {exc}"]
+                last_draft = None
                 continue
 
             # Validate
@@ -248,8 +244,12 @@ def generate_narration_routed(
                     f"{candidate.duration_s:.1f}s window — rewrite SHORTER, "
                     "keeping only the strongest lines"
                 )
-            min_words = min_word_budget(candidate, words_per_minute)
             target_words = target_word_budget(candidate, words_per_minute)
+            min_words = (
+                max(10, int(target_words * 0.60))
+                if is_short_retry
+                else min_word_budget(candidate, words_per_minute)
+            )
             if total_words < min_words:
                 deficit = min_words - total_words
                 errors.append(
@@ -278,6 +278,7 @@ def generate_narration_routed(
                         f"({last_text[-15:]!r}) — write a complete, grammatically sound sentence"
                     )
             last_errors = errors
+            last_draft = collected if errors else None
             if not errors:
                 break
 

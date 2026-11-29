@@ -110,7 +110,7 @@ def test_discover_core_moments_snaps_and_allows_nonverbal(tmp_path: Path) -> Non
     assert "Core compilation" in provider.last_user
     assert len(results) == 2
     assert results[0][0].start_s == 10.0
-    assert results[0][0].end_s == 17.5
+    assert results[0][0].end_s == 17.75
     assert results[1][0].start_s == 50.0
     assert results[1][0].end_s == 55.0
 
@@ -154,7 +154,31 @@ def test_core_suggestions_ai_vs_standard_fallback(tmp_path: Path) -> None:
             "reasoning": "Great chaos",
             "hook_strength": 0.9,
             "context_completeness": 0.85,
-            "content_type_scores": {"funny": 0.65, "surprise": 0.9},
+            "content_type_scores": {"funny": 0.85, "surprise": 0.9},
+        },
+        created_at=datetime.now(UTC),
+    )
+    c_ai_unfunny = Candidate(
+        candidate_id="cand_ai_unfunny",
+        run_id=run["id"],
+        project_id=project.id,
+        source_id=src.id,
+        source_sha256="a" * 64,
+        start_s=20.0,
+        end_s=26.0,
+        duration_s=6.0,
+        transcript_segment_ids=["s1b"],
+        text="Action but not funny",
+        status="selected",
+        rank=1,
+        final_score=0.80,
+        ai_evaluation={
+            "discovery": "gemini_audio",
+            "discovery_rank": 2,
+            "reasoning": "Just action",
+            "hook_strength": 0.9,
+            "context_completeness": 0.85,
+            "content_type_scores": {"funny": 0.40, "action": 0.9},
         },
         created_at=datetime.now(UTC),
     )
@@ -198,13 +222,14 @@ def test_core_suggestions_ai_vs_standard_fallback(tmp_path: Path) -> None:
         },
         created_at=datetime.now(UTC),
     )
-    CandidateRepository(db).insert_many([c_ai, c_std_pass, c_std_filtered])
+    CandidateRepository(db).insert_many([c_ai, c_ai_unfunny, c_std_pass, c_std_filtered])
 
     core_repo = CoreRepository(db)
     comp = core_repo.create(project.id, [run["id"]])
     suggestions = core_repo.suggestions(comp)
     ids = [s["candidate_id"] for s in suggestions]
     assert "cand_ai_1" in ids
+    assert "cand_ai_unfunny" not in ids
     assert "cand_std_pass" in ids
     assert "cand_std_low" not in ids
 

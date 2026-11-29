@@ -40,7 +40,7 @@ class CoreRepository:
             rows = conn.execute(
                 "SELECT type, status, error FROM jobs "
                 "WHERE json_extract(input_json, '$.short_id')=? "
-                "AND type IN ('core.render', 'thumbnail', 'metadata') ORDER BY created_at, id",
+                "AND type IN ('core.bgm', 'core.render', 'thumbnail', 'metadata') ORDER BY created_at, id",
                 (short_id,),
             ).fetchall()
         return {row["type"]: {"status": row["status"], "error": row["error"]}
@@ -90,15 +90,14 @@ class CoreRepository:
                 scores = evaluation.get("content_type_scores") or {}
                 funny = float(scores.get("funny") or 0.0)
                 is_ai_discovered = evaluation.get("discovery") == "gemini_audio"
-                if candidate.duration_s > 8:
+                if candidate.duration_s > 10:
                     continue
                 if is_ai_discovered:
-                    max_type = max((float(v) for v in scores.values() if isinstance(v, (int, float))), default=0.0)
                     hook = float(evaluation.get("hook_strength") or 0.0)
                     ctx = float(evaluation.get("context_completeness") or 0.0)
-                    if max(funny, max_type, hook) < 0.45:
+                    if funny < 0.70 or ctx < 0.60:
                         continue
-                    score = round(0.45 * funny + 0.20 * max_type + 0.20 * hook + 0.15 * ctx, 4)
+                    score = round(0.55 * funny + 0.25 * ctx + 0.20 * hook, 4)
                     rank_hint = int(evaluation.get("discovery_rank") or 9999)
                 else:
                     if funny < 0.7:
@@ -143,6 +142,28 @@ class CoreRepository:
                 "UPDATE core_compilations SET style_json=?, updated_at=? "
                 "WHERE id=? AND status IN ('draft', 'completed')",
                 (style.model_dump_json(), _now(), compilation_id),
+            )
+
+    def save_ai_selections(
+        self, compilation_id: str, *, style: CoreStyle | None = None, label: str | None = None,
+    ) -> None:
+        updates: list[str] = []
+        params: list[Any] = []
+        if style is not None:
+            updates.append("style_json=?")
+            params.append(style.model_dump_json())
+        if label is not None:
+            updates.append("label=?")
+            params.append(label)
+        if not updates:
+            return
+        updates.append("updated_at=?")
+        params.extend([_now(), compilation_id])
+        with self.db.connect() as conn:
+            conn.execute(
+                f"UPDATE core_compilations SET {', '.join(updates)} "
+                "WHERE id=? AND status IN ('draft', 'rendering', 'completed')",
+                params,
             )
 
     def set_state(

@@ -50,16 +50,21 @@ def _core_requirements(
         count=20,
         discovery_mode="gemini_audio",
         content_type="funny",
-        moment_types=["funny"],
+        moment_types=["funny", "inspiring", "surprise"],
         production_style="core_compilation",
         narration_preference="original_audio",
         min_duration_s=3.0,
-        max_duration_s=8.0,
+        max_duration_s=10.0,
         language=language,
         timeline_cuts=timeline_cuts or [],  # type: ignore[arg-type]
         custom_instruction=(
-            "Find all self-contained 3-8s comedic beats across the full video: "
-            "setup, punchline and reaction. Do not invent dialogue."
+            "Find the strongest short anime Core / meme moments from the audio and transcript. "
+            "Look for genuinely funny punchlines, savage or memorable mentality/swag/attitude dialogue, "
+            "relatable statements, unexpected replies, and expressive audible reactions. "
+            "Understand the full context before selecting and preserve the complete setup and payoff. "
+            "Aim for tight 4–8s beats (max 10s only when needed to finish the spoken beat). "
+            "Quality over quantity: skip ordinary, repetitive, generic, or weak moments. "
+            "Do not invent dialogue or events. Return accurate chunk-relative timestamps and exact transcript evidence."
         ),
     )
 
@@ -407,13 +412,19 @@ def _spawn_compilation(
         conn.execute("UPDATE shorts SET status='rendering' WHERE id=?", (short["id"],))
 
     CoreBatchRepository(db).mark_claimed([m["id"] for m in picked], compilation_id)
+    needs_ai_step = (
+        ((style.bgm_track or "").strip().lower() == "auto" and style.bgm_volume > 0.0)
+        or style.ai_label
+    )
+    first_job_type = "core.bgm" if needs_ai_step else "core.render"
+    first_job_key = f"core:{compilation_id}:{'bgm' if needs_ai_step else 'render'}"
     with contextlib.suppress(ValueError):
         queue.enqueue(
-            "core.render",
+            first_job_type,
             {"compilation_id": compilation_id, "short_id": short["id"]},
             project_id=batch["project_id"],
             source_id=first_cand.source_id,
-            idempotency_key=f"core:{compilation_id}:render",
+            idempotency_key=first_job_key,
             max_attempts=2,
         )
     return compilation_id

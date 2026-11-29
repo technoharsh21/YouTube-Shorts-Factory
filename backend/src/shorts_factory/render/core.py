@@ -27,6 +27,7 @@ def render_core(
     cue_path: Path | None = None,
     style: CoreStyle | None = None,
     logo_path: Path | None = None,
+    bgm_path: Path | None = None,
 ) -> None:
     """Render moments with a supplied sound (or synthesized buzz) over black separators.
 
@@ -46,6 +47,8 @@ def render_core(
     )}
     cue_index = len(moments) + len(audio_inputs)
     logo_index = cue_index + (1 if cue_path is not None else 0)
+    has_bgm = bgm_path is not None and style.bgm_volume > 0.0
+    bgm_index = logo_index + (1 if style.logo_enabled else 0)
     args: list[str] = ["-y"]
     graphs: list[str] = []
     concat: list[str] = []
@@ -170,7 +173,21 @@ def render_core(
                 f"split={len(moments)}"
                 + "".join(f"[wm{i}]" for i in range(len(moments)))
             )
-        graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][a]")
+        if has_bgm:
+            assert bgm_path is not None
+            if media.probe(bgm_path).audio is None:
+                raise ValueError("background music file must contain an audio stream")
+            total_duration = sum(m.end_s - m.start_s + 0.6 for m in moments)
+            args.extend(["-stream_loop", "-1", "-t", f"{total_duration:.3f}", "-i", str(bgm_path)])
+            graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][main_a]")
+            graphs.append(
+                f"[{bgm_index}:a]asetpts=PTS-STARTPTS,aresample=44100,"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={style.bgm_volume:.4f}[bgm_a]"
+            )
+            graphs.append("[main_a][bgm_a]amix=inputs=2:duration=first:normalize=0[a]")
+        else:
+            graphs.append("".join(concat) + f"concat=n={len(moments) * 2}:v=1:a=1[v][a]")
         args.extend([
             "-filter_complex", ";".join(graphs), "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",

@@ -1772,32 +1772,36 @@ def _create_hindi_companion(
     companion_config_data = (
         (orig_config or GenerationConfig()).model_dump(mode="json", exclude_none=True)
     )
+    # For episode recap, min/max duration must be None — duration is
+    # controlled by target_duration_s
+    is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
+    orig_tone = (companion_config_data.get("tone") or "").strip().lower()
+    if is_recap:
+        hindi_tone = "recap"
+    elif orig_tone and orig_tone not in ("hinglish", "hinglish_funny"):
+        hindi_tone = companion_config_data["tone"]
+    else:
+        hindi_tone = "viral_hook"
+
     # Override for Hindi companion:
     companion_config_data.update({
         "output_language": "hi",
         "narration_voice": best_hi_voice.id,
-        # Use hinglish_funny tone for the fun/spicy energy, but override custom_instruction
-        # to enforce 100% Devanagari — no English words allowed.
-        "tone": "hinglish_funny",
+        "tone": hindi_tone,
         "bilingual_metadata": True,
         # Prevent infinite companion-of-companion recursion:
         "generate_hindi_companion": False,
-        # Force pure Hindi Devanagari output — overrides the prompt's default 70/30 mix.
-        # Any English-specific instruction from the original short is cleared here.
+        # Enforce pure Hindi Devanagari output (no English words or Latin script).
         "custom_instruction": (
-            "ZAROORI OVERRIDE: Sirf aur sirf shuddh Hindi Devanagari mein likho — "
-            "ek bhi English word nahi: 'bro', 'literally', 'seriously' bhi nahi. "
-            "Har shabd valid Hindi Devanagari hona chahiye. "
-            "Funny, spicy, energetic roast style rakho — bas poori tarah Hindi mein."
+            "केवल शुद्ध और स्वाभाविक हिन्दी (देवनागरी लिपि) में लिखें। "
+            "किसी भी अंग्रेज़ी शब्द या लैटिन अक्षर (A-Z) का प्रयोग न करें — "
+            "पात्रों के नाम भी देवनागरी में लिखें (जैसे रिक, मॉर्टी)।"
         ),
     })
     # Remove narration_preference override if it was original_audio (would silence Hindi too).
     if companion_config_data.get("narration_preference") == "original_audio":
         companion_config_data.pop("narration_preference", None)
 
-    # For episode recap, min/max duration must be None — duration is
-    # controlled by target_duration_s
-    is_recap = (run.get("requirements") or {}).get("mode") == "episode_recap"
     if is_recap:
         companion_config_data["min_duration_s"] = None
         companion_config_data["max_duration_s"] = None
@@ -2440,6 +2444,9 @@ def retry_short_endpoint(short_id: str) -> ShortStartResponse:
             detail=f"short is {short['status']!r}; only failed shorts can be retried",
         )
     repo = ShortRepository(_db)
+    prev_error = short.get("error")
+    if prev_error:
+        repo.set_stage_output(short_id, meta={"last_retry_error": prev_error})
     # Explicit retry re-entry: SHORT_TRANSITIONS allows failed → pending.
     reset = repo.set_status(short_id, "pending")
     try:

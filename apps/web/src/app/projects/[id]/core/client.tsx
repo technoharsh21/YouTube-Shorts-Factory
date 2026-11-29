@@ -26,6 +26,9 @@ type CoreStyle = {
   logo_y: number;
   logo_width: number;
   logo_opacity: number;
+  bgm_track: string;
+  bgm_volume: number;
+  ai_label: boolean;
 };
 const DEFAULT_STYLE: CoreStyle = {
   voice: 'original',
@@ -46,6 +49,21 @@ const DEFAULT_STYLE: CoreStyle = {
   logo_y: 8,
   logo_width: 14,
   logo_opacity: 0.6,
+  bgm_track: 'none',
+  bgm_volume: 0.12,
+  ai_label: true,
+};
+type MusicTrack = {
+  id: string;
+  title: string;
+  mood: string;
+  intensity?: string;
+  is_custom?: boolean;
+};
+type MusicCatalog = {
+  tracks: MusicTrack[];
+  curated: MusicTrack[];
+  custom: MusicTrack[];
 };
 type VoiceOption = {
   id: string;
@@ -91,6 +109,7 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
   const batches = useApi<CoreBatch[]>(`/core/batches/project/${projectId}`);
   const branding = useApi<Branding>('/branding/logo');
   const voices = useApi<VoiceOption[]>('/render/voices');
+  const musicCatalog = useApi<MusicCatalog>('/music/catalog');
 
   const [selected, setSelected] = useState<string[]>([]);
   const [cuts, setCuts] = useState<Record<string, TimelineCut[]>>({});
@@ -104,6 +123,13 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const dragging = useRef<'label' | 'title' | 'logo' | null>(null);
+  const logoTouched = useRef(false);
+
+  useEffect(() => {
+    if (!logoTouched.current && branding.data?.exists) {
+      setStyle(s => (s.logo_enabled ? s : { ...s, logo_enabled: true }));
+    }
+  }, [branding.data?.exists]);
 
   useEffect(() => {
     if (!activeBatch) return;
@@ -566,13 +592,21 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
                   }}
                 >
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span>Compilation label</span>
+                    <span>Compilation label {style.ai_label ? '(fallback)' : ''}</span>
                     <input
                       value={label}
                       maxLength={100}
                       onChange={e => setLabel(e.target.value)}
                       placeholder="SHINCHAN CORE :"
                     />
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, marginTop: 2 }}>
+                      <input
+                        type="checkbox"
+                        checked={style.ai_label}
+                        onChange={e => setStyle(s => ({ ...s, ai_label: e.target.checked }))}
+                      />
+                      <span>✨ AI generate label from found moments</span>
+                    </label>
                   </label>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <span>Source video language</span>
@@ -667,6 +701,94 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
                         </select>
                       </label>
                     </>
+                  )}
+                </div>
+
+                {/* Background Music & Volume */}
+                <div
+                  style={{
+                    border: '1px solid var(--border, #333)',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 700, fontSize: 13 }}>Background Music</span>
+                    <span className="hint" style={{ fontSize: 11 }}>
+                      AI Auto-Select picks music after moments are discovered
+                    </span>
+                  </div>
+
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span>Music track</span>
+                    <select
+                      value={style.bgm_track}
+                      onChange={e => setStyle(s => ({ ...s, bgm_track: e.target.value }))}
+                    >
+                      <option value="none">🔇 None (no background music)</option>
+                      <option value="auto">🤖 AI Auto-Select (picks music from found moments)</option>
+                      {(musicCatalog.data?.custom ?? []).length > 0 && (
+                        <optgroup label="Uploaded music">
+                          {(musicCatalog.data?.custom ?? []).map(t => (
+                            <option key={t.id} value={t.id}>
+                              {t.title} ({t.mood})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {(musicCatalog.data?.curated ?? []).length > 0 && (
+                        <optgroup label="Royalty-free catalog">
+                          {(musicCatalog.data?.curated ?? []).map(t => (
+                            <option key={t.id} value={t.id}>
+                              {t.title} ({t.mood})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </label>
+
+                  {style.bgm_track !== 'none' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <label htmlFor="core-bgm-volume" style={{ fontSize: 13 }}>
+                          Music volume: <strong>{Math.round(style.bgm_volume * 100)}%</strong>
+                        </label>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          {[0, 0.12, 0.25, 0.5, 1].map(val => (
+                            <button
+                              key={val}
+                              type="button"
+                              className={`chip ${Math.abs(style.bgm_volume - val) < 0.005 ? 'active' : 'ghost'}`}
+                              style={{ padding: '1px 6px', fontSize: 10 }}
+                              onClick={() => setStyle(s => ({ ...s, bgm_volume: val }))}
+                            >
+                              {Math.round(val * 100)}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        id="core-bgm-volume"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={style.bgm_volume}
+                        onChange={e => setStyle(s => ({ ...s, bgm_volume: Number(e.target.value) }))}
+                      />
+                      {style.bgm_track !== 'auto' && (
+                        <audio
+                          controls
+                          preload="none"
+                          src={mediaUrl(`/music/stream/${encodeURIComponent(style.bgm_track)}`)}
+                          style={{ width: '100%', height: 32, marginTop: 2 }}
+                        />
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -823,7 +945,10 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
                           type="checkbox"
                           checked={style.logo_enabled}
                           disabled={!branding.data?.exists}
-                          onChange={e => setStyle(s => ({ ...s, logo_enabled: e.target.checked }))}
+                          onChange={e => {
+                            logoTouched.current = true;
+                            setStyle(s => ({ ...s, logo_enabled: e.target.checked }));
+                          }}
                         />
                         <span>Show channel logo</span>
                       </label>
@@ -914,10 +1039,32 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
               <div className="btn-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <strong>
-                    Short #{idx + 1} · {comp.moments.length} moments
+                    Short #{idx + 1} · {comp.label} · {comp.moments.length} moments
                   </strong>{' '}
                   · <span className="hint">{comp.status}</span>
                   {comp.error && <span className="err"> · {comp.error}</span>}
+                  {Object.keys(comp.steps ?? {}).length > 0 && (
+                    <div className="hint" style={{ fontSize: 12, marginTop: 4 }}>
+                      Steps:{' '}
+                      {(
+                        [
+                          ['core.bgm', 'AI Music & Label'],
+                          ['core.render', 'Render'],
+                          ['thumbnail', 'Thumbnail'],
+                          ['metadata', 'Metadata'],
+                        ] as const
+                      )
+                        .filter(([key]) => comp.steps[key])
+                        .map(([key, name]) => `${name}: ${comp.steps[key].status}`)
+                        .join(' · ')}
+                      {comp.style?.bgm_track && comp.style.bgm_track !== 'none' && comp.style.bgm_track !== 'auto'
+                        ? ` · Music: ${
+                            musicCatalog.data?.tracks.find(t => t.id === comp.style.bgm_track)?.title ??
+                            comp.style.bgm_track
+                          } (${Math.round((comp.style.bgm_volume ?? 0.12) * 100)}%)`
+                        : ''}
+                    </div>
+                  )}
                 </div>
                 <div className="btn-row">
                   {comp.status === 'completed' && comp.short_id && (
