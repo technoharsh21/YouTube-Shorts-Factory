@@ -642,8 +642,12 @@ def set_subtitle_selection(source_id: str, body: SubtitleSelectionCreate) -> Sou
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"unknown or non-selectable subtitle track {body.track_id!r}",
             )
+    lang = (body.language or "").strip() or None if body.method == "transcription" else None
     sel = SubtitleSelection(
-        method=body.method, track=track, selected_at=datetime.now(UTC).isoformat()
+        method=body.method,
+        track=track,
+        language=lang,
+        selected_at=datetime.now(UTC).isoformat(),
     )
     src = repo.set_subtitle_selection(source_id, sel.model_dump(mode="json"))
     return _source_response(src)

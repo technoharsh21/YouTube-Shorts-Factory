@@ -77,6 +77,9 @@ class SubtitleSelection(BaseModel):
 
     method: Literal["subtitle_track", "transcription"]
     track: SubtitleTrack | None = None
+    #: Optional language override for ``method="transcription"`` (ISO code or name;
+    #: None = global setting / auto-detect).
+    language: str | None = None
     #: True when the system picked the only available track automatically.
     auto: bool = False
     selected_at: str = ""

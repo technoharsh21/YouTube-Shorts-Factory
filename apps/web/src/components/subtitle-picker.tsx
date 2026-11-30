@@ -51,20 +51,50 @@ export type SubtitleTracksResponse = {
 export type StoredSelection = {
   method?: 'subtitle_track' | 'transcription';
   track?: SubtitleTrack | null;
+  language?: string | null;
   auto?: boolean;
 };
+
+export const TRANSCRIPTION_LANGUAGES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: '', label: 'Auto-detect (default)' },
+  { code: 'en', label: 'English' },
+  { code: 'hi', label: 'Hindi' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'it', label: 'Italian' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'zh', label: 'Chinese' },
+  { code: 'yue', label: 'Cantonese' },
+  { code: 'ar', label: 'Arabic' },
+  { code: 'ru', label: 'Russian' },
+  { code: 'id', label: 'Indonesian' },
+  { code: 'tr', label: 'Turkish' },
+  { code: 'vi', label: 'Vietnamese' },
+  { code: 'th', label: 'Thai' },
+  { code: 'nl', label: 'Dutch' },
+  { code: 'pl', label: 'Polish' },
+  { code: 'ms', label: 'Malay' },
+  { code: 'fa', label: 'Persian' },
+  { code: 'fil', label: 'Filipino' },
+];
 
 /** Sentinel choice id meaning "transcribe the audio with faster-whisper". */
 export const TRANSCRIBE_ID = '__transcribe_audio__';
 
 /** POST /subtitle-selection body for a given choice id. */
-export function selectionBody(choice: string): {
+export function selectionBody(choice: string, language?: string): {
   method: 'subtitle_track' | 'transcription';
   track_id?: string;
+  language?: string | null;
 } {
-  return choice === TRANSCRIBE_ID
-    ? { method: 'transcription' }
-    : { method: 'subtitle_track', track_id: choice };
+  if (choice === TRANSCRIBE_ID) {
+    const trimmed = (language ?? '').trim();
+    return { method: 'transcription', language: trimmed || null };
+  }
+  return { method: 'subtitle_track', track_id: choice };
 }
 
 /** Human one-liner for a source's stored selection (Generate modal note). */
@@ -74,7 +104,11 @@ export function subtitleNote(
   const sel = selection as StoredSelection | null | undefined;
   if (!sel || !sel.method) return null;
   if (sel.method === 'transcription') {
-    return 'Transcript source: audio transcription (faster-whisper). Change it via the source’s Analyze step.';
+    const langEntry = sel.language
+      ? TRANSCRIPTION_LANGUAGES.find((l) => l.code === sel.language)?.label ?? sel.language
+      : null;
+    const langSuffix = langEntry ? ` (${langEntry})` : '';
+    return `Transcript source: audio transcription${langSuffix}. Change it via the source’s Analyze step.`;
   }
   const label = sel.track?.label ?? 'the selected subtitle track';
   return `Transcript source: ${label}${sel.auto ? ' (picked automatically — the only track found)' : ''}.`;
@@ -117,12 +151,20 @@ export function defaultChoice(data: SubtitleTracksResponse): string {
   return TRANSCRIBE_ID;
 }
 
+/** Stored audio transcription language (empty string = auto-detect). */
+export function defaultLanguage(data: SubtitleTracksResponse): string {
+  const stored = data?.selection as StoredSelection | null;
+  return typeof stored?.language === 'string' ? stored.language : '';
+}
+
 /* ── Controlled radio UI (modal + wizard share this) ────────────────────── */
 
 type FieldsProps = {
   data: SubtitleTracksResponse;
   choice: string;
   onChoice: (choice: string) => void;
+  language?: string;
+  onLanguage?: (language: string) => void;
   /** Radio group name — pass a unique value when two instances coexist. */
   name?: string;
 };
@@ -131,6 +173,8 @@ export function SubtitleTrackFields({
   data,
   choice,
   onChoice,
+  language = '',
+  onLanguage,
   name = 'sub-track',
 }: FieldsProps) {
   const tracks = Array.isArray(data?.tracks) ? data.tracks : [];
@@ -173,6 +217,22 @@ export function SubtitleTrackFields({
             onChange={() => onChoice(TRANSCRIBE_ID)} />
           <span>Transcribe the audio instead — slower, but works even without subtitles.</span>
         </label>
+        {choice === TRANSCRIBE_ID && onLanguage && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 }}>
+            <span className="hint" style={{ margin: 0 }}>Video audio language:</span>
+            <select
+              value={language}
+              onChange={(e) => onLanguage(e.target.value)}
+              aria-label="Video audio language"
+            >
+              {TRANSCRIPTION_LANGUAGES.map((l) => (
+                <option key={l.code || 'auto'} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </fieldset>
     </div>
   );

@@ -128,6 +128,8 @@ class SubtitleSelectionCreate(BaseModel):
     #: Track id from GET /sources/{id}/subtitle-tracks (required when
     #: method=subtitle_track).
     track_id: str | None = None
+    #: Optional spoken language code for method=transcription (empty/None = auto-detect).
+    language: str | None = None
 
 
 class SourceImportRequest(BaseModel):

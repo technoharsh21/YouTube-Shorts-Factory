@@ -369,19 +369,11 @@ def handle_transcribe(
         queue.fail(job.id, f"audio artifact not found: {audio_path}")
         return
 
-    # Idempotency by fingerprint.
-    transcriber = make_transcriber(deps.settings)
-    fp = transcriber.config_fingerprint()
-    existing = deps.artifacts.latest_for_source(sid, ARTIFACT_KIND["transcribe"])
-    out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(f"{sid}.transcript.json.part")
-
     # Subtitle-first transcription: the transcript comes from the track the
     # USER selected (persisted on the source) — or, with no selection, from
     # the single automatically-usable track. Multiple tracks without a
     # choice are a hard stop (never silently pick a language). Selecting
-    # method="transcription" skips subtitles entirely (explicit whisper).
+    # method="transcription" skips subtitles entirely (explicit audio ASR).
     from ..subtitles.detect import (
         auto_selection,
         detect_subtitle_tracks,
@@ -405,6 +397,22 @@ def handle_transcribe(
                 " (or method=transcription for audio)")
             return
         sel = auto_selection(tracks)
+
+    # Idempotency by fingerprint (including any per-source language override).
+    transcriber = make_transcriber(deps.settings)
+    transcribe_lang = (
+        sel.language if (sel is not None and sel.method == "transcription" and sel.language)
+        else None
+    )
+    fp = (
+        transcriber.config_fingerprint(language=transcribe_lang)
+        if transcribe_lang is not None
+        else transcriber.config_fingerprint()
+    )
+    existing = deps.artifacts.latest_for_source(sid, ARTIFACT_KIND["transcribe"])
+    out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f"{sid}.transcript.json.part")
 
     if ((sel is None or sel.method == "transcription")
             and existing and existing.meta.get("fingerprint") == fp
@@ -541,12 +549,21 @@ def handle_transcribe(
             return
 
     try:
-        raw: RawTranscription = transcriber.transcribe(audio_path)
+        raw: RawTranscription = (
+            transcriber.transcribe(audio_path, language=transcribe_lang)
+            if transcribe_lang is not None
+            else transcriber.transcribe(audio_path)
+        )
         source_sha = src.sha256 or sha256_file(src_file)
+        prov = (
+            transcriber.provenance(language=transcribe_lang)
+            if transcribe_lang is not None
+            else transcriber.provenance()
+        )
         doc = build_transcript_document(
             raw,
             source_sha256=source_sha,
-            provenance=transcriber.provenance(),
+            provenance=prov,
         )
         tmp_path.write_text(
             json.dumps(doc.to_json_dict(), indent=2, ensure_ascii=False),

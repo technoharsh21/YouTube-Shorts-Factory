@@ -58,16 +58,16 @@ class RawTranscription:
 class Transcriber(Protocol):
     """Injection point for ASR backends (real or fake)."""
 
-    def config_fingerprint(self) -> str:
+    def config_fingerprint(self, language: str | None = None) -> str:
         """Fingerprint over everything that changes the result
         (model, compute type, language, word timestamps)."""
         ...
 
-    def transcribe(self, audio_path: Path) -> RawTranscription:
+    def transcribe(self, audio_path: Path, language: str | None = None) -> RawTranscription:
         """Run ASR on a 16 kHz mono WAV. May raise TranscriptionError."""
         ...
 
-    def provenance(self) -> dict[str, Any]:
+    def provenance(self, language: str | None = None) -> dict[str, Any]:
         """Model/device/compute metadata persisted with the transcript."""
         ...
 
@@ -179,38 +179,46 @@ class Qwen3ASRTranscriber:
                 _QWEN_BRIDGES[key] = bridge
             return bridge
 
-    def _config(self) -> dict[str, Any]:
+    def _effective_language(self, language: str | None = None) -> str:
+        if language is not None and language.strip():
+            return language.strip()
+        return self._settings.transcription_language
+
+    def _config(self, language: str | None = None) -> dict[str, Any]:
         device = self._device()
+        eff_lang = self._effective_language(language)
         return {
             "backend": "qwen3-asr",
             "model": self._settings.qwen_asr_model,
             "aligner": self._settings.qwen_aligner_model,
             "device": device,
             "compute_type": "float16" if device == "cuda" else "bfloat16",
-            "language": self._settings.transcription_language or "auto",
+            "language": eff_lang or "auto",
             "word_timestamps": True,
         }
 
-    def config_fingerprint(self) -> str:
-        return stable_fingerprint(self._config())
+    def config_fingerprint(self, language: str | None = None) -> str:
+        return stable_fingerprint(self._config(language))
 
-    def provenance(self) -> dict[str, Any]:
+    def provenance(self, language: str | None = None) -> dict[str, Any]:
         device = self._device()
+        eff_lang = self._effective_language(language)
         return {
             "model": self._settings.qwen_asr_model,
             "device": device,
             "compute_type": "float16" if device == "cuda" else "bfloat16",
             "word_timestamps": True,
-            "configured_language": self._settings.transcription_language,
+            "configured_language": eff_lang,
         }
 
-    def transcribe(self, audio_path: Path) -> RawTranscription:
+    def transcribe(self, audio_path: Path, language: str | None = None) -> RawTranscription:
         from ..compute import gpu_slot
 
         device = self._device()
+        eff_lang = self._effective_language(language)
         try:
             with gpu_slot(device):
-                result = self._bridge().transcribe(audio_path, self._settings.transcription_language)
+                result = self._bridge().transcribe(audio_path, eff_lang)
             segments = [
                 RawSegment(
                     start=float(word["start"]),

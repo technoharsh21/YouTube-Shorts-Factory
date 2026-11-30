@@ -53,6 +53,7 @@ import {
   SubtitleTrackFields,
   TRANSCRIBE_ID,
   defaultChoice,
+  defaultLanguage,
   selectionBody,
   useSubtitleTracks,
   type SubtitleTracksResponse,
@@ -469,10 +470,12 @@ export default function Wizard({ projectId }: { projectId: string }) {
   // Transcript source (configure step)
   const sub = useSubtitleTracks(phase === 'configure' && source ? source.id : null);
   const [choice, setChoice] = useState<string>(TRANSCRIBE_ID);
+  const [transcribeLang, setTranscribeLang] = useState<string>('');
   const [subSynced, setSubSynced] = useState(false);
   useEffect(() => {
     if (sub.data && !subSynced) {
       setChoice(defaultChoice(sub.data));
+      setTranscribeLang(defaultLanguage(sub.data));
       setSubSynced(true);
     }
   }, [sub.data, subSynced]);
@@ -966,7 +969,7 @@ export default function Wizard({ projectId }: { projectId: string }) {
       if (sub.data) {
         await api(`/sources/${source.id}/subtitle-selection`, {
           method: 'POST',
-          json: selectionBody(choice),
+          json: selectionBody(choice, transcribeLang),
         });
       }
       await startAnalyze();
@@ -1410,7 +1413,16 @@ export default function Wizard({ projectId }: { projectId: string }) {
         </p>
       ) : <p className="hint">Scanning this video for subtitles…</p>;
     }
-    return <SubtitleTrackFields data={data} choice={choice} onChoice={setChoice} name="wizard-transcript" />;
+    return (
+      <SubtitleTrackFields
+        data={data}
+        choice={choice}
+        onChoice={setChoice}
+        language={transcribeLang}
+        onLanguage={setTranscribeLang}
+        name="wizard-transcript"
+      />
+    );
   }
 
   /* ── Render ─────────────────────────────────────────────────────────────── */

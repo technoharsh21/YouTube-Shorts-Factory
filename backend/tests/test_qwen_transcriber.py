@@ -83,3 +83,27 @@ def test_qwen_transcriber_converts_aligned_words(monkeypatch: pytest.MonkeyPatch
     assert raw.language == "English"
     assert raw.duration_s == 2.0
     assert raw.segments[0].words[0].word == "Hello"
+
+
+def test_qwen_transcriber_language_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings.model_construct(transcription_language="")
+    seen_languages: list[str] = []
+
+    class FakeBridge(_QwenBridge):
+        def __init__(self) -> None:
+            pass
+
+        def transcribe(self, audio_path: Path, language: str) -> dict[str, Any]:
+            seen_languages.append(language)
+            return {"language": "Hindi", "duration_s": 1.0, "words": []}
+
+    key = (str(settings.qwen_asr_python), settings.qwen_asr_model,
+           settings.qwen_aligner_model)
+    monkeypatch.setitem(transcribe_module._QWEN_BRIDGES, key, FakeBridge())
+
+    transcriber = Qwen3ASRTranscriber(settings)
+    assert transcriber.config_fingerprint(language="hi") != transcriber.config_fingerprint()
+    assert transcriber.provenance(language="hi")["configured_language"] == "hi"
+
+    transcriber.transcribe(Path("audio.wav"), language="hi")
+    assert seen_languages == ["hi"]
