@@ -246,8 +246,128 @@ class Qwen3ASRTranscriber:
             raise TranscriptionError(f"Qwen3-ASR transcription failed: {exc}") from exc
 
 
+class FasterWhisperTranscriber:
+    """faster-whisper backend. Lazy model load; CPU int8 by default."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._model: Any = None  # loaded on first use, reused per process
+        self._lock = threading.RLock()
+
+    def _effective_language(self, language: str | None = None) -> str:
+        if language is not None and language.strip():
+            return language.strip()
+        return (self._settings.whisper_language or self._settings.transcription_language).strip()
+
+    def _effective_device(self) -> str:
+        device = self._settings.whisper_device
+        if device == "auto":
+            from ..compute import resolve_device
+
+            return resolve_device(getattr(self._settings, "compute_mode", "auto"))
+        return device
+
+    def _config(self, language: str | None = None) -> dict[str, Any]:
+        s = self._settings
+        eff_lang = self._effective_language(language)
+        return {
+            "backend": "faster-whisper",
+            "model": s.whisper_model,
+            "device": self._effective_device(),
+            "compute_type": s.whisper_compute_type,
+            "language": eff_lang or "auto",
+            "word_timestamps": s.whisper_word_timestamps,
+        }
+
+    def config_fingerprint(self, language: str | None = None) -> str:
+        return stable_fingerprint(self._config(language))
+
+    def provenance(self, language: str | None = None) -> dict[str, Any]:
+        s = self._settings
+        eff_lang = self._effective_language(language)
+        return {
+            "backend": "faster-whisper",
+            "model": s.whisper_model,
+            "device": self._effective_device(),
+            "compute_type": s.whisper_compute_type,
+            "word_timestamps": s.whisper_word_timestamps,
+            "configured_language": eff_lang,
+        }
+
+    def _load_model(self) -> Any:
+        with self._lock:
+            if self._model is None:
+                try:
+                    from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+                except ImportError as exc:  # pragma: no cover
+                    raise TranscriptionError("faster-whisper is not installed") from exc
+                s = self._settings
+                device = self._effective_device()
+                log.info(
+                    "loading whisper model",
+                    extra={"context": {"model": s.whisper_model,
+                                       "device": device,
+                                       "compute_type": s.whisper_compute_type}},
+                )
+                try:
+                    self._model = WhisperModel(
+                        s.whisper_model,
+                        device=device,
+                        compute_type=s.whisper_compute_type,
+                        download_root=str(s.whisper_model_dir) if s.whisper_model_dir else None,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    raise TranscriptionError(f"whisper model load failed: {exc}") from exc
+            return self._model
+
+    def transcribe(self, audio_path: Path, language: str | None = None) -> RawTranscription:
+        from ..compute import gpu_slot
+
+        model = self._load_model()
+        s = self._settings
+        device = self._effective_device()
+        eff_lang = self._effective_language(language)
+        try:
+            with gpu_slot(device):
+                segments_iter, info = model.transcribe(
+                    str(audio_path),
+                    language=eff_lang or None,
+                    word_timestamps=s.whisper_word_timestamps,
+                    vad_filter=True,
+                )
+                raw_segments: list[RawSegment] = []
+                for seg in segments_iter:
+                    words = [
+                        RawWord(start=float(w.start), end=float(w.end), word=str(w.word))
+                        for w in (getattr(seg, "words", None) or [])
+                    ]
+                    raw_segments.append(
+                        RawSegment(
+                            start=float(seg.start),
+                            end=float(seg.end),
+                            text=str(seg.text).strip(),
+                            words=words,
+                        )
+                    )
+        except TranscriptionError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise TranscriptionError(f"transcription failed: {exc}") from exc
+        prob = getattr(info, "language_probability", None)
+        duration = getattr(info, "duration", None)
+        return RawTranscription(
+            language=str(getattr(info, "language", "") or ""),
+            language_probability=float(prob) if prob is not None else None,
+            duration_s=float(duration) if duration is not None else None,
+            segments=raw_segments,
+        )
+
+
 def make_transcriber(settings: Settings) -> Transcriber:
-    return Qwen3ASRTranscriber(settings)
+    backend = getattr(settings, "transcription_backend", "faster-whisper")
+    if backend == "qwen3-asr":
+        return Qwen3ASRTranscriber(settings)
+    return FasterWhisperTranscriber(settings)
 
 
 _SRT_TIME_RE = re.compile(

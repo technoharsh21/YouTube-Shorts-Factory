@@ -134,7 +134,16 @@ class Settings(BaseSettings):
     ffmpeg_timeout_s: float = Field(default=1800.0, gt=0)
     ffprobe_timeout_s: float = Field(default=60.0, gt=0)
 
-    # Transcription (Qwen3-ASR isolated from app Transformers due to Chatterbox pin)
+    # Transcription (faster-whisper by default; Qwen3-ASR optional isolated runtime)
+    transcription_backend: Literal["faster-whisper", "qwen3-asr"] = "faster-whisper"
+    whisper_model: str = Field(default="base", max_length=50)
+    whisper_device: Literal["cpu", "cuda", "auto"] = "cpu"
+    whisper_compute_type: Literal[
+        "int8", "int8_float16", "int16", "float16", "float32", "default"
+    ] = "int8"
+    whisper_model_dir: Path | None = None
+    whisper_language: str = ""  # empty = auto-detect
+    whisper_word_timestamps: bool = True
     qwen_asr_python: Path = Field(default_factory=_default_qwen_asr_python)
     qwen_asr_model: str = "Qwen/Qwen3-ASR-1.7B"
     qwen_aligner_model: str = "Qwen/Qwen3-ForcedAligner-0.6B"
@@ -396,6 +405,7 @@ class Settings(BaseSettings):
     @field_validator(
         "ai_api_key", "ai_gemini_api_key",
         "vlm_api_key",
+        "whisper_model_dir",
         "piper_model", "piper_config", "watermark_path",
         mode="before",
     )
@@ -550,11 +560,12 @@ class Settings(BaseSettings):
 
         # Register VLM providers
         if self.vlm_enabled and self.vlm_provider and self.vlm_provider not in ("none", "mock"):
+            vlm_secret = self.vlm_api_key or self.ai_gemini_api_key or self.ai_api_key
             vlm_provider = make_vlm_provider(
                 self.vlm_provider,
                 model=self.vlm_model,
                 base_url=self.vlm_base_url,
-                api_key=self.vlm_api_key.get_secret_value() if self.vlm_api_key else None,
+                api_key=vlm_secret.get_secret_value() if vlm_secret else None,
                 max_retries=self.vlm_max_retries,
             )
             router.register_vlm_provider(self.vlm_provider, vlm_provider)

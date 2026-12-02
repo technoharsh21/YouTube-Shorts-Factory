@@ -20,6 +20,7 @@ from .scenes import (
     build_scenes_document,
 )
 from .transcribe import (
+    FasterWhisperTranscriber,
     Qwen3ASRTranscriber,
     RawSegment,
     RawTranscription,
@@ -43,7 +44,7 @@ __all__ = [
     "SourceNotFoundError", "UnsupportedFormatError",
     "PySceneDetectDetector", "RawScene", "SceneDetector", "SceneError", "SceneItem",
     "ScenesDocument", "build_scenes_document",
-    "Qwen3ASRTranscriber", "make_transcriber",
+    "FasterWhisperTranscriber", "Qwen3ASRTranscriber", "make_transcriber",
     "RawSegment", "RawTranscription", "RawWord",
     "Transcriber", "TranscriptionError", "build_transcript_document",
     "TRANSCRIPT_SCHEMA_VERSION", "TranscriptDocument", "TranscriptSegment",

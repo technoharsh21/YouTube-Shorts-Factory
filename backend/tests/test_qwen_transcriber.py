@@ -11,6 +11,7 @@ import pytest
 from shorts_factory.config import Settings
 from shorts_factory.media import transcribe as transcribe_module
 from shorts_factory.media.transcribe import (
+    FasterWhisperTranscriber,
     Qwen3ASRTranscriber,
     _qwen_language,
     _QwenBridge,
@@ -18,9 +19,65 @@ from shorts_factory.media.transcribe import (
 )
 
 
-def test_qwen_is_default_transcription_backend() -> None:
+def test_faster_whisper_is_default_transcription_backend() -> None:
     settings = Settings.model_construct()
+    assert isinstance(make_transcriber(settings), FasterWhisperTranscriber)
+
+
+def test_qwen_backend_selected_when_configured() -> None:
+    settings = Settings.model_construct(transcription_backend="qwen3-asr")
     assert isinstance(make_transcriber(settings), Qwen3ASRTranscriber)
+
+
+def test_faster_whisper_transcriber_language_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings.model_construct(
+        whisper_model="base",
+        whisper_device="cpu",
+        whisper_compute_type="int8",
+        whisper_language="",
+        whisper_word_timestamps=True,
+    )
+    seen: list[dict[str, Any]] = []
+
+    class FakeWord:
+        start = 0.2
+        end = 0.8
+        word = " Hello"
+
+    class FakeSeg:
+        start = 0.0
+        end = 1.0
+        text = " Hello"
+        words = [FakeWord()]
+
+    class FakeInfo:
+        language = "hi"
+        language_probability = 0.99
+        duration = 1.5
+
+    class FakeModel:
+        def transcribe(self, path: str, **kwargs: Any) -> tuple[list[FakeSeg], FakeInfo]:
+            seen.append({"path": path, **kwargs})
+            return [FakeSeg()], FakeInfo()
+
+    transcriber = FasterWhisperTranscriber(settings)
+    monkeypatch.setattr(transcriber, "_load_model", lambda: FakeModel())
+
+    assert transcriber.config_fingerprint(language="hi") != transcriber.config_fingerprint()
+    assert transcriber.provenance(language="hi")["configured_language"] == "hi"
+    assert transcriber.provenance(language="hi")["backend"] == "faster-whisper"
+
+    raw = transcriber.transcribe(Path("audio.wav"), language="hi")
+    assert raw.language == "hi"
+    assert raw.duration_s == 1.5
+    assert raw.segments[0].text == "Hello"
+    assert raw.segments[0].words[0].word == " Hello"
+    assert seen == [{
+        "path": "audio.wav",
+        "language": "hi",
+        "word_timestamps": True,
+        "vad_filter": True,
+    }]
 
 
 def test_qwen_language_code_is_converted_to_model_name() -> None:

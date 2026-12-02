@@ -108,14 +108,12 @@ export default function AutopilotClient() {
 
   async function markPublished(short: Short) {
     if (!window.confirm('Have you published this short yourself? This only records its status here.')) return;
-    const input = window.prompt('YouTube URL (optional; leave blank if unavailable):', '');
-    if (input === null) return;
     setBusy(short.id);
     setError('');
     try {
       await api(`/autopilot/reviewed/${encodeURIComponent(short.id)}/publish`, {
         method: 'POST',
-        json: { youtube_url: input.trim() },
+        json: {},
       });
       await reload();
     } catch (err) {

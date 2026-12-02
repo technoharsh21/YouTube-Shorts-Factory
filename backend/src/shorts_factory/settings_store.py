@@ -126,6 +126,16 @@ def _field_type_and_options(name: str, value: Any) -> tuple[str, list[str] | Non
         "caption_position": ["lower-middle", "lower-third", "bottom-bar"],
         "thumbnail_style": ["designed", "frame"],
         "transition_intensity": ["minimal", "balanced", "high"],
+        "transcription_backend": ["faster-whisper", "qwen3-asr"],
+        "whisper_model": [
+            "tiny", "tiny.en", "base", "base.en", "small", "small.en",
+            "medium", "medium.en", "large-v1", "large-v2", "large-v3",
+            "turbo", "distil-large-v3",
+        ],
+        "whisper_device": ["cpu", "cuda", "auto"],
+        "whisper_compute_type": [
+            "int8", "int8_float16", "int16", "float16", "float32", "default",
+        ],
     }
     if name in options_map:
         return "select", options_map[name]
@@ -269,7 +279,7 @@ SETTINGS_GROUPS: list[dict[str, Any]] = [
     {
         "id": "candidates_transcription",
         "title": "Candidates, Transcription & Media",
-        "description": "Clip windowing, deduplication, Qwen3-ASR transcription, and scene detection.",
+        "description": "Clip windowing, deduplication, faster-whisper / Qwen3-ASR transcription, and scene detection.",
         "fields": [
             "candidate_target_duration_s",
             "candidate_min_duration_s",
@@ -281,6 +291,13 @@ SETTINGS_GROUPS: list[dict[str, Any]] = [
             "candidate_chunk_overlap_segments",
             "candidate_dedup_iou_threshold",
             "candidate_dedup_containment_threshold",
+            "transcription_backend",
+            "whisper_model",
+            "whisper_device",
+            "whisper_compute_type",
+            "whisper_language",
+            "whisper_word_timestamps",
+            "whisper_model_dir",
             "qwen_asr_model",
             "qwen_aligner_model",
             "qwen_asr_python",
