@@ -160,7 +160,8 @@ export default function JobsPage() {
             }
           />
         ) : (
-          <table>
+          <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--panel)]">
+            <table>
             <thead>
               <tr>
                 <th>ID</th>
@@ -252,6 +253,7 @@ export default function JobsPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     </>

@@ -170,7 +170,7 @@ def list_ai_providers() -> list[ProviderInfo]:
             model=_settings.vlm_model,
             capabilities=caps,
             enabled=True,
-            health=str(checked.get(_settings.vlm_provider, {})
+            health=str(checked.get(f"vlm-{_settings.vlm_provider}", {})
                        .get("health", "unknown")),
             priority=10,
         )
@@ -241,11 +241,7 @@ def get_provider_health() -> list[HealthStatus]:
     """
     assert _settings is not None
 
-    statuses = [_to_status(r) for r in health_rows(_require_db(), _settings)]
-    if _settings.vlm_enabled and _settings.vlm_provider:
-        statuses.append(HealthStatus(provider=f"vlm-{_settings.vlm_provider}",
-                                     health="unknown"))
-    return statuses
+    return [_to_status(r) for r in health_rows(_require_db(), _settings)]
 
 
 def _to_status(row: dict[str, Any]) -> HealthStatus:

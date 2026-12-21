@@ -1,6 +1,8 @@
+@import "tailwindcss";
+
 /* ─── Design tokens ──────────────────────────────────────────────────────── */
 :root {
-  /* Layers */
+  /* Layers — Premium Dark */
   --bg:        #0c1018;
   --surface:   #111722;
   --panel:     #19212e;
@@ -92,6 +94,7 @@
 }
 
 /* ─── Reset ─────────────────────────────────────────────────────────────── */
+@layer components {
 *,*::before,*::after { box-sizing:border-box; }
 
 html {
@@ -102,7 +105,9 @@ html {
 
 body {
   margin: 0;
-  background: var(--bg);
+  background:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(61, 104, 198, 0.14), transparent 70%),
+    var(--bg);
   color: var(--text);
   font-family: var(--font);
   font-size: var(--text-base);
@@ -270,6 +275,13 @@ main {
 /* The production wizard needs the full workspace, including on wide screens. */
 main:has(.wizard) { max-width: none; }
 
+/* The AI Gateway & Settings dashboards use full-bleed dark containers. */
+main:has(.ai-dashboard),
+main:has(.settings-dashboard) {
+  max-width: none;
+  padding: 0;
+}
+
 /* ─── Page header ───────────────────────────────────────────────────────── */
 .page-header {
   display: flex;
@@ -315,6 +327,7 @@ h4 { font-size: var(--text-base); font-weight: 600; margin: 0 0 var(--sp-2); }
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: var(--sp-6);
+  box-shadow: var(--shadow-xs);
 }
 
 .card + .card, section + section { margin-top: var(--sp-4); }
@@ -348,6 +361,7 @@ h4 { font-size: var(--text-base); font-weight: 600; margin: 0 0 var(--sp-2); }
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+  box-shadow: var(--shadow-xs);
 }
 
 .stat-card .stat-value {
@@ -811,7 +825,7 @@ tbody tr:last-child td { border-bottom: none; }
   letter-spacing: 0.04em;
   text-transform: uppercase;
   border: 1px solid var(--border);
-  background: var(--surface-2, rgba(255, 255, 255, 0.05));
+  background: rgba(255, 255, 255, 0.05);
   color: var(--text-2);
 }
 .projects-type-pill.core {
@@ -1281,17 +1295,18 @@ tbody tr:last-child td { border-bottom: none; }
     border-right: none;
     border-bottom: 1px solid var(--border);
     flex-direction: row;
-    flex-wrap: nowrap;
-    padding: var(--sp-2);
-    gap: 0;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-2);
+    overflow-x: visible;
   }
 
-  .sidebar-brand { padding: var(--sp-2) var(--sp-3); border-bottom: none; margin-bottom: 0; }
+  .sidebar-brand { padding: var(--sp-1) var(--sp-2); border-bottom: none; margin-bottom: 0; }
   .sidebar-brand-text span { display: none; }
-  .sidebar-group { display: flex; align-items: center; padding: 0; flex-shrink: 0; }
+  .sidebar-group { display: flex; align-items: center; padding: 0; margin-bottom: 0; flex-wrap: wrap; }
   .sidebar-group-label { display: none; }
-  .sidebar-nav { flex-direction: row; padding: 0; }
+  .sidebar-nav { flex-direction: row; flex-wrap: wrap; padding: 0; gap: 2px; }
   .sidebar-link { white-space: nowrap; }
   .workflow-steps.wizard-steps { grid-template-columns: repeat(7, minmax(110px, 1fr)); overflow-x: auto; }
 
@@ -1757,6 +1772,7 @@ dialog.gen-config-dialog {
 .autopilot-shorts-grid .card-body { min-width: 0; }
 .autopilot-short { display: flex; min-width: 0; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
 .autopilot-short video { display: block; width: 100%; max-height: 380px; border-radius: var(--radius); background: #000; object-fit: contain; }
+}
 .autopilot-short .btn-row { flex-wrap: wrap; }
 .autopilot-short .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .autopilot-source { color: var(--text-3); }
