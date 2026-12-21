@@ -283,6 +283,8 @@ class GenerationConfig(BaseModel):
             updates["language"] = self.output_language
         elif self.narration_voice and self.narration_voice.startswith("hi"):
             updates["language"] = "hi"
+        elif self.narration_voice and self.narration_voice.startswith("gu"):
+            updates["language"] = "gu"
         elif self.narration_voice and self.narration_voice.startswith("en"):
             updates["language"] = "en"
         if self.bilingual_metadata is not None:
@@ -359,6 +361,8 @@ class GenerationConfig(BaseModel):
             update["tts_provider"] = voice.provider
             if voice.provider == "chatterbox":
                 update["chatterbox_reference_audio"] = voice.path
+            elif voice.provider == "edge_tts":
+                update["edge_tts_voice"] = voice.id
             else:
                 update["piper_model"] = voice.path
                 # Drop a global sidecar so Piper re-derives the selected voice's config.
@@ -456,6 +460,25 @@ def available_voices(settings: Settings) -> list[VoiceInfo]:
             supported_languages=["en", "hi"],
             provider="chatterbox",
             path=clone_path.resolve(),
+        )
+    import importlib.util
+
+    if importlib.util.find_spec("edge_tts") is not None:
+        voices["gu-IN-NiranjanNeural"] = VoiceInfo(
+            id="gu-IN-NiranjanNeural",
+            label="Niranjan (Male, Gujarati)",
+            language="gu",
+            supported_languages=["gu"],
+            provider="edge_tts",
+            quality="high",
+        )
+        voices["gu-IN-DhwaniNeural"] = VoiceInfo(
+            id="gu-IN-DhwaniNeural",
+            label="Dhwani (Female, Gujarati)",
+            language="gu",
+            supported_languages=["gu"],
+            provider="edge_tts",
+            quality="high",
         )
     return sorted(voices.values(), key=lambda v: v.id)
 

@@ -36,17 +36,19 @@ class TTSError(RuntimeError):
 class TTSConfig:
     """Synthesis configuration — part of the artifact fingerprint."""
 
-    provider: str  # piper | chatterbox | mock
+    provider: str  # piper | chatterbox | edge_tts | mock
     executable: str = "piper"
     model: Path | None = None
     config: Path | None = None
+    voice: str | None = None
     length_scale: float = 1.0
     sentence_silence: float = 0.2
     language: str = "en"
+    pitch: str = "+0Hz"
     timeout_s: float = 600.0
 
     def fingerprint(self, text: str) -> str:
-        return stable_fingerprint({
+        payload: dict[str, Any] = {
             "text_sha256": sha256_text(text),
             "provider": self.provider,
             "provider_revision": 2 if self.provider == "chatterbox" else 1,
@@ -56,7 +58,12 @@ class TTSConfig:
             "length_scale": self.length_scale,
             "sentence_silence": self.sentence_silence,
             "language": self.language,
-        })
+        }
+        if self.voice:
+            payload["voice"] = self.voice
+        if self.pitch and self.pitch != "+0Hz":
+            payload["pitch"] = self.pitch
+        return stable_fingerprint(payload)
 
 
 class TTSAdapter(Protocol):
@@ -76,7 +83,7 @@ def sha256_text(text: str) -> str:
 def script_tts_fingerprint(cfg: TTSConfig, script: NarrationScript) -> str:
     """Include segment timing when it changes Piper's assembled waveform."""
     base = cfg.fingerprint(script.full_text)
-    if cfg.provider not in {"piper", "chatterbox"} or len(script.segments) <= 1:
+    if cfg.provider not in {"piper", "chatterbox", "edge_tts"} or len(script.segments) <= 1:
         return base
     return stable_fingerprint({
         "base": base,
@@ -193,6 +200,70 @@ class ChatterboxTTS:
                 raise TTSError(f"Chatterbox synthesis failed: {exc}") from exc
 
 
+class EdgeTTS:
+    """Microsoft Edge neural TTS adapter (supports Gujarati and other Indic voices)."""
+
+    name = "edge_tts"
+
+    def synthesize(self, text: str, out_path: Path, cfg: TTSConfig) -> None:
+        ffmpeg_exe = shutil.which("ffmpeg")
+        if ffmpeg_exe is None:
+            raise TTSError("ffmpeg executable not found (required for edge_tts WAV conversion)")
+        try:
+            import edge_tts  # type: ignore[import-untyped]
+        except ImportError as exc:
+            raise TTSError("edge-tts package is not installed") from exc
+
+        voice_name = (cfg.voice or "").strip() or "gu-IN-NiranjanNeural"
+        speed = (1.0 / cfg.length_scale) if cfg.length_scale > 0 else 1.0
+        speed = max(0.5, min(2.0, speed))
+        rate_pct = round((speed - 1.0) * 100)
+        rate_str = f"{rate_pct:+d}%"
+
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        mp3_part = out_path.with_suffix(out_path.suffix + ".part.mp3")
+        wav_part = out_path.with_suffix(out_path.suffix + ".part")
+        try:
+            pitch_str = (cfg.pitch or "+0Hz").strip() or "+0Hz"
+            edge_tts.Communicate(
+                text, voice=voice_name, rate=rate_str, pitch=pitch_str
+            ).save_sync(str(mp3_part))
+            if not mp3_part.is_file() or mp3_part.stat().st_size == 0:
+                raise TTSError("edge-tts produced no audio output")
+            proc = subprocess.run(
+                [
+                    ffmpeg_exe,
+                    "-y",
+                    "-i",
+                    str(mp3_part),
+                    "-acodec",
+                    "pcm_s16le",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "24000",
+                    "-f",
+                    "wav",
+                    str(wav_part),
+                ],
+                capture_output=True,
+                timeout=cfg.timeout_s,
+                check=False,
+            )
+            if proc.returncode != 0 or not wav_part.is_file():
+                tail = (proc.stderr or b"").decode("utf-8", "replace")[-400:]
+                raise TTSError(f"ffmpeg failed converting edge-tts output: {tail}")
+            wav_part.replace(out_path)
+        except TTSError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — network/service failures are surfaced
+            raise TTSError(f"edge-tts synthesis failed: {exc}") from exc
+        finally:
+            mp3_part.unlink(missing_ok=True)
+            wav_part.unlink(missing_ok=True)
+
+
 class MockTTS:
     """Deterministic silent-WAV adapter for environments without Piper.
 
@@ -228,9 +299,11 @@ def make_tts(provider: str) -> TTSAdapter:
         return PiperTTS()
     if key == "chatterbox":
         return ChatterboxTTS()
+    if key in {"edge_tts", "edge-tts"}:
+        return EdgeTTS()
     if key == "mock":
         return MockTTS()
-    raise TTSError(f"unknown tts provider: {provider!r} (expected piper|chatterbox|mock)")
+    raise TTSError(f"unknown tts provider: {provider!r} (expected piper|chatterbox|edge_tts|mock)")
 
 
 def _synthesize_segmented(
@@ -317,7 +390,7 @@ def synthesize_script(
     if script.narration_disabled or not script.full_text.strip():
         raise TTSError("cannot synthesize an empty/disabled narration script")
     fp = script_tts_fingerprint(cfg, script)
-    if len(script.segments) > 1 and adapter.name in {"piper", "chatterbox"}:
+    if len(script.segments) > 1 and adapter.name in {"piper", "chatterbox", "edge_tts"}:
         _synthesize_segmented(adapter, script, out_path, cfg)
     else:
         adapter.synthesize(script.full_text, out_path, cfg)

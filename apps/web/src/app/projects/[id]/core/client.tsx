@@ -612,6 +612,7 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
                     <span>Source video language</span>
                     <select value={language} onChange={e => setLanguage(e.target.value)}>
                       <option value="hi">Hindi (hi)</option>
+                      <option value="gu">Gujarati (gu)</option>
                       <option value="en">English (en)</option>
                       <option value="ja">Japanese (ja)</option>
                     </select>
@@ -678,6 +679,7 @@ export default function CoreCreator({ projectId }: { projectId: string }) {
                           }}
                         >
                           <option value="hi">Hindi (hi)</option>
+                          <option value="gu">Gujarati (gu)</option>
                           <option value="en">English (en)</option>
                         </select>
                       </label>

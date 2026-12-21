@@ -69,6 +69,16 @@ def llm_provider_name(settings: Settings) -> str:
     return "" if p == "none" else p
 
 
+def vlm_provider_name(settings: Settings) -> str:
+    """The configured VLM provider key (``vlm-<provider>`` or '' when disabled)."""
+    if not settings.vlm_enabled:
+        return ""
+    p = (settings.vlm_provider or "").strip().lower()
+    if not p or p == "none":
+        return ""
+    return f"vlm-{p}"
+
+
 def run_provider_health_check(settings: Settings, db: Database,
                               provider: str) -> HealthCheckOutcome:
     """Execute one real connectivity check and persist its result.
@@ -77,8 +87,11 @@ def run_provider_health_check(settings: Settings, db: Database,
     this name) and :class:`HealthCheckBusyError` (check already running).
     """
     name = (provider or "").strip().lower()
-    configured = llm_provider_name(settings)
-    if not configured or name != configured:
+    configured_llm = llm_provider_name(settings)
+    configured_vlm = vlm_provider_name(settings)
+    is_llm = bool(configured_llm and name == configured_llm)
+    is_vlm = bool(configured_vlm and name == configured_vlm)
+    if not is_llm and not is_vlm:
         raise ProviderNotConfiguredError(
             f"provider {provider!r} is not the configured AI provider")
 
@@ -88,7 +101,7 @@ def run_provider_health_check(settings: Settings, db: Database,
                 f"a health check for {name!r} is already running")
         _inflight.add(name)
     try:
-        outcome = _probe(settings, name)
+        outcome = _probe(settings, name, is_vlm=is_vlm)
         AiHealthCheckRepository(db).record(
             provider=name, status=outcome.status,
             latency_ms=outcome.latency_ms, error=outcome.error)
@@ -101,15 +114,28 @@ def run_provider_health_check(settings: Settings, db: Database,
             _inflight.discard(name)
 
 
-def _probe(settings: Settings, provider: str) -> HealthCheckOutcome:
+def _probe(settings: Settings, provider: str, *, is_vlm: bool = False) -> HealthCheckOutcome:
     try:
-        impl = make_provider(
-            provider,
-            model=settings.ai_model,
-            base_url=settings.ai_base_url,
-            api_key=(settings.ai_api_key.get_secret_value()
-                     if settings.ai_api_key else None),
-        )
+        if is_vlm:
+            vlm_secret = (
+                settings.vlm_api_key
+                or settings.ai_gemini_api_key
+                or settings.ai_api_key
+            )
+            impl = make_provider(
+                settings.vlm_provider,
+                model=settings.vlm_model,
+                base_url=settings.vlm_base_url,
+                api_key=(vlm_secret.get_secret_value() if vlm_secret else None),
+            )
+        else:
+            impl = make_provider(
+                provider,
+                model=settings.ai_model,
+                base_url=settings.ai_base_url,
+                api_key=(settings.ai_api_key.get_secret_value()
+                         if settings.ai_api_key else None),
+            )
     except ProviderError as exc:
         # e.g. openai-compatible without base_url/model -> cannot reach
         return HealthCheckOutcome(provider, "unhealthy", None,
@@ -182,5 +208,16 @@ def health_rows(db: Database, settings: Settings) -> list[dict[str, object]]:
             "error": last.get("error") if last else None,
             "checked_at": last.get("checked_at") if last else None,
             "latency_ms": last.get("latency_ms") if last else None,
+        })
+    vlm_key = vlm_provider_name(settings)
+    if vlm_key:
+        last_vlm = AiHealthCheckRepository(db).latest(vlm_key)
+        rows.append({
+            "provider": vlm_key,
+            "model": settings.vlm_model or None,
+            "health": str(last_vlm["status"]) if last_vlm else "unknown",
+            "error": last_vlm.get("error") if last_vlm else None,
+            "checked_at": last_vlm.get("checked_at") if last_vlm else None,
+            "latency_ms": last_vlm.get("latency_ms") if last_vlm else None,
         })
     return rows

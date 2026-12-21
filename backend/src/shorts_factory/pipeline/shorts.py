@@ -33,7 +33,11 @@ from ..ai.metadata import (
 from ..ai.providers import GeminiProvider, LLMProvider, make_provider
 from ..audio.mix import MixConfig, MixError, compose_audio
 from ..candidates.model import Candidate
-from ..candidates.requirements import ShortRequirements
+from ..candidates.requirements import (
+    ShortRequirements,
+    kept_intervals_for_cuts,
+    normalize_timeline_cuts,
+)
 from ..config import Settings
 from ..db.repos import (
     AiJobRepository,
@@ -52,6 +56,7 @@ from ..models import Job
 from ..narration.generate import (
     disabled_narration,
     generate_narration,
+    gujarati_word_rates,
     hindi_word_rates,
     recap_word_rates,
     viral_hook_word_rates,
@@ -637,6 +642,72 @@ def _h_direct(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     _chain(queue, short, "direct")
 
 
+def _wav_duration_s(path: Path) -> float:
+    """Return WAV duration in seconds, or 0.0 if unreadable."""
+    try:
+        with wave.open(str(path), "rb") as wf:
+            rate = wf.getframerate()
+            return (wf.getnframes() / float(rate)) if rate > 0 else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _prepare_narration_audio(
+    audio_path: Path,
+    short: dict[str, Any],
+    reqs: ShortRequirements,
+    deps: ShortDeps,
+) -> tuple[Path | None, tempfile.TemporaryDirectory[str] | None]:
+    """Slice *audio_path* to the intervals kept after ``timeline_cuts``."""
+    if not reqs.timeline_cuts and reqs.intro_skip_s <= 0 and reqs.outro_skip_s <= 0:
+        return audio_path, None
+
+    total_duration_s = _wav_duration_s(audio_path)
+    if total_duration_s <= 0 and deps.sources and hasattr(deps.sources, "get"):
+        src_rec = deps.sources.get(short.get("source_id", ""))
+        src_dur = getattr(src_rec, "duration_s", None)
+        if src_dur is None and isinstance(src_rec, dict):
+            src_dur = src_rec.get("duration_s")
+        if isinstance(src_dur, (int, float)) and src_dur > 0:
+            total_duration_s = float(src_dur)
+    if total_duration_s <= 0:
+        return audio_path, None
+
+    cuts = normalize_timeline_cuts(
+        reqs.timeline_cuts,
+        intro_skip_s=reqs.intro_skip_s,
+        outro_skip_s=reqs.outro_skip_s,
+        source_duration_s=total_duration_s,
+    )
+    if not cuts:
+        return audio_path, None
+
+    kept = kept_intervals_for_cuts(cuts, total_duration_s)
+    if not kept:
+        return None, None
+    if len(kept) == 1 and kept[0][0] <= 0.05 and kept[0][1] >= total_duration_s - 0.05:
+        return audio_path, None
+
+    tmp_dir = tempfile.TemporaryDirectory(prefix="narrate-audio-")
+    try:
+        dst = Path(tmp_dir.name) / "kept.wav"
+        deps.media.slice_kept_audio(audio_path, dst, kept)
+        log.info(
+            "narrate: trimmed audio to kept intervals",
+            extra={
+                "context": {
+                    "short": short["id"],
+                    "kept_intervals": kept,
+                    "source_duration_s": round(total_duration_s, 3),
+                }
+            },
+        )
+        return dst, tmp_dir
+    except Exception:
+        tmp_dir.cleanup()
+        raise
+
+
 def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
     """Generate narration for a short.
 
@@ -709,23 +780,42 @@ def _h_narrate(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         audio_path = _artifact_for(short["source_id"], "audio-extract", deps)
         if isinstance(provider, GeminiProvider) and audio_path and audio_path.is_file():
             gemini = provider
-            with gemini.uploaded_audio(audio_path) as audio_uri:
-                class AudioProvider:
-                    name = gemini.name
+            upload_path, tmp_audio_dir = _prepare_narration_audio(
+                audio_path, short, reqs, deps,
+            )
+            try:
+                if upload_path is not None:
+                    with gemini.uploaded_audio(upload_path) as audio_uri:
+                        class AudioProvider:
+                            name = gemini.name
 
-                    def complete(self, system: str, user: str) -> str:
-                        return gemini.complete_audio_file(system, user, audio_uri)
+                            def complete(self, system: str, user: str) -> str:
+                                return gemini.complete_audio_file(system, user, audio_uri)
 
-                outcome = generate_narration(
-                    candidate, reqs, AudioProvider(),
-                    provider_model=deps.settings.ai_model or provider.name,
-                    max_retries=deps.settings.ai_max_retries,
-                    words_per_minute=deps.settings.narration_words_per_minute,
-                    max_words_per_minute=deps.settings.narration_max_words_per_minute,
-                    segment_gap_s=deps.settings.narration_segment_gap_s,
-                    visual_scenes=visual_scenes,
-                    initial_errors=initial_errors,
-                )
+                        outcome = generate_narration(
+                            candidate, reqs, AudioProvider(),
+                            provider_model=deps.settings.ai_model or provider.name,
+                            max_retries=deps.settings.ai_max_retries,
+                            words_per_minute=deps.settings.narration_words_per_minute,
+                            max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                            segment_gap_s=deps.settings.narration_segment_gap_s,
+                            visual_scenes=visual_scenes,
+                            initial_errors=initial_errors,
+                        )
+                else:
+                    outcome = generate_narration(
+                        candidate, reqs, provider,
+                        provider_model=deps.settings.ai_model or provider.name,
+                        max_retries=deps.settings.ai_max_retries,
+                        words_per_minute=deps.settings.narration_words_per_minute,
+                        max_words_per_minute=deps.settings.narration_max_words_per_minute,
+                        segment_gap_s=deps.settings.narration_segment_gap_s,
+                        visual_scenes=visual_scenes,
+                        initial_errors=initial_errors,
+                    )
+            finally:
+                if tmp_audio_dir is not None:
+                    tmp_audio_dir.cleanup()
         elif router is not None:
             from ..ai.routed_narration import generate_narration_routed
 
@@ -862,20 +952,24 @@ def _h_time(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or "en"
     )
     _wpm_is_default = words_per_minute == deps.settings.narration_words_per_minute == 150.0
-    if output_lang.startswith("hi"):
+    if output_lang.lower().startswith("hi"):
         words_per_minute, max_words_per_minute = hindi_word_rates(
             words_per_minute, max_words_per_minute
         )
+    elif output_lang.lower().startswith("gu"):
+        words_per_minute, max_words_per_minute = gujarati_word_rates(
+            words_per_minute, max_words_per_minute
+        )
     if is_recap:
-        # Pass is_default and language so Hindi recap gets 135/160 wpm and
-        # English recap gets 175/205 wpm.
+        # Pass is_default and language so Hindi recap gets 135/160 wpm,
+        # Gujarati recap gets 110/130 wpm, and English recap gets 175/205 wpm.
         words_per_minute, max_words_per_minute = recap_word_rates(
             words_per_minute,
             max_words_per_minute,
             is_default=_wpm_is_default,
             language=output_lang,
         )
-    elif is_viral_hook and not output_lang.startswith("hi"):
+    elif is_viral_hook and not output_lang.lower().startswith(("hi", "gu")):
         words_per_minute, max_words_per_minute = viral_hook_word_rates(
             words_per_minute, max_words_per_minute
         )
@@ -1080,25 +1174,38 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
         or (short.get("requirements") or {}).get("output_language")
         or "en"
     )
-    is_hindi_tts = tts_lang.lower().startswith("hi")
-    if is_recap:
-        # Do not speed up Hindi TTS (0.95x makes Devanagari rush ahead of subtitles).
-        eff_length_scale = (
-            deps.settings.piper_length_scale
-            if (gen_cfg.get("speech_rate") or is_hindi_tts)
-            else 0.95
-        )
+    is_indic_tts = tts_lang.lower().startswith(("hi", "gu"))
+    is_gujarati_tts = tts_lang.lower().startswith("gu")
+    explicit_rate = gen_cfg.get("speech_rate")
+    # EdgeTTS (used for Gujarati) should default to 1.0x (calm podcast pace)
+    # rather than inheriting Piper's 0.92 length_scale (+9% speedup).
+    default_length_scale = (
+        1.0
+        if (deps.settings.tts_provider == "edge_tts" or is_gujarati_tts)
+        else deps.settings.piper_length_scale
+    )
+    if explicit_rate:
+        eff_length_scale = round(1.0 / float(explicit_rate), 4)
+    elif is_recap or is_viral_hook:
+        # Do not speed up Hindi/Gujarati TTS (0.95x makes Indic scripts rush ahead of subtitles).
+        eff_length_scale = default_length_scale if is_indic_tts else 0.95
+    else:
+        eff_length_scale = default_length_scale
+
+    if is_gujarati_tts:
+        eff_sentence_silence = 0.20
+    elif is_recap:
         eff_sentence_silence = 0.12
     elif is_viral_hook:
-        eff_length_scale = (
-            deps.settings.piper_length_scale
-            if (gen_cfg.get("speech_rate") or is_hindi_tts)
-            else 0.95
-        )
         eff_sentence_silence = 0.10
     else:
-        eff_length_scale = deps.settings.piper_length_scale
         eff_sentence_silence = deps.settings.piper_sentence_silence
+
+    eff_pitch = (
+        "-3Hz"
+        if (deps.settings.tts_provider == "edge_tts" and is_gujarati_tts)
+        else "+0Hz"
+    )
 
     cfg = TTSConfig(
         provider=deps.settings.tts_provider,
@@ -1108,9 +1215,11 @@ def _h_tts(job: Job, queue: JobQueue, deps: ShortDeps) -> None:
                else deps.settings.piper_model),
         config=(None if deps.settings.tts_provider == "chatterbox"
                 else deps.settings.piper_config),
+        voice=getattr(deps.settings, "edge_tts_voice", None),
         length_scale=eff_length_scale,
         sentence_silence=eff_sentence_silence,
         language=tts_lang,
+        pitch=eff_pitch,
     )
     from ..generation import generation_from_requirements
     from ..tts.pronunciation import speech_script

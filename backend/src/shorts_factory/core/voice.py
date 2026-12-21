@@ -84,14 +84,28 @@ def _translate_for_dub(
     )
     if provider is None:
         return clean
-    max_words = max(4, int(duration_s * 2.5))
+    out_lang_lower = output_language.lower()
+    if out_lang_lower.startswith("gu"):
+        words_per_sec = 1.75  # ~105 WPM calm podcast/explainer Gujarati
+        tone_hint = (
+            "natural, everyday spoken Gujarati (calm podcast/explainer style, like a real Gujarati "
+            "speaker talking — NEVER stiff, bookish, or Google-Translate style; use natural spoken "
+            "connectors like 'હોય ને', 'તો', 'એટલે', 'સમજો' and short breathable phrases)"
+        )
+    elif out_lang_lower.startswith("hi"):
+        words_per_sec = 2.0  # ~120 WPM natural Hindi
+        tone_hint = "natural spoken style"
+    else:
+        words_per_sec = 2.5
+        tone_hint = "natural spoken style"
+    max_words = max(4, int(duration_s * words_per_sec))
     system = (
-        "You translate short comedic dialogue for voice dubbing. "
+        "You translate short video dialogue for voice dubbing. "
         "Return ONLY the translated spoken text, no quotes or commentary."
     )
     user = (
-        f"Translate this comedic line from '{source_language}' to '{output_language}' "
-        f"in natural spoken style (max ~{max_words} words so it fits in {duration_s:.1f}s):\n"
+        f"Translate this line from '{source_language}' to '{output_language}' "
+        f"in {tone_hint} (max ~{max_words} words so it fits calmly in {duration_s:.1f}s):\n"
         f"{clean}"
     )
     try:
@@ -175,19 +189,23 @@ def dub_core_moment(
         if matching:
             chosen_id = matching[0].id
     voice_info = resolve_voice_model(settings, chosen_id)
+    is_gujarati = output_language.lower().startswith("gu")
     cfg = TTSConfig(
         provider=voice_info.provider,
         executable=str(getattr(settings, "piper_executable", "piper")),
         model=Path(voice_info.path) if voice_info.path else None,
-        config=Path(voice_info.config_path) if voice_info.config_path else None,
+        config=Path(voice_info.config_path) if getattr(voice_info, "config_path", None) else None,
+        voice=voice_info.id if voice_info.provider == "edge_tts" else None,
+        length_scale=1.0,
         language=output_language,
+        pitch="-3Hz" if (voice_info.provider == "edge_tts" and is_gujarati) else "+0Hz",
     )
     raw_dub = output.parent / f"{output.stem}-dub.wav"
     make_tts(voice_info.provider).synthesize(spoken, raw_dub, cfg)
     dub_dur = inspect_wav(raw_dub)
     dub_filter = f"apad,atrim=duration={duration},asetpts=PTS-STARTPTS"
     if dub_dur > duration > 0:
-        speed = min(3.0, (dub_dur / duration) * 1.03)
+        speed = min(1.35, dub_dur / duration)
         dub_filter = f"{_atempo_chain(speed)},apad,atrim=duration={duration},asetpts=PTS-STARTPTS"
 
     bed_input = bed_path or original

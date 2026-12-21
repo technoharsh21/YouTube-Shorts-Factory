@@ -1008,7 +1008,14 @@ export default function Wizard({ projectId }: { projectId: string }) {
     setError(null);
     advancedRef.current = false;
     try {
-      await api(`/sources/${source.id}/analyze`, { method: 'POST' });
+      await api(`/sources/${source.id}/analyze`, {
+        method: 'POST',
+        json: {
+          timeline_cuts: timelineCuts,
+          intro_skip_s: introSkipS,
+          outro_skip_s: outroSkipS,
+        },
+      });
       autoFlow.current = true;
       setPhase('analyze');
       await analysis.refresh();

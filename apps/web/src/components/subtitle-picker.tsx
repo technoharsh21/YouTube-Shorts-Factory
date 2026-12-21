@@ -59,6 +59,7 @@ export const TRANSCRIPTION_LANGUAGES: ReadonlyArray<{ code: string; label: strin
   { code: '', label: 'Auto-detect (default)' },
   { code: 'en', label: 'English' },
   { code: 'hi', label: 'Hindi' },
+  { code: 'gu', label: 'Gujarati' },
   { code: 'es', label: 'Spanish' },
   { code: 'fr', label: 'French' },
   { code: 'de', label: 'German' },

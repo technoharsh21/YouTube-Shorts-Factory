@@ -96,6 +96,31 @@ def normalize_timeline_cuts(
     return collapsed
 
 
+def kept_intervals_for_cuts(
+    cuts: list[TimelineCut],
+    total_duration_s: float,
+    *,
+    min_interval_s: float = 1.0,
+) -> list[tuple[float, float]]:
+    """Return sorted ``(start_s, end_s)`` intervals kept after removing *cuts*."""
+    if total_duration_s <= 0:
+        return []
+    if not cuts:
+        return [(0.0, float(total_duration_s))]
+
+    kept: list[tuple[float, float]] = []
+    cursor = 0.0
+    for cut in cuts:
+        start = max(0.0, min(float(cut.start_s), float(total_duration_s)))
+        end = max(0.0, min(float(cut.end_s), float(total_duration_s)))
+        if start - cursor >= min_interval_s:
+            kept.append((round(cursor, 3), round(start, 3)))
+        cursor = max(cursor, end)
+    if float(total_duration_s) - cursor >= min_interval_s:
+        kept.append((round(cursor, 3), round(float(total_duration_s), 3)))
+    return kept
+
+
 class SeriesContext(BaseModel):
     """Grounded continuity shared by every part of one generated series."""
 

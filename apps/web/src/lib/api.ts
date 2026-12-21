@@ -2,8 +2,71 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8750';
+const API_URL_STORAGE_KEY = 'ssf_api_url';
+
+export const DEFAULT_API_URL = (
+  process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8750'
+).replace(/\/+$/, '');
+
+export function normalizeApiUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function resolveInitialApiUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_API_URL;
+  try {
+    const fromQuery = normalizeApiUrl(
+      new URLSearchParams(window.location.search).get('api'),
+    );
+    if (fromQuery) {
+      window.localStorage.setItem(API_URL_STORAGE_KEY, fromQuery);
+      return fromQuery;
+    }
+    const fromStorage = normalizeApiUrl(
+      window.localStorage.getItem(API_URL_STORAGE_KEY),
+    );
+    if (fromStorage) return fromStorage;
+  } catch {
+    /* ignore storage/URL errors in restricted contexts */
+  }
+  return DEFAULT_API_URL;
+}
+
+export const API_URL = resolveInitialApiUrl();
+
+export function setApiUrlOverride(
+  rawUrl: string,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const normalized = normalizeApiUrl(rawUrl);
+  if (!normalized) {
+    return { ok: false, error: 'Enter a valid http:// or https:// URL.' };
+  }
+  try {
+    window.localStorage.setItem(API_URL_STORAGE_KEY, normalized);
+  } catch {
+    return { ok: false, error: 'Could not save URL to browser storage.' };
+  }
+  return { ok: true, url: normalized };
+}
+
+export function clearApiUrlOverride(): void {
+  try {
+    window.localStorage.removeItem(API_URL_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 /** Typed error carrying an actionable, human-readable message. */
 export class ApiError extends Error {

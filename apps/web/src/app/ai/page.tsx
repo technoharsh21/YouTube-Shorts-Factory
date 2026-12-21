@@ -1,264 +1,28 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
-import { uploadWithProgress, useApi } from '@/lib/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, useApi } from '@/lib/api';
+import { ProviderHealthSection } from './_components/provider-health-section';
+import { RoutingPolicySection, TaskRoutingSection } from './_components/routing-section';
+import type {
+  HealthStatus,
+  ModelInfo,
+  ProviderInfo,
+  RoutingConfig,
+  TaskMap,
+} from './_components/types';
 import {
-  Badge,
-  Card,
-  EmptyState,
-  ErrorState,
-  KV,
-  Loading,
-  PageHeader,
-  Stat,
-  humanize,
-} from '@/components/ui';
-
-/* ── backend response shapes (mirrors ai_routes.py) ───────────────────── */
-
-type ProviderInfo = {
-  name: string;
-  type: string; // "llm" | "vlm" | ""
-  model: string;
-  capabilities: string[];
-  enabled: boolean;
-  health: string;
-  priority: number;
-  task_overrides: Record<string, string>;
-};
-
-type ModelInfo = {
-  provider: string;
-  model: string;
-  type: string;
-  capabilities: string[];
-  priority: number;
-  enabled: boolean;
-  cost_input: number | null;
-  cost_output: number | null;
-};
-
-type HealthStatus = {
-  provider: string;
-  health: string;
-  is_healthy: boolean;
-  is_degraded: boolean;
-  is_unavailable: boolean;
-};
-
-type RoutingConfig = {
-  fallback_enabled: boolean;
-  max_retries: number;
-  retry_backoff_base: number;
-  routing_version: string;
-  task_overrides: Record<string, Record<string, string>>;
-  default_llm_provider: string;
-  default_llm_model: string;
-  default_vlm_provider: string;
-  default_vlm_model: string;
-};
-
-/** task name → required capability list (GET /ai/tasks). */
-type TaskMap = Record<string, string[]>;
-
-type FetchState<T> = {
-  data: T | null;
-  error: { message: string } | null;
-  loading: boolean;
-  refresh: () => Promise<void>;
-};
-
-/* ── per-card fetch wrapper: one endpoint failing never blanks the page ─ */
-
-function FetchCard<T>({
-  title,
-  state,
-  emptyWhen,
-  empty,
-  children,
-}: {
-  title: string;
-  state: FetchState<T>;
-  emptyWhen?: (data: T) => boolean;
-  empty?: { title: string; hint: ReactNode };
-  children: (data: T) => ReactNode;
-}) {
-  if (state.loading && state.data === null) {
-    return (
-      <Card title={title}>
-        <Loading />
-      </Card>
-    );
-  }
-  if (state.data === null) {
-    return (
-      <Card title={title}>
-        <ErrorState error={state.error ?? { message: 'No data.' }} onRetry={() => void state.refresh()} />
-      </Card>
-    );
-  }
-  if (emptyWhen && emptyWhen(state.data) && empty) {
-    return (
-      <Card title={title}>
-        <EmptyState title={empty.title} hint={empty.hint} />
-      </Card>
-    );
-  }
-  return <Card title={title}>{children(state.data)}</Card>;
-}
-
-function CapChips({ caps }: { caps: string[] }) {
-  if (caps.length === 0) return <span className="muted">—</span>;
-  return (
-    <span className="btn-row" style={{ display: 'inline-flex' }}>
-      {caps.map((c) => (
-        <span key={c} className="badge muted">
-          {humanize(c)}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** Health lookup: /ai/providers prefixes VLM entries with "vlm-",
- *  /ai/health does not — try both spellings. */
-function healthFor(
-  healthMap: Map<string, string>,
-  name: string,
-): string | undefined {
-  return (
-    healthMap.get(name) ??
-    healthMap.get(name.replace(/^vlm-/, '')) ??
-    healthMap.get(`vlm-${name}`)
-  );
-}
-
-const capsSatisfied = (
-  required: string[],
-  available: string[],
-): boolean => required.every((c) => available.includes(c));
-
-/* ── narration voices (installed + user-uploaded Piper models) ─────────── */
-
-type VoiceRow = {
-  id: string;
-  label: string;
-  is_default: boolean;
-  language?: string;
-  quality?: string;
-};
-
-function VoicesCard() {
-  const voices = useApi<VoiceRow[]>('/render/voices');
-  const [modelFile, setModelFile] = useState<File | null>(null);
-  const [sidecarFile, setSidecarFile] = useState<File | null>(null);
-  const [replace, setReplace] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-
-  async function upload() {
-    if (!modelFile) return;
-    setBusy(true);
-    setError(null);
-    setDone(null);
-    const form = new FormData();
-    form.append('model_file', modelFile, modelFile.name);
-    if (sidecarFile) form.append('config_file', sidecarFile, sidecarFile.name);
-    try {
-      await uploadWithProgress(
-        `/render/voices${replace ? '?replace=true' : ''}`,
-        form,
-        (sent, total) =>
-          setProgress(`${Math.round((sent / Math.max(total, 1)) * 100)}%`),
-      );
-      setDone(`Voice installed from ${modelFile.name}.`);
-      setModelFile(null);
-      setSidecarFile(null);
-      setProgress(null);
-      void voices.refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Upload failed.');
-      setProgress(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Card title="Narration voices">
-      {voices.loading && voices.data === null ? <Loading /> : null}
-      {voices.error && voices.data === null ? (
-        <ErrorState error={voices.error} onRetry={() => void voices.refresh()} />
-      ) : null}
-      {voices.data && (
-        <>
-          <table>
-            <thead>
-              <tr>
-                <th>Voice</th>
-                <th>Id</th>
-                <th>Language</th>
-                <th>Quality</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {voices.data.map((v) => (
-                <tr key={v.id}>
-                  <td>{v.label}</td>
-                  <td className="mono">{v.id}</td>
-                  <td>{v.language ? v.language.toUpperCase() : '—'}</td>
-                  <td>{v.quality ? humanize(v.quality) : '—'}</td>
-                  <td>
-                    {v.is_default ? (
-                      <Badge status="READY" label="Server default" />
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div style={{ marginTop: 12 }}>
-            <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-              Add a Piper voice (*.onnx model + its matching *.onnx.json
-              sidecar — e.g. any voice from the Piper voice gallery). It
-              appears in every generation form immediately.
-            </div>
-            <div className="btn-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <input type="file" accept=".onnx"
-                aria-label="Piper voice model (.onnx)"
-                onChange={(e) => setModelFile(e.target.files?.[0] ?? null)} />
-              <input type="file" accept=".json"
-                aria-label="Voice config sidecar (.onnx.json)"
-                onChange={(e) => setSidecarFile(e.target.files?.[0] ?? null)} />
-              <label className="muted" style={{ alignSelf: 'center', fontSize: 12 }}>
-                <input type="checkbox" checked={replace}
-                  onChange={(e) => setReplace(e.target.checked)} />{' '}
-                replace existing
-              </label>
-              <button onClick={() => void upload()}
-                disabled={busy || !modelFile}>
-                {busy ? `Adding…${progress ? ` ${progress}` : ''}` : 'Add voice'}
-              </button>
-            </div>
-            {error && (
-              <div style={{ color: 'var(--err)', marginTop: 8, fontSize: 13 }}>
-                {error}
-              </div>
-            )}
-            {done && (
-              <div className="muted" style={{ marginTop: 8, fontSize: 13 }}>
-                {done}
-              </div>
-            )}
-          </div>
-        </>
-      )}
-    </Card>
-  );
-}
+  IconActivity,
+  IconGitBranch,
+  IconLock,
+  IconRefresh,
+  IconServer,
+  IconShield,
+  IconSpinner,
+  OverviewCard,
+  StatusBadge,
+} from './_components/ui-primitives';
+import { VoicesSection } from './_components/voices-section';
 
 export default function AiPage() {
   const providers = useApi<ProviderInfo[]>('/ai/providers');
@@ -267,380 +31,266 @@ export default function AiPage() {
   const config = useApi<RoutingConfig>('/ai/config');
   const tasks = useApi<TaskMap>('/ai/tasks');
 
-  const refreshAll = () => {
-    void providers.refresh();
-    void models.refresh();
-    void health.refresh();
-    void config.refresh();
-    void tasks.refresh();
+  const [checkingProviders, setCheckingProviders] = useState<string[]>([]);
+  const [healthCheckError, setHealthCheckError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [voicesRefreshSignal, setVoicesRefreshSignal] = useState(0);
+  const [typeFilter, setTypeFilter] = useState<'all' | 'llm' | 'vlm'>('all');
+  const [taskQuery, setTaskQuery] = useState('');
+  const autoCheckedRef = useRef(false);
+
+  const runHealthChecks = useCallback(
+    async (targets?: string[]) => {
+      const list = targets ?? (health.data ?? []).map((h) => h.provider);
+      if (list.length === 0) return;
+      setHealthCheckError(null);
+      setCheckingProviders((prev) => Array.from(new Set([...prev, ...list])));
+      try {
+        const results = await Promise.allSettled(
+          list.map((provider) =>
+            api<HealthStatus>('/ai/health-check', {
+              method: 'POST',
+              json: { provider },
+            }),
+          ),
+        );
+        const failed = results.find((r) => r.status === 'rejected');
+        if (failed && failed.status === 'rejected') {
+          setHealthCheckError(
+            failed.reason instanceof Error
+              ? failed.reason.message
+              : 'Health check failed.',
+          );
+        }
+        await Promise.all([health.refresh(), providers.refresh()]);
+      } finally {
+        setCheckingProviders((prev) => prev.filter((p) => !list.includes(p)));
+      }
+    },
+    [health, providers],
+  );
+
+  useEffect(() => {
+    if (autoCheckedRef.current || !health.data || health.data.length === 0) {
+      return;
+    }
+    autoCheckedRef.current = true;
+    void runHealthChecks(health.data.map((h) => h.provider));
+  }, [health.data, runHealthChecks]);
+
+  const isCheckingAny = checkingProviders.length > 0;
+
+  const refreshAll = async () => {
+    setRefreshing(true);
+    try {
+      setVoicesRefreshSignal((n) => n + 1);
+      await Promise.all([
+        providers.refresh(),
+        models.refresh(),
+        health.refresh(),
+        config.refresh(),
+        tasks.refresh(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const providerList = providers.data ?? [];
+  const healthByProvider = new Map((health.data ?? []).map((h) => [h.provider, h]));
   const healthMap = new Map((health.data ?? []).map((h) => [h.provider, h.health]));
   const modelList = models.data ?? [];
   const healthyCount = (health.data ?? []).filter((h) => h.is_healthy).length;
+  const providerKeys = new Set(providerList.map((p) => `${p.name}:${p.model}`));
+  const extraModels = modelList.filter(
+    (m) => !providerKeys.has(`${m.provider}:${m.model}`),
+  );
   const taskMap = tasks.data ?? {};
+  const taskCount = Object.keys(taskMap).length;
+  const overrideCount = config.data
+    ? Object.keys(config.data.task_overrides).length
+    : 0;
 
-  const envHint = (
-    <>
-      Providers come from environment configuration on the backend:{' '}
-      <span className="mono">SSF_AI_PROVIDER</span> /{' '}
-      <span className="mono">SSF_AI_MODEL</span> for the text LLM and{' '}
-      <span className="mono">SSF_VLM_ENABLED</span> /{' '}
-      <span className="mono">SSF_VLM_PROVIDER</span> /{' '}
-      <span className="mono">SSF_VLM_MODEL</span> for vision. API keys stay
-      server-side and are never returned by the API.
-    </>
-  );
+  const healthTone: 'default' | 'ok' | 'warn' | 'err' =
+    health.data && health.data.some((h) => h.is_unavailable)
+      ? 'err'
+      : health.data && health.data.some((h) => h.is_degraded)
+        ? 'warn'
+        : health.data && health.data.length > 0 && healthyCount === health.data.length
+          ? 'ok'
+          : 'default';
+
+  const gatewayStatusLabel = isCheckingAny
+    ? 'Checking'
+    : healthTone === 'ok'
+      ? 'Operational'
+      : healthTone === 'err'
+        ? 'Unavailable'
+        : healthTone === 'warn'
+          ? 'Degraded'
+          : 'Pending';
+
+  const gatewayStatusKey = isCheckingAny
+    ? 'checking'
+    : healthTone === 'ok'
+      ? 'operational'
+      : healthTone === 'err'
+        ? 'unavailable'
+        : healthTone === 'warn'
+          ? 'degraded'
+          : 'unknown';
+
+  const roleSummary = providerList
+    .map((p) => p.type.toUpperCase())
+    .filter(Boolean)
+    .join(' · ');
 
   return (
-    <>
-      <PageHeader
-        title="AI and Models"
-        subtitle="Provider routing, model registry and health — read-only, never shows secrets"
-        actions={
-          <button className="secondary" onClick={refreshAll}>
-            Refresh
-          </button>
-        }
-      />
-
-      <div className="grid stats">
-        <Stat value={providerList.length} label="Configured providers" />
-        <Stat
-          value={health.data ? `${healthyCount}/${health.data.length}` : '—'}
-          label="Providers healthy"
-          tone={
-            health.data && health.data.some((h) => h.is_unavailable)
-              ? 'err'
-              : health.data && health.data.some((h) => h.is_degraded)
-                ? 'warn'
-                : undefined
-          }
-        />
-        <Stat value={modelList.length} label="Registered models" />
-        <Stat value={Object.keys(taskMap).length} label="Routed tasks" />
-      </div>
-
-      <div className="section-gap">
-        <FetchCard
-          title="Providers"
-          state={providers}
-          emptyWhen={(d) => d.length === 0}
-          empty={{
-            title: 'No AI providers configured',
-            hint: envHint,
-          }}
-        >
-          {(data) => (
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Type</th>
-                  <th>Default model</th>
-                  <th>Capabilities</th>
-                  <th>Health</th>
-                  <th>Priority</th>
-                  <th>Enabled</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.map((p) => (
-                  <tr key={`${p.type}:${p.name}`}>
-                    <td>{p.name}</td>
-                    <td>{p.type ? humanize(p.type) : '—'}</td>
-                    <td className="mono">{p.model || '—'}</td>
-                    <td>
-                      <CapChips caps={p.capabilities} />
-                    </td>
-                    <td>
-                      <Badge
-                        status={healthFor(healthMap, p.name) ?? p.health}
-                      />
-                    </td>
-                    <td className="mono">{p.priority}</td>
-                    <td>
-                      <Badge
-                        status={p.enabled ? 'READY' : 'DISABLED'}
-                        label={p.enabled ? 'Enabled' : 'Disabled'}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </FetchCard>
-
-        <FetchCard
-          title="Models"
-          state={models}
-          emptyWhen={(d) => d.length === 0}
-          empty={{
-            title: 'No models registered',
-            hint: envHint,
-          }}
-        >
-          {(data) => (
-            <table>
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Model</th>
-                  <th>Type</th>
-                  <th>Capabilities</th>
-                  <th>Priority</th>
-                  <th>Enabled</th>
-                  <th>Cost (in / out)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.map((m) => (
-                  <tr key={`${m.provider}:${m.model}`}>
-                    <td>{m.provider}</td>
-                    <td className="mono">{m.model || '—'}</td>
-                    <td>{m.type ? humanize(m.type) : '—'}</td>
-                    <td>
-                      <CapChips caps={m.capabilities} />
-                    </td>
-                    <td className="mono">{m.priority}</td>
-                    <td>
-                      <Badge
-                        status={m.enabled ? 'READY' : 'DISABLED'}
-                        label={m.enabled ? 'Enabled' : 'Disabled'}
-                      />
-                    </td>
-                    <td className="muted mono">
-                      {m.cost_input === null && m.cost_output === null
-                        ? '—'
-                        : `${m.cost_input ?? '?'} / ${m.cost_output ?? '?'}`}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </FetchCard>
-      </div>
-
-      {/* Task routing needs tasks + config; models/health degrade gracefully */}
-      <div className="section-gap">
-        <Card title="Task routing">
-          {tasks.loading && tasks.data === null ? (
-            <Loading label="Loading task routing…" />
-          ) : tasks.error && tasks.data === null ? (
-            <ErrorState error={tasks.error} onRetry={() => void tasks.refresh()} />
-          ) : config.error && config.data === null ? (
-            <ErrorState error={config.error} onRetry={() => void config.refresh()} />
-          ) : tasks.data === null || config.data === null ? null : (
-            <TaskRouting
-              tasks={tasks.data}
-              config={config.data}
-              models={models.data}
-              healthMap={healthMap}
-              modelsError={models.error && models.data === null ? models.error.message : null}
-            />
-          )}
-        </Card>
-      </div>
-
-      <div className="section-gap">
-        <FetchCard
-          title="Health"
-          state={health}
-          emptyWhen={(d) => d.length === 0}
-          empty={{
-            title: 'No providers to health-check',
-            hint: envHint,
-          }}
-        >
-          {(data) => (
-            <>
-              {data.map((h) => (
-                <div
-                  key={h.provider}
-                  style={{
-                    display: 'flex',
-                    gap: 10,
-                    alignItems: 'center',
-                    padding: '6px 0',
-                  }}
-                >
-                  <span style={{ minWidth: 180 }}>{h.provider}</span>
-                  <Badge status={h.health} />
-                </div>
-              ))}
-              <p className="muted" style={{ margin: '10px 0 0', fontSize: 12 }}>
-                The health endpoint reports states only (healthy / degraded /
-                unavailable / unknown) — it returns no diagnostic or error
-                strings, and never any credential material.
-              </p>
-            </>
-          )}
-        </FetchCard>
-
-        <FetchCard title="Routing configuration" state={config}>
-          {(c) => (
-            <KV
-              rows={[
-                [
-                  'Fallback enabled',
-                  <Badge
-                    key="fb"
-                    status={c.fallback_enabled ? 'READY' : 'DISABLED'}
-                    label={c.fallback_enabled ? 'Enabled' : 'Disabled'}
-                  />,
-                ],
-                ['Max retries', String(c.max_retries)],
-                ['Retry backoff base', `${c.retry_backoff_base}×`],
-                ['Routing version', c.routing_version],
-                [
-                  'Default LLM',
-                  <span key="llm" className="mono">
-                    {c.default_llm_provider || '—'}
-                    {c.default_llm_model ? ` · ${c.default_llm_model}` : ''}
-                  </span>,
-                ],
-                [
-                  'Default VLM',
-                  <span key="vlm" className="mono">
-                    {c.default_vlm_provider || '—'}
-                    {c.default_vlm_model ? ` · ${c.default_vlm_model}` : ''}
-                  </span>,
-                ],
-              ]}
-            />
-          )}
-        </FetchCard>
-      </div>
-
-      <div className="section-gap">
-        <VoicesCard />
-      </div>
-
-    </>
-  );
-}
-
-/* ── task routing block ────────────────────────────────────────────────── */
-
-function TaskRouting({
-  tasks,
-  config,
-  models,
-  healthMap,
-  modelsError,
-}: {
-  tasks: TaskMap;
-  config: RoutingConfig;
-  models: ModelInfo[] | null;
-  healthMap: Map<string, string>;
-  modelsError: string | null;
-}) {
-  const entries = Object.entries(tasks);
-  if (entries.length === 0) {
-    return <EmptyState title="No AI tasks reported by the backend" />;
-  }
-  return (
-    <>
-      {entries.map(([task, caps]) => {
-        const needsVision = caps.includes('vision');
-        const override = config.task_overrides[task];
-        const primaryProvider =
-          override?.provider ||
-          (needsVision ? config.default_vlm_provider : config.default_llm_provider) ||
-          '';
-        const primaryModel =
-          override?.model ||
-          (needsVision ? config.default_vlm_model : config.default_llm_model) ||
-          '';
-        const fallbacks = (models ?? [])
-          .filter(
-            (m) =>
-              m.enabled &&
-              capsSatisfied(caps, m.capabilities) &&
-              !(m.provider === primaryProvider && m.model === primaryModel),
-          )
-          .sort((a, b) => a.priority - b.priority);
-
-        return (
-          <div
-            key={task}
-            style={{
-              padding: '10px 0',
-              borderTop: '1px solid var(--border)',
-            }}
-          >
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <strong>{humanize(task)}</strong>
-              <CapChips caps={caps} />
-              {override ? (
-                <span className="badge info">Task override</span>
-              ) : (
-                <span className="badge muted">Default routing</span>
-              )}
+    <div className="ai-dashboard min-h-screen text-slate-100">
+      <div className="mx-auto max-w-[1360px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        {/* A. Page Header */}
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-6">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="m-0 text-2xl font-semibold tracking-tight text-slate-100">
+                AI Gateway &amp; Models
+              </h1>
+              <StatusBadge status={gatewayStatusKey} label={gatewayStatusLabel} />
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-[#19212e] px-2.5 py-0.5 text-[11px] font-medium text-slate-400 shadow-2xs">
+                <IconLock className="h-3 w-3 text-slate-400" />
+                Keys server-side only
+              </span>
             </div>
-            <div style={{ marginTop: 6 }}>
-              <KV
-                rows={[
-                  [
-                    'Primary',
-                    primaryProvider ? (
-                      <span key="p">
-                        <span className="mono">
-                          {primaryProvider}
-                          {primaryModel ? ` · ${primaryModel}` : ''}
-                        </span>{' '}
-                        <Badge
-                          status={healthFor(healthMap, primaryProvider) ?? 'unknown'}
-                        />
-                      </span>
-                    ) : (
-                      <span className="muted">
-                        No provider configured for this task
-                      </span>
-                    ),
-                  ],
-                ]}
-              />
-            </div>
-            <div style={{ marginTop: 6 }}>
-              <div className="muted" style={{ fontSize: 12 }}>
-                Fallback chain{' '}
-                {config.fallback_enabled
-                  ? '(enabled providers with matching capabilities, by priority)'
-                  : '— disabled in routing config'}
-              </div>
-              {modelsError ? (
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Model list unavailable: {modelsError}
-                </div>
-              ) : !config.fallback_enabled ? null : fallbacks.length === 0 ? (
-                <div className="muted" style={{ fontSize: 12 }}>
-                  No other enabled model matches the required capabilities.
-                </div>
-              ) : (
-                <ol className="steps">
-                  {fallbacks.map((m) => (
-                    <li key={`${m.provider}:${m.model}`}>
-                      <span className="mono">
-                        {m.provider} · {m.model || '(default)'}
-                      </span>
-                      <Badge
-                        status={healthFor(healthMap, m.provider) ?? 'unknown'}
-                      />
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        priority {m.priority}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </div>
+            <p className="m-0 max-w-2xl text-sm text-slate-400">
+              Monitor LLM &amp; VLM provider connectivity, inspect fallback routing chains across pipeline stages, and manage local Piper TTS narration voices.
+            </p>
           </div>
-        );
-      })}
-    </>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void runHealthChecks()}
+              disabled={isCheckingAny || !health.data?.length}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-400"
+            >
+              {isCheckingAny ? (
+                <>
+                  <IconSpinner className="h-3.5 w-3.5 animate-spin" />
+                  Checking Gateways…
+                </>
+              ) : (
+                <>
+                  <IconActivity className="h-3.5 w-3.5" />
+                  Run Health Check
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#19212e] px-3.5 py-2 text-xs font-medium text-slate-300 shadow-2xs transition hover:border-slate-700 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-50"
+            >
+              <IconRefresh className={`h-3.5 w-3.5 text-slate-400 ${refreshing ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
+        </header>
+
+        {/* B. Gateway Overview */}
+        <section aria-label="Gateway Overview" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <OverviewCard
+            icon={<IconServer className="h-4 w-4" />}
+            label="Configured Gateways"
+            value={providerList.length}
+            sub={
+              config.data?.default_llm_model
+                ? `${roleSummary || 'Active'} · ${config.data.default_llm_model}`
+                : roleSummary || 'None configured'
+            }
+          />
+          <OverviewCard
+            icon={<IconActivity className="h-4 w-4" />}
+            label="Live Connections"
+            value={health.data ? `${healthyCount}/${health.data.length}` : '—'}
+            sub={
+              isCheckingAny
+                ? 'Probing provider endpoints…'
+                : health.data
+                  ? `${healthyCount} healthy · ${health.data.length - healthyCount} non-healthy`
+                  : 'Waiting for status'
+            }
+            tone={healthTone}
+          />
+          <OverviewCard
+            icon={<IconGitBranch className="h-4 w-4" />}
+            label="Active AI Stages"
+            value={taskCount}
+            sub={
+              config.data
+                ? `${overrideCount} task overrides · ${Math.max(0, taskCount - overrideCount)} default`
+                : 'Routed pipeline tasks'
+            }
+          />
+          <OverviewCard
+            icon={<IconShield className="h-4 w-4" />}
+            label="Fallback Policy"
+            value={config.data ? (config.data.fallback_enabled ? 'Active' : 'Off') : '—'}
+            sub={
+              config.data
+                ? `Max ${config.data.max_retries} retries · ${config.data.retry_backoff_base}× backoff`
+                : undefined
+            }
+            tone={config.data?.fallback_enabled ? 'ok' : 'default'}
+          />
+        </section>
+
+        {/* C. Provider Health & Metrics */}
+        <ProviderHealthSection
+          providers={providerList}
+          providersLoading={providers.loading}
+          providersError={providers.error}
+          onRetryProviders={() => void providers.refresh()}
+          healthByProvider={healthByProvider}
+          checkingProviders={checkingProviders}
+          healthCheckError={healthCheckError}
+          typeFilter={typeFilter}
+          onTypeFilterChange={setTypeFilter}
+          onCheckProvider={(provider) => void runHealthChecks([provider])}
+          extraModels={extraModels}
+        />
+
+        {/* D. Task Routing + E. Routing Policy */}
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+          <div className="xl:col-span-2">
+            <TaskRoutingSection
+              tasks={tasks.data}
+              tasksLoading={tasks.loading}
+              tasksError={tasks.error}
+              onRetryTasks={() => void tasks.refresh()}
+              config={config.data}
+              configError={config.error}
+              onRetryConfig={() => void config.refresh()}
+              models={models.data}
+              modelsError={models.error && models.data === null ? models.error.message : null}
+              healthMap={healthMap}
+              taskQuery={taskQuery}
+              onTaskQueryChange={setTaskQuery}
+            />
+          </div>
+          <div className="xl:col-span-1">
+            <RoutingPolicySection
+              config={config.data}
+              loading={config.loading}
+              error={config.error}
+              onRetry={() => void config.refresh()}
+            />
+          </div>
+        </div>
+
+        {/* F. Narration Voices + G. Upload Piper Models */}
+        <VoicesSection refreshSignal={voicesRefreshSignal} />
+      </div>
+    </div>
   );
 }

@@ -164,7 +164,7 @@ class Settings(BaseSettings):
     narration_max_words_per_minute: float = Field(default=200.0, gt=0, le=400)
 
     # TTS providers. Model and reference paths are configuration, never AI output.
-    tts_provider: str = "chatterbox"  # chatterbox | piper | mock
+    tts_provider: str = "chatterbox"  # chatterbox | piper | edge_tts | mock
     piper_executable: str = "piper"
     piper_model: Path | None = None  # .onnx model file
     piper_config: Path | None = None  # optional .onnx.json (auto-derived)
@@ -175,6 +175,7 @@ class Settings(BaseSettings):
     piper_length_scale: float = Field(default=0.92, gt=0, le=3)
     piper_sentence_silence: float = Field(default=0.2, ge=0, le=2)
     chatterbox_reference_audio: Path = Path("runtime/voice-clones/rohan-updated.wav")
+    edge_tts_voice: str = "gu-IN-NiranjanNeural"
 
     # Audio mix (Phase 4) — narration primary, source bed low.
     source_audio_volume: float = Field(default=0.0, ge=0, le=1)

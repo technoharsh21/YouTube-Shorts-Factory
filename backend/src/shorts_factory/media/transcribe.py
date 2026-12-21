@@ -146,7 +146,7 @@ def _qwen_language(language: str) -> str | None:
         return None
     names = {
         "ar": "Arabic", "de": "German", "en": "English", "es": "Spanish",
-        "fa": "Persian", "fil": "Filipino", "fr": "French", "hi": "Hindi",
+        "fa": "Persian", "fil": "Filipino", "fr": "French", "gu": "Gujarati", "hi": "Hindi",
         "id": "Indonesian", "it": "Italian", "ja": "Japanese", "ko": "Korean",
         "ms": "Malay", "nl": "Dutch", "pl": "Polish", "pt": "Portuguese",
         "ru": "Russian", "th": "Thai", "tr": "Turkish", "vi": "Vietnamese",

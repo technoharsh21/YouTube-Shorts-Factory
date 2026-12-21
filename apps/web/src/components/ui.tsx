@@ -63,13 +63,14 @@ export function Card({ title, children, actions }: {
   );
 }
 
-export function Stat({ value, label, tone }: {
-  value: ReactNode; label: ReactNode; tone?: 'ok' | 'warn' | 'err';
+export function Stat({ value, label, sub, tone }: {
+  value: ReactNode; label: ReactNode; sub?: ReactNode; tone?: 'ok' | 'warn' | 'err';
 }) {
   return (
     <div className="stat">
       <div className={tone ? `value ${tone}` : 'value'}>{value}</div>
       <div className="label">{label}</div>
+      {sub ? <div className="stat-sub">{sub}</div> : null}
     </div>
   );
 }
