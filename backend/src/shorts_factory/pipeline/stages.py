@@ -19,25 +19,32 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..candidates.requirements import (
+    kept_intervals_for_cuts,
+    normalize_timeline_cuts,
+)
 from ..config import Settings
 from ..db.repos import ArtifactRepository, SourceVideoRepository
 from ..jobs.queue import JobQueue
 from ..jobs.runner import JobCancelledError, PipelineRunner
 from ..logging_setup import get_logger
 from ..media.ffmpeg import AUDIO_SAMPLE_RATE, FFmpegError, FFmpegService
-from ..media.hashing import sha256_file
+from ..media.hashing import sha256_file, stable_fingerprint
 from ..media.scenes import (
     PySceneDetectDetector,
     SceneError,
     build_scenes_document,
 )
 from ..media.transcribe import (
+    RawSegment,
     RawTranscription,
+    RawWord,
     TranscriptionError,
     build_transcript_document,
     make_transcriber,
@@ -112,12 +119,27 @@ def _report(queue: JobQueue, job_id: str, stage: str, value: float) -> None:
     queue.update_progress(job_id, min(weight * value, 1.0))
 
 
+def _cut_input(job: Job) -> dict[str, Any]:
+    """Extract timeline cut fields from *job.input* for downstream stages."""
+    out: dict[str, Any] = {}
+    if isinstance(job.input.get("timeline_cuts"), list) and job.input["timeline_cuts"]:
+        out["timeline_cuts"] = job.input["timeline_cuts"]
+    intro = float(job.input.get("intro_skip_s", 0.0) or 0.0)
+    if intro > 0:
+        out["intro_skip_s"] = intro
+    outro = float(job.input.get("outro_skip_s", 0.0) or 0.0)
+    if outro > 0:
+        out["outro_skip_s"] = outro
+    return out
+
+
 def _chain(
     queue: JobQueue,
     source_id: str,
     project_id: str,
     stage: str,
     pipeline: bool,
+    extra_input: dict[str, Any] | None = None,
 ) -> None:
     if not pipeline:
         return
@@ -127,11 +149,13 @@ def _chain(
                  extra={"context": {"source_id": source_id}})
         return
     key = f"pipeline:{source_id}:{next_type}"
+    payload: dict[str, Any] = {"source_id": source_id, "project_id": project_id, "pipeline": True}
+    if extra_input:
+        payload.update(extra_input)
     try:
         queue.enqueue(
             job_type=next_type,
-            input_data={"source_id": source_id, "project_id": project_id,
-                       "pipeline": True},
+            input_data=payload,
             project_id=project_id,
             source_id=source_id,
             idempotency_key=key,
@@ -194,7 +218,7 @@ def handle_source_validate(
     deps.sources.set_status(sid, "validated")
     _report(queue, job.id, "source.validate", 1.0)
     _chain(queue, sid, src.project_id, "source.validate",
-           job.input.get("pipeline", False))
+           job.input.get("pipeline", False), extra_input=_cut_input(job))
     queue.complete(job.id, {"source_id": sid, "sha256": actual_sha,
                             "size_bytes": path.stat().st_size})
 
@@ -235,7 +259,7 @@ def handle_source_metadata(
         sid, media_info=doc, duration_s=info.duration_s, size_bytes=info.size_bytes)
     _report(queue, job.id, "source.metadata", 1.0)
     _chain(queue, sid, proj_id, "source.metadata",
-           job.input.get("pipeline", False))
+           job.input.get("pipeline", False), extra_input=_cut_input(job))
     queue.complete(job.id, {"source_id": sid, "duration_s": info.duration_s,
                             "size_bytes": size})
 
@@ -268,7 +292,7 @@ def handle_audio_extract(
                      extra={"context": {"source": sid, "artifact": existing.id}})
             _report(queue, job.id, "audio.extract", 1.0)
             _chain(queue, sid, proj_id, "audio.extract",
-                   job.input.get("pipeline", False))
+                   job.input.get("pipeline", False), extra_input=_cut_input(job))
             queue.complete(job.id, {"source_id": sid, "skipped": False,
                                     "size_bytes": existing.size_bytes})
             return
@@ -290,7 +314,7 @@ def handle_audio_extract(
                   "skip_reason": "no audio track"})
         _report(queue, job.id, "audio.extract", 1.0)
         _chain(queue, sid, proj_id, "audio.extract",
-               job.input.get("pipeline", False))
+               job.input.get("pipeline", False), extra_input=_cut_input(job))
         queue.complete(job.id, {"source_id": sid, "skipped": True,
                                "skip_reason": "no audio track"})
         return
@@ -309,7 +333,7 @@ def handle_audio_extract(
               "skipped": False})
     _report(queue, job.id, "audio.extract", 1.0)
     _chain(queue, sid, proj_id, "audio.extract",
-           job.input.get("pipeline", False))
+           job.input.get("pipeline", False), extra_input=_cut_input(job))
     queue.complete(job.id, {"source_id": sid, "skipped": False,
                             "size_bytes": size})
 
@@ -332,6 +356,156 @@ def _read_track_as_srt(deps: StageDeps, src_file: Path, track: Any) -> str:
         timeout_s=60.0,
     )
     return result.stdout or ""
+
+
+def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged: list[tuple[float, float]] = [ordered[0]]
+    for start, end in ordered[1:]:
+        prev_s, prev_e = merged[-1]
+        if start <= prev_e + 0.05:
+            merged[-1] = (prev_s, max(prev_e, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _kept_intervals_for_transcribe(
+    job: Job,
+    sid: str,
+    proj_id: str,
+    src: Any,
+    deps: StageDeps,
+) -> list[tuple[float, float]] | None:
+    """Return kept ``(start_s, end_s)`` intervals if timeline_cuts trim *src*, else None."""
+    total_duration_s = float(getattr(src, "duration_s", 0.0) or 0.0)
+    if total_duration_s <= 0:
+        return None
+
+    cut_specs: list[tuple[list[Any], float, float]] = []
+    job_cuts = job.input.get("timeline_cuts")
+    job_intro = float(job.input.get("intro_skip_s", 0.0) or 0.0)
+    job_outro = float(job.input.get("outro_skip_s", 0.0) or 0.0)
+    if (isinstance(job_cuts, list) and job_cuts) or job_intro > 0 or job_outro > 0:
+        cut_specs.append((
+            job_cuts if isinstance(job_cuts, list) else [],
+            job_intro,
+            job_outro,
+        ))
+    else:
+        db = getattr(deps.sources, "_db", None)
+        if db is not None and hasattr(db, "connection"):
+            try:
+                with db.connection() as conn:
+                    rows = conn.execute(
+                        "SELECT requirements_json FROM shorts WHERE source_id = ?",
+                        (sid,),
+                    ).fetchall()
+                    for row in rows:
+                        req = json.loads(row["requirements_json"] or "{}")
+                        if not isinstance(req, dict):
+                            return None
+                        cuts = req.get("timeline_cuts") or []
+                        intro = float(req.get("intro_skip_s", 0.0) or 0.0)
+                        outro = float(req.get("outro_skip_s", 0.0) or 0.0)
+                        if not cuts and intro <= 0 and outro <= 0:
+                            # At least one short needs the full source audio.
+                            return None
+                        cut_specs.append((cuts, intro, outro))
+                    if not cut_specs:
+                        proj_row = conn.execute(
+                            "SELECT settings_json FROM projects WHERE id = ?",
+                            (proj_id,),
+                        ).fetchone()
+                        if proj_row:
+                            settings_json = json.loads(proj_row["settings_json"] or "{}")
+                            proj_cuts = (
+                                settings_json.get("timeline_cuts")
+                                if isinstance(settings_json, dict)
+                                else None
+                            )
+                            if isinstance(proj_cuts, list) and proj_cuts:
+                                cut_specs.append((proj_cuts, 0.0, 0.0))
+            except Exception:  # noqa: BLE001
+                return None
+
+    if not cut_specs:
+        return None
+
+    all_kept: list[tuple[float, float]] = []
+    for raw_cuts, intro, outro in cut_specs:
+        normalized = normalize_timeline_cuts(
+            raw_cuts, intro_skip_s=intro, outro_skip_s=outro, source_duration_s=total_duration_s,
+        )
+        if not normalized:
+            return None
+        all_kept.extend(kept_intervals_for_cuts(normalized, total_duration_s))
+
+    kept = _merge_intervals(all_kept)
+    if len(kept) == 1 and kept[0][0] <= 0.05 and kept[0][1] >= total_duration_s - 0.05:
+        return None
+    return kept
+
+
+def _transcribe_kept_intervals(
+    transcriber: Any,
+    audio_path: Path,
+    kept_intervals: list[tuple[float, float]],
+    transcribe_lang: str | None,
+    total_duration_s: float | None,
+    media: FFmpegService,
+) -> RawTranscription:
+    """Transcribe only *kept_intervals* and offset timestamps back to source time."""
+    if not kept_intervals:
+        return RawTranscription(
+            language=transcribe_lang or "en",
+            language_probability=None,
+            duration_s=total_duration_s,
+            segments=[],
+        )
+
+    merged_segments: list[RawSegment] = []
+    detected_lang = transcribe_lang or "en"
+    lang_prob: float | None = None
+
+    with tempfile.TemporaryDirectory(prefix="transcribe-cuts-") as tmp_dir:
+        for idx, (start_s, end_s) in enumerate(kept_intervals):
+            slice_path = Path(tmp_dir) / f"slice_{idx}.wav"
+            media.slice_kept_audio(audio_path, slice_path, [(start_s, end_s)])
+            raw = (
+                transcriber.transcribe(slice_path, language=transcribe_lang)
+                if transcribe_lang is not None
+                else transcriber.transcribe(slice_path)
+            )
+            if idx == 0:
+                detected_lang = raw.language
+                lang_prob = raw.language_probability
+            for seg in raw.segments:
+                offset_words = [
+                    RawWord(
+                        start=round(w.start + start_s, 3),
+                        end=round(w.end + start_s, 3),
+                        word=w.word,
+                    )
+                    for w in seg.words
+                ]
+                merged_segments.append(
+                    RawSegment(
+                        start=round(seg.start + start_s, 3),
+                        end=round(seg.end + start_s, 3),
+                        text=seg.text,
+                        words=offset_words,
+                    )
+                )
+
+    return RawTranscription(
+        language=detected_lang,
+        language_probability=lang_prob,
+        duration_s=total_duration_s,
+        segments=merged_segments,
+    )
 
 
 def handle_transcribe(
@@ -404,11 +578,14 @@ def handle_transcribe(
         sel.language if (sel is not None and sel.method == "transcription" and sel.language)
         else None
     )
+    kept_intervals = _kept_intervals_for_transcribe(job, sid, proj_id, src, deps)
     fp = (
         transcriber.config_fingerprint(language=transcribe_lang)
         if transcribe_lang is not None
         else transcriber.config_fingerprint()
     )
+    if kept_intervals is not None:
+        fp = f"{fp}:cuts:{stable_fingerprint(kept_intervals)}"
     existing = deps.artifacts.latest_for_source(sid, ARTIFACT_KIND["transcribe"])
     out_path = deps.storage.project_paths(proj_id).analysis / f"{sid}.transcript.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -549,11 +726,25 @@ def handle_transcribe(
             return
 
     try:
-        raw: RawTranscription = (
-            transcriber.transcribe(audio_path, language=transcribe_lang)
-            if transcribe_lang is not None
-            else transcriber.transcribe(audio_path)
-        )
+        if kept_intervals is not None:
+            log.info(
+                "transcribe: slicing audio to kept intervals",
+                extra={"context": {"source": sid, "kept_intervals": kept_intervals}},
+            )
+            raw = _transcribe_kept_intervals(
+                transcriber,
+                audio_path,
+                kept_intervals,
+                transcribe_lang,
+                src.duration_s,
+                deps.media,
+            )
+        else:
+            raw = (
+                transcriber.transcribe(audio_path, language=transcribe_lang)
+                if transcribe_lang is not None
+                else transcriber.transcribe(audio_path)
+            )
         source_sha = src.sha256 or sha256_file(src_file)
         prov = (
             transcriber.provenance(language=transcribe_lang)
@@ -709,15 +900,31 @@ class StageRunner(PipelineRunner):
 # ---------------------------------------------------------------------------
 
 def enqueue_analysis(
-    queue: JobQueue, source_id: str, project_id: str
+    queue: JobQueue,
+    source_id: str,
+    project_id: str,
+    *,
+    timeline_cuts: list[dict[str, Any]] | None = None,
+    intro_skip_s: float = 0.0,
+    outro_skip_s: float = 0.0,
 ) -> Job:
     """Enqueue source.validate. Later stages chain automatically."""
     key = f"pipeline:{source_id}:source.validate"
+    input_data: dict[str, Any] = {
+        "source_id": source_id,
+        "project_id": project_id,
+        "pipeline": True,
+    }
+    if timeline_cuts:
+        input_data["timeline_cuts"] = timeline_cuts
+    if intro_skip_s > 0:
+        input_data["intro_skip_s"] = float(intro_skip_s)
+    if outro_skip_s > 0:
+        input_data["outro_skip_s"] = float(outro_skip_s)
     try:
         return queue.enqueue(
             job_type="source.validate",
-            input_data={"source_id": source_id, "project_id": project_id,
-                       "pipeline": True},
+            input_data=input_data,
             project_id=project_id,
             source_id=source_id,
             idempotency_key=key,

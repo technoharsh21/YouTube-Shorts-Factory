@@ -209,8 +209,10 @@ class GeminiProvider(_HttpProviderBase):
                 raise ProviderError("gemini: audio file processing timed out")
             yield str(uri)
         except (urllib.error.URLError, OSError, ValueError) as exc:
+            detail = getattr(exc, "reason", None) or str(exc)
+            suffix = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
             raise ProviderError(
-                f"gemini: audio file upload failed ({type(exc).__name__})") from None
+                f"gemini: audio file upload failed ({suffix})") from None
         finally:
             if name:
                 delete = urllib.request.Request(

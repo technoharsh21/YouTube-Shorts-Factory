@@ -237,3 +237,18 @@ def test_viral_hook_english_uses_slower_word_rates_at_default_wpm() -> None:
     assert res.error is None
     assert res.script is not None
     assert res.script.words_per_minute == 145.0
+
+
+def test_gujarati_uses_calm_podcast_wpm_and_tone_guidance() -> None:
+    from shorts_factory.candidates.requirements import ShortRequirements
+    from shorts_factory.narration.generate import (
+        editorial_guidance,
+        gujarati_word_rates,
+        recap_word_rates,
+    )
+
+    assert gujarati_word_rates(150.0, 200.0) == (105.0, 125.0)
+    assert recap_word_rates(150.0, 200.0, is_default=True, language="gu") == (110.0, 130.0)
+    guidance = editorial_guidance(ShortRequirements(language="gu"))
+    assert "PODCAST" in guidance.upper()
+    assert "EXPLAINER" in guidance.upper()

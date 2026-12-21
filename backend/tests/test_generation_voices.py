@@ -68,7 +68,7 @@ def test_generation_options_select_rohan_updated_by_default(
     options = product_routes.generation_config_options()
 
     assert options["defaults"]["narration_voice"] == "rohan-updated"
-    assert {language["code"] for language in options["languages"]} == {"en", "hi"}
+    assert {language["code"] for language in options["languages"]} == {"en", "gu", "hi"}
 
 
 @pytest.mark.parametrize("language", ["en", "hi"])
@@ -102,3 +102,35 @@ def test_voice_preview_routes_rohan_updated_to_chatterbox(
     assert captured["provider"] == "chatterbox"
     assert captured["config"].language == language
     assert captured["config"].model == voice_settings.chatterbox_reference_audio
+
+
+def test_gujarati_voice_routes_to_edge_tts(
+    voice_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(product_routes, "_settings", voice_settings)
+    captured = {}
+
+    class FakeAdapter:
+        def synthesize(self, text: str, output: Path, config) -> None:
+            captured.update(text=text, config=config)
+            with wave.open(str(output), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(24000)
+                wav.writeframes(b"\0\0" * 240)
+
+    def fake_make_tts(provider: str) -> FakeAdapter:
+        captured["provider"] = provider
+        return FakeAdapter()
+
+    monkeypatch.setattr("shorts_factory.tts.engine.make_tts", fake_make_tts)
+    response = product_routes.preview_render_voice(
+        product_routes.VoicePreviewRequest(
+            text="નમસ્તે", language="gu"
+        )
+    )
+
+    assert response.media_type == "audio/wav"
+    assert captured["provider"] == "edge_tts"
+    assert captured["config"].language == "gu"
+    assert captured["config"].voice in {"gu-IN-DhwaniNeural", "gu-IN-NiranjanNeural"}

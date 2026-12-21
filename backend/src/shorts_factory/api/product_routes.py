@@ -190,6 +190,7 @@ def preview_render_voice(body: VoicePreviewRequest) -> Response:
                 model=(settings.chatterbox_reference_audio
                        if settings.tts_provider == "chatterbox" else settings.piper_model),
                 config=settings.piper_config,
+                voice=getattr(settings, "edge_tts_voice", None),
                 length_scale=settings.piper_length_scale,
                 sentence_silence=settings.piper_sentence_silence, language=body.language,
                 timeout_s=600,

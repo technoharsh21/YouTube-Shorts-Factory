@@ -274,6 +274,14 @@ class ShortCreate(BaseModel):
 
     candidate_id: str
     config: GenerationConfig | None = None
+
+
+class AnalyzeSourceRequest(BaseModel):
+    """Optional timeline cut hints passed when starting source analysis."""
+
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list)
+    intro_skip_s: float = Field(default=0.0, ge=0.0)
+    outro_skip_s: float = Field(default=0.0, ge=0.0)
     force: bool = Field(
         default=False, description="Override duplicate scene check and force short creation"
     )
@@ -298,6 +306,14 @@ class EpisodeRecapCreate(BaseModel):
     #: and batches). Recap duration is carried by ``duration_s``; duration
     #: fields in ``config`` are ignored here.
     config: GenerationConfig | None = None
+
+
+class AnalyzeSourceRequest(BaseModel):
+    """Optional timeline cut hints passed when starting source analysis."""
+
+    timeline_cuts: list[TimelineCut] = Field(default_factory=list)
+    intro_skip_s: float = Field(default=0.0, ge=0.0)
+    outro_skip_s: float = Field(default=0.0, ge=0.0)
 
 
 class ShortResponse(BaseModel):

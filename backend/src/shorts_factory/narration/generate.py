@@ -75,6 +75,19 @@ def editorial_guidance(requirements: ShortRequirements) -> str:
             "Transliterate all character names, gadgets, and proper nouns into Devanagari "
             "(e.g. 'रिक', 'मॉर्टी'), and use natural Hindi words instead of English loanwords."
         )
+    elif requirements.language.lower().startswith("gu"):
+        guidance += (
+            " GUJARATI NATURAL SPOKEN PODCAST RULE (NEVER SOUND LIKE GOOGLE TRANSLATE): "
+            "Write 100% in natural, everyday spoken Gujarati script (ગુજરાતી) the way a real "
+            "Gujarati podcaster or storyteller speaks in person — calm, warm, and conversational. "
+            "NEVER use stiff, bookish, or literal translated Gujarati. "
+            "Avoid textbook/formal words like 'માધ્યમથી', 'શક્ય બનશે', 'આસાનીથી', 'પ્રેમભર્યો', "
+            "'જરૂરી છે', or 'આપણી પાસે... હોય તો જ તે'. Instead, use natural spoken Gujarati "
+            "connectors and endings like 'હોય ને', 'સમજો', 'એટલે', 'પણ', 'તો પછી', 'મળી જાય', "
+            "'હોવો જોઈએ', and short, breathable sentences with natural pauses. "
+            "Transliterate common modern/English words naturally into Gujarati script "
+            "(e.g., 'મેનિફેસ્ટેશન', 'ક્લેરિટી', 'ઝોમેટો') so the voiceover flows smoothly."
+        )
     return guidance
 
 
@@ -152,8 +165,11 @@ def recap_word_rates(
     calibrated 135/160 wpm pace instead of the English 175/205 wpm pace.
     """
     if words_per_minute == 150.0 or is_default:
-        if language.lower().startswith("hi"):
+        lang = language.lower()
+        if lang.startswith("hi"):
             return 135.0, 160.0
+        if lang.startswith("gu"):
+            return 110.0, 130.0
         return 175.0, 205.0
     return words_per_minute, max_words_per_minute
 
@@ -174,6 +190,20 @@ def hindi_word_rates(words_per_minute: float, max_words_per_minute: float) -> tu
     # Scale proportionally if user configured a non-default rate
     scale = words_per_minute / 150.0
     return round(120.0 * scale, 2), round(145.0 * scale, 2)
+
+
+def gujarati_word_rates(words_per_minute: float, max_words_per_minute: float) -> tuple[float, float]:
+    """Gujarati neural TTS articulates at a calm, measured pace — calibrate WPM budget.
+
+    Using English WPM (150-205) causes the LLM to write ~50-65% too many Gujarati words,
+    forcing post-TTS atempo speedup that ruins the calm podcast/explainer tone.
+
+    Default Gujarati rate: 105 wpm (target), 125 wpm (max).
+    """
+    if words_per_minute == 150.0:
+        return 105.0, 125.0
+    scale = words_per_minute / 150.0
+    return round(105.0 * scale, 2), round(125.0 * scale, 2)
 
 
 def viral_hook_word_rates(
@@ -337,7 +367,7 @@ def generate_narration(
             or prod_style == "viral_hook"
         ):
             prompt = load_prompt(VIRAL_HOOK_PROMPT_PATH)
-            if not requirements.language.startswith("hi"):
+            if not requirements.language.lower().startswith(("hi", "gu")):
                 words_per_minute, max_words_per_minute = viral_hook_word_rates(
                     words_per_minute, max_words_per_minute
                 )
@@ -348,11 +378,18 @@ def generate_narration(
             "story_explainer",
         ):
             prompt = load_prompt(ANIME_RECAP_PROMPT_PATH)
-            if requirements.language.startswith("hi"):
+            if requirements.language.lower().startswith("hi"):
                 if words_per_minute == 150.0:
                     words_per_minute, max_words_per_minute = 135.0, 160.0
                 else:
                     words_per_minute, max_words_per_minute = hindi_word_rates(
+                        words_per_minute, max_words_per_minute
+                    )
+            elif requirements.language.lower().startswith("gu"):
+                if words_per_minute == 150.0:
+                    words_per_minute, max_words_per_minute = 110.0, 130.0
+                else:
+                    words_per_minute, max_words_per_minute = gujarati_word_rates(
                         words_per_minute, max_words_per_minute
                     )
             else:
@@ -401,21 +438,31 @@ def generate_narration(
             # Apply Hindi-specific WPM budget for any Hindi-language narration
             # (not just Hinglish/funny tone) — prevents fast narration and
             # subtitle/audio desync when user explicitly selects Hindi output.
-            if requirements.language.startswith("hi"):
+            if requirements.language.lower().startswith("hi"):
                 words_per_minute, max_words_per_minute = hindi_word_rates(
                     words_per_minute, max_words_per_minute
                 )
-        # Ensure non-hinglish_funny Hindi branches (series, viral_hook, karma_downfall,
-        # suspense_mystery) also respect Hindi speech-rate limits so narrate matches _h_time.
+            elif requirements.language.lower().startswith("gu"):
+                words_per_minute, max_words_per_minute = gujarati_word_rates(
+                    words_per_minute, max_words_per_minute
+                )
+        # Ensure non-hinglish_funny Hindi/Gujarati branches (series, viral_hook, karma_downfall,
+        # suspense_mystery) also respect Indic speech-rate limits so narrate matches _h_time.
         if (
-            requirements.language.startswith("hi")
+            requirements.language.lower().startswith("hi")
             and prompt.id != "moment-narration/hinglish-funny"
             and words_per_minute > 145.0
         ):
             words_per_minute, max_words_per_minute = hindi_word_rates(
-                deps_wpm := words_per_minute, max_words_per_minute
+                words_per_minute, max_words_per_minute
             )
-            del deps_wpm
+        elif (
+            requirements.language.lower().startswith("gu")
+            and words_per_minute > 125.0
+        ):
+            words_per_minute, max_words_per_minute = gujarati_word_rates(
+                words_per_minute, max_words_per_minute
+            )
     payload_json = _build_payload(
         candidate, requirements, words_per_minute, max_words_per_minute, visual_scenes
     )

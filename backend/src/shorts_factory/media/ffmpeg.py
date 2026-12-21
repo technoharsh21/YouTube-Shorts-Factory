@@ -384,3 +384,58 @@ class FFmpegService:
         finally:
             tmp.unlink(missing_ok=True)
         return dst
+
+    def slice_kept_audio(
+        self,
+        src: Path,
+        dst: Path,
+        kept_intervals: list[tuple[float, float]],
+    ) -> Path:
+        """Extract and concatenate *kept_intervals* from *src* as 16 kHz mono WAV."""
+        if not kept_intervals:
+            raise FFmpegError("no kept audio intervals to extract")
+        dst = Path(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + ".part")
+        try:
+            if len(kept_intervals) == 1:
+                start_s, end_s = kept_intervals[0]
+                dur_s = max(0.05, end_s - start_s)
+                args = [
+                    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    "-ss", f"{start_s:.3f}",
+                    "-i", str(src),
+                    "-t", f"{dur_s:.3f}",
+                    "-vn", "-f", "wav",
+                    "-ac", str(AUDIO_CHANNELS),
+                    "-ar", str(AUDIO_SAMPLE_RATE),
+                    "-c:a", AUDIO_CODEC,
+                    str(tmp),
+                ]
+            else:
+                filters = []
+                labels = []
+                for idx, (start_s, end_s) in enumerate(kept_intervals):
+                    filters.append(
+                        f"[0:a]atrim=start={start_s:.3f}:end={end_s:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+                    )
+                    labels.append(f"[a{idx}]")
+                filters.append(f"{''.join(labels)}concat=n={len(kept_intervals)}:v=0:a=1[out]")
+                args = [
+                    "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                    "-i", str(src),
+                    "-filter_complex", ";".join(filters),
+                    "-map", "[out]",
+                    "-f", "wav",
+                    "-ac", str(AUDIO_CHANNELS),
+                    "-ar", str(AUDIO_SAMPLE_RATE),
+                    "-c:a", AUDIO_CODEC,
+                    str(tmp),
+                ]
+            self.run(self.ffmpeg_path, args, timeout_s=self.ffmpeg_timeout_s)
+            if not tmp.is_file() or tmp.stat().st_size == 0:
+                raise FFmpegError("audio slicing produced an empty file")
+            tmp.replace(dst)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return dst

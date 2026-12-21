@@ -73,3 +73,52 @@ def test_chatterbox_rejects_missing_reference(tmp_path: Path) -> None:
         assert "reference" in str(exc).lower()
     else:
         raise AssertionError("missing reference must fail")
+
+
+def test_make_tts_supports_edge_tts() -> None:
+    from shorts_factory.tts.engine import EdgeTTS, make_tts
+
+    adapter = make_tts("edge_tts")
+    assert isinstance(adapter, EdgeTTS)
+    assert make_tts("edge-tts").name == "edge_tts"
+
+
+def test_edge_tts_passes_rate_and_pitch_and_fingerprint_includes_non_default_pitch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from shorts_factory.tts.engine import EdgeTTS
+
+    captured: list[tuple[str, str, str, str]] = []
+
+    class FakeCommunicate:
+        def __init__(self, text: str, *, voice: str, rate: str, pitch: str) -> None:
+            captured.append((text, voice, rate, pitch))
+
+        def save_sync(self, path: str) -> None:
+            Path(path).write_bytes(b"ID3fake")
+
+    fake_edge_tts = types.ModuleType("edge_tts")
+    fake_edge_tts.Communicate = FakeCommunicate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "edge_tts", fake_edge_tts)
+    monkeypatch.setattr("shorts_factory.tts.engine.shutil.which", lambda exe: "/usr/bin/ffmpeg")
+
+    def fake_run(args, **kwargs):
+        out_wav = Path(args[-1])
+        out_wav.write_bytes(b"RIFF0000WAVEfmt ")
+        return types.SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr("shorts_factory.tts.engine.subprocess.run", fake_run)
+
+    cfg = TTSConfig(
+        provider="edge_tts",
+        voice="gu-IN-DhwaniNeural",
+        length_scale=1.0,
+        language="gu",
+        pitch="-3Hz",
+    )
+    out = tmp_path / "gu.wav"
+    EdgeTTS().synthesize("નમસ્તે મિત્રો", out, cfg)
+    assert captured == [("નમસ્તે મિત્રો", "gu-IN-DhwaniNeural", "+0%", "-3Hz")]
+
+    default_cfg = TTSConfig(provider="edge_tts", voice="gu-IN-DhwaniNeural", language="gu")
+    assert cfg.fingerprint("નમસ્તે મિત્રો") != default_cfg.fingerprint("નમસ્તે મિત્રો")

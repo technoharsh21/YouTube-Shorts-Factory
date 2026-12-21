@@ -112,7 +112,7 @@ def _field_type_and_options(name: str, value: Any) -> tuple[str, list[str] | Non
     options_map: dict[str, list[str]] = {
         "ai_provider": ["gemini", "none"],
         "vlm_provider": ["gemini", "mock"],
-        "tts_provider": ["chatterbox", "piper", "mock"],
+        "tts_provider": ["chatterbox", "piper", "edge_tts", "mock"],
         "compute_mode": ["auto", "gpu", "cpu"],
         "render_encoder": ["cpu", "nvenc", "auto"],
         "render_preset": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],

@@ -57,6 +57,7 @@ from ..review.model import ReviewError, ShortReview, initial_review
 from ..storage.layout import StorageLayout
 from .schemas import (
     AnalysisStatusResponse,
+    AnalyzeSourceRequest,
     ArtifactResponse,
     CandidateResponse,
     CandidateRunCreate,
@@ -656,7 +657,10 @@ def set_subtitle_selection(source_id: str, body: SubtitleSelectionCreate) -> Sou
 @_sources.post(
     "/{source_id}/analyze", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED
 )
-def analyze_source(source_id: str) -> JobResponse:
+def analyze_source(
+    source_id: str,
+    body: AnalyzeSourceRequest | None = None,
+) -> JobResponse:
     """Start (or join) the analysis pipeline for an imported source.
 
     Subtitle gate: when the source has MULTIPLE usable subtitle tracks and
@@ -696,7 +700,14 @@ def analyze_source(source_id: str) -> JobResponse:
             src = SourceVideoRepository(_db).set_subtitle_selection(
                 source_id, sel.model_dump(mode="json")
             )
-    job = enqueue_analysis(_queue, source_id, src.project_id)
+    job = enqueue_analysis(
+        _queue,
+        source_id,
+        src.project_id,
+        timeline_cuts=[c.model_dump() for c in body.timeline_cuts] if body and body.timeline_cuts else None,
+        intro_skip_s=body.intro_skip_s if body else 0.0,
+        outro_skip_s=body.outro_skip_s if body else 0.0,
+    )
     return JobResponse(
         id=job.id,
         project_id=job.project_id,
