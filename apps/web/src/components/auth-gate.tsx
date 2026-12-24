@@ -10,11 +10,16 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  API_URL,
   AUTH_CHANGED_EVENT,
   ApiError,
+  DEFAULT_API_URL,
   api,
+  clearApiUrlOverride,
   clearAuthToken,
   getAuthToken,
+  normalizeApiUrl,
+  setApiUrlOverride,
   setAuthToken,
 } from '@/lib/api';
 
@@ -42,6 +47,12 @@ export function useAuth(): AuthContextValue {
 export default function AuthGate({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const [serverReachable, setServerReachable] = useState<boolean>(true);
+  const [editingServer, setEditingServer] = useState<boolean>(false);
+  const [serverInput, setServerInput] = useState<string>(API_URL);
+  const [serverBusy, setServerBusy] = useState<boolean>(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+
   const [hasUsers, setHasUsers] = useState<boolean>(true);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
@@ -53,25 +64,39 @@ export default function AuthGate({ children }: { children: ReactNode }) {
 
   const loadSession = useCallback(async () => {
     const token = getAuthToken();
+    try {
+      const st = await api<{ has_users: boolean }>('/auth/status');
+      setServerReachable(true);
+      setHasUsers(st.has_users);
+      if (!st.has_users) setMode('register');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        setServerReachable(false);
+        setUser(null);
+        setChecking(false);
+        return;
+      }
+    }
+
     if (!token) {
       setUser(null);
-      try {
-        const st = await api<{ has_users: boolean }>('/auth/status');
-        setHasUsers(st.has_users);
-        if (!st.has_users) setMode('register');
-      } catch {
-        /* ignore offline status check */
-      }
       setChecking(false);
       return;
     }
+
     try {
       const me = await api<AuthUser>('/auth/me');
       setUser(me);
+      setServerReachable(true);
       setError(null);
-    } catch {
-      clearAuthToken();
-      setUser(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        setServerReachable(false);
+        setUser(null);
+      } else {
+        clearAuthToken();
+        setUser(null);
+      }
     } finally {
       setChecking(false);
     }
@@ -103,6 +128,49 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     setError(null);
   };
 
+  const handleConnectServer = async (e: FormEvent) => {
+    e.preventDefault();
+    setServerError(null);
+    const normalized = normalizeApiUrl(serverInput);
+    if (!normalized) {
+      setServerError('Enter a valid http:// or https:// server URL.');
+      return;
+    }
+    setServerBusy(true);
+    try {
+      const res = await fetch(`${normalized}/health`, { cache: 'no-store' });
+      if (!res.ok) {
+        setServerError(`Server responded with status ${res.status}. Check the URL and try again.`);
+        setServerBusy(false);
+        return;
+      }
+      const saved = setApiUrlOverride(normalized);
+      if (!saved.ok) {
+        setServerError(saved.error);
+        setServerBusy(false);
+        return;
+      }
+      window.location.reload();
+    } catch {
+      setServerError(
+        `Could not reach ${normalized}. Verify the backend is running and CORS/tunnel is active.`,
+      );
+      setServerBusy(false);
+    }
+  };
+
+  const handleRetryConnection = async () => {
+    setServerError(null);
+    setServerBusy(true);
+    await loadSession();
+    setServerBusy(false);
+  };
+
+  const handleResetServer = () => {
+    clearApiUrlOverride();
+    window.location.reload();
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -122,6 +190,9 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       setPassword('');
       setShowPassword(false);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        setServerReachable(false);
+      }
       setError(
         err instanceof ApiError
           ? err.message
@@ -137,7 +208,123 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       <div className="auth-screen">
         <div className="auth-loading">
           <div className="auth-spinner" aria-hidden="true" />
-          <span>Loading workspace…</span>
+          <span>Connecting to workspace…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!serverReachable || editingServer) {
+    const isOverridden = API_URL !== DEFAULT_API_URL;
+    return (
+      <div className="auth-screen">
+        <div className="auth-card">
+          <div className="auth-brand">
+            <div className="auth-brand-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M10 9l5 3-5 3z" />
+              </svg>
+            </div>
+            <div>
+              <h1 className="auth-brand-title">Connect to Server</h1>
+              <p className="auth-brand-sub">Shorts Factory backend endpoint</p>
+            </div>
+          </div>
+
+          <div className="auth-server-bar">
+            <div className="auth-server-info">
+              <span
+                className={`auth-status-dot${serverReachable ? '' : ' offline'}`}
+                aria-hidden="true"
+              />
+              <span>{serverReachable ? 'Connected:' : 'Unreachable:'}</span>
+              <span className="auth-server-url">{API_URL}</span>
+            </div>
+          </div>
+
+          {!serverReachable && (
+            <div className="auth-banner">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 8v4 M12 16h.01" />
+              </svg>
+              <span>
+                Cannot reach the backend server at <strong>{API_URL}</strong>. Enter your deployed API or tunnel URL below to continue to sign in.
+              </span>
+            </div>
+          )}
+
+          <form onSubmit={handleConnectServer} className="auth-form">
+            <div className="auth-field">
+              <label htmlFor="auth-server-url" className="auth-label">
+                <span>Backend Server URL</span>
+              </label>
+              <input
+                id="auth-server-url"
+                type="url"
+                required
+                value={serverInput}
+                onChange={(e) => {
+                  setServerInput(e.target.value);
+                  if (serverError) setServerError(null);
+                }}
+                placeholder="https://your-tunnel.trycloudflare.com"
+                className="auth-input"
+              />
+            </div>
+
+            {serverError && (
+              <div className="auth-error" role="alert">
+                {serverError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={serverBusy}
+              className="auth-submit"
+            >
+              {serverBusy ? 'Testing connection…' : 'Connect & Continue'}
+            </button>
+
+            <div className="auth-btn-row">
+              {editingServer && serverReachable ? (
+                <button
+                  type="button"
+                  className="auth-btn-secondary"
+                  onClick={() => {
+                    setEditingServer(false);
+                    setServerError(null);
+                  }}
+                >
+                  Back to Sign in
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={serverBusy}
+                  className="auth-btn-secondary"
+                  onClick={() => void handleRetryConnection()}
+                >
+                  Retry current URL
+                </button>
+              )}
+              {isOverridden && (
+                <button
+                  type="button"
+                  disabled={serverBusy}
+                  className="auth-btn-secondary"
+                  onClick={handleResetServer}
+                >
+                  Reset to default
+                </button>
+              )}
+            </div>
+          </form>
+
+          <p className="auth-footer-note">
+            Tip: you can also pass <code style={{ fontFamily: 'var(--font-mono)' }}>?api=https://…</code> in the page URL.
+          </p>
         </div>
       </div>
     );
@@ -157,6 +344,24 @@ export default function AuthGate({ children }: { children: ReactNode }) {
               <h1 className="auth-brand-title">Shorts Factory</h1>
               <p className="auth-brand-sub">Production workspace</p>
             </div>
+          </div>
+
+          <div className="auth-server-bar">
+            <div className="auth-server-info">
+              <span className="auth-status-dot" aria-hidden="true" />
+              <span className="auth-server-url">{API_URL}</span>
+            </div>
+            <button
+              type="button"
+              className="auth-link-btn"
+              onClick={() => {
+                setServerInput(API_URL);
+                setServerError(null);
+                setEditingServer(true);
+              }}
+            >
+              Change
+            </button>
           </div>
 
           <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
