@@ -75,6 +75,13 @@ def _seed_completed_short(tmp_path: Path) -> tuple[TestClient, Settings, Databas
             "UPDATE shorts SET status = 'completed', output_path = ? WHERE id = ?",
             (str(mp4_path), short["id"]),
         )
+    reg = client.post(
+        "/auth/register",
+        json={"username": "creator", "password": "secret"},
+    )
+    assert reg.status_code == 201
+    token = reg.json()["token"]
+    client.headers.update({"Authorization": f"Bearer {token}"})
     return client, settings, db, short["id"]
 
 

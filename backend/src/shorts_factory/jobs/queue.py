@@ -377,7 +377,11 @@ class JobQueue:
         return _row_to_job(row) if row else None
 
     def list_jobs(
-        self, project_id: str | None = None, limit: int = 50
+        self,
+        project_id: str | None = None,
+        limit: int = 50,
+        *,
+        user_id: str | None = None,
     ) -> list[Job]:
         with self._db.connect() as conn:
             if project_id:
@@ -385,6 +389,14 @@ class JobQueue:
                     "SELECT * FROM jobs WHERE project_id = ?"
                     " ORDER BY created_at DESC LIMIT ?",
                     (project_id, limit),
+                ).fetchall()
+            elif user_id is not None:
+                rows = conn.execute(
+                    "SELECT j.* FROM jobs j"
+                    " JOIN projects p ON p.id = j.project_id"
+                    " WHERE p.user_id = ?"
+                    " ORDER BY j.created_at DESC LIMIT ?",
+                    (user_id, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(

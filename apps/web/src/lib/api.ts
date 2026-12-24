@@ -3,6 +3,37 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const API_URL_STORAGE_KEY = 'ssf_api_url';
+const AUTH_TOKEN_STORAGE_KEY = 'ssf_auth_token';
+export const AUTH_CHANGED_EVENT = 'ssf-auth-changed';
+
+export function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearAuthToken(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    window.dispatchEvent(new Event(AUTH_CHANGED_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
 
 export const DEFAULT_API_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? 'http://127.0.0.1:8750'
@@ -101,6 +132,10 @@ export async function api<T>(
   const headers: Record<string, string> = {
     ...(init?.headers as Record<string, string> | undefined),
   };
+  const token = getAuthToken();
+  if (token && !headers.Authorization && !headers.authorization) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   let body = init?.body;
   if (init?.json !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -118,6 +153,9 @@ export async function api<T>(
     throw new ApiError(0, 'Cannot reach the server. Is the API running?');
   }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')) {
+      clearAuthToken();
+    }
     let parsed: unknown = null;
     try {
       parsed = await res.json();
@@ -214,6 +252,10 @@ export function uploadWithProgress(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_URL}${path}`);
+    const token = getAuthToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
     xhr.responseType = 'text';
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
@@ -277,7 +319,11 @@ export function fmtBytes(n: number | null | undefined): string {
 
 /** Media URLs (video/thumbnail streams) for <video>/<img> src. */
 export function mediaUrl(path: string): string {
-  return `${API_URL}${path}`;
+  const base = `${API_URL}${path}`;
+  const token = getAuthToken();
+  if (!token) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}token=${encodeURIComponent(token)}`;
 }
 
 export function fmtDuration(s: number | null | undefined): string {

@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -41,7 +41,15 @@ from ..media.ingest import (
     SourceNotFoundError,
     UnsupportedFormatError,
 )
-from ..models import Job, Project, SourceVideo
+from ..models import Job, Project, SourceVideo, User
+from .auth_deps import (
+    CurrentUser,
+    require_candidate_access,
+    require_project_access,
+    require_run_access,
+    require_short_access,
+    require_source_access,
+)
 from ..pipeline import (
     CANDIDATE_STAGE_ORDER,
     SHORT_STAGE_ORDER,
@@ -219,7 +227,9 @@ def _project_summary(p: Project, repo: ProjectRepository) -> ProjectSummary:
 
 
 @_projects.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
-def create_project(body: ProjectCreate) -> ProjectResponse:
+def create_project(
+    body: ProjectCreate, user: CurrentUser
+) -> ProjectResponse:
     assert _db is not None and _storage is not None
     repo = ProjectRepository(_db)
     try:
@@ -232,6 +242,7 @@ def create_project(body: ProjectCreate) -> ProjectResponse:
             body.name,
             storage_path="",
             settings=init_settings,
+            user_id=user.id,
         )
         paths = _storage.create_project_layout(created.id)
         with _db.connect() as conn:
@@ -248,6 +259,7 @@ def create_project(body: ProjectCreate) -> ProjectResponse:
 
 @_projects.get("/summary", response_model=ProjectListResponse)
 def list_projects_summary(
+    user: CurrentUser,
     q: str | None = None,
     sort: str = "updated",
 ) -> ProjectListResponse:
@@ -258,34 +270,36 @@ def list_projects_summary(
     """
     assert _db is not None
     repo = ProjectRepository(_db)
-    projects = repo.list_sorted(sort=sort, search=q or None)
+    projects = repo.list_sorted(sort=sort, search=q or None, user_id=user.id)
     summaries = [_project_summary(p, repo) for p in projects]
     return ProjectListResponse(projects=summaries, total=len(summaries))
 
 
 @_projects.get("/", response_model=list[ProjectResponse])
-def list_projects() -> list[ProjectResponse]:
+def list_projects(user: CurrentUser) -> list[ProjectResponse]:
     assert _db is not None
     repo = ProjectRepository(_db)
-    return [_project_response(p) for p in repo.list()]
+    return [_project_response(p) for p in repo.list(user_id=user.id)]
 
 
 @_projects.get("/{project_id}", response_model=ProjectResponse)
-def get_project(project_id: str) -> ProjectResponse:
+def get_project(
+    project_id: str, user: CurrentUser
+) -> ProjectResponse:
     assert _db is not None
-    proj = ProjectRepository(_db).get(project_id)
-    if proj is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    proj = require_project_access(_db, project_id, user)
     return _project_response(proj)
 
 
 @_projects.patch("/{project_id}/type", response_model=ProjectResponse)
-def set_project_type(project_id: str, body: ProjectSetType) -> ProjectResponse:
+def set_project_type(
+    project_id: str,
+    body: ProjectSetType,
+    user: CurrentUser,
+) -> ProjectResponse:
     assert _db is not None
     repo = ProjectRepository(_db)
-    proj = repo.get(project_id)
-    if proj is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    proj = require_project_access(_db, project_id, user)
     current = (proj.settings or {}).get("project_type")
     if current in ("core", "shorts"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="project type is already locked")
@@ -303,9 +317,14 @@ def set_project_type(project_id: str, body: ProjectSetType) -> ProjectResponse:
 
 
 @_projects.patch("/{project_id}", response_model=ProjectResponse)
-def rename_project(project_id: str, body: ProjectRename) -> ProjectResponse:
+def rename_project(
+    project_id: str,
+    body: ProjectRename,
+    user: CurrentUser,
+) -> ProjectResponse:
     """Rename a project. Name is validated (non-empty, max 200 chars)."""
     assert _db is not None
+    require_project_access(_db, project_id, user)
     try:
         proj = ProjectRepository(_db).rename(project_id, body.name)
         return _project_response(proj)
@@ -319,7 +338,11 @@ def rename_project(project_id: str, body: ProjectRename) -> ProjectResponse:
 
 
 @_projects.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(project_id: str, force: bool = False) -> None:
+def delete_project(
+    project_id: str,
+    user: CurrentUser,
+    force: bool = False,
+) -> None:
     """Delete a project and all its data (DB + filesystem storage).
 
     Safety checks:
@@ -335,9 +358,7 @@ def delete_project(project_id: str, force: bool = False) -> None:
     assert _db is not None and _storage is not None and _queue is not None
 
     repo = ProjectRepository(_db)
-    proj = repo.get(project_id)
-    if proj is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    proj = require_project_access(_db, project_id, user)
 
     # Check 2: active jobs
     if _queue.has_active_jobs(project_id):
@@ -401,8 +422,11 @@ _sources = APIRouter(prefix="/sources", tags=["sources"])
 
 
 @_sources.post("/register", response_model=SourceVideoResponse, status_code=status.HTTP_201_CREATED)
-def register_source(body: SourceVideoRegister) -> SourceVideoResponse:
+def register_source(
+    body: SourceVideoRegister, user: CurrentUser
+) -> SourceVideoResponse:
     assert _db is not None
+    require_project_access(_db, body.project_id, user)
     repo = SourceVideoRepository(_db)
     try:
         src = repo.register(body.project_id, body.filename, body.storage_path, body.media_info)
@@ -412,16 +436,22 @@ def register_source(body: SourceVideoRegister) -> SourceVideoResponse:
 
 
 @_sources.get("/project/{project_id}", response_model=list[SourceVideoResponse])
-def list_sources(project_id: str) -> list[SourceVideoResponse]:
+def list_sources(
+    project_id: str, user: CurrentUser
+) -> list[SourceVideoResponse]:
     assert _db is not None
+    require_project_access(_db, project_id, user)
     repo = SourceVideoRepository(_db)
     return [_source_response(s) for s in repo.list_for_project(project_id)]
 
 
 @_sources.post("/import", response_model=SourceVideoResponse, status_code=status.HTTP_201_CREATED)
-def import_source(body: SourceImportRequest) -> SourceVideoResponse:
+def import_source(
+    body: SourceImportRequest, user: CurrentUser
+) -> SourceVideoResponse:
     """Import a source video from a local path: hash, dedupe, immutable copy."""
     assert _db is not None and _storage is not None and _settings is not None
+    require_project_access(_db, body.project_id, user)
     ingestor = SourceIngestor(
         SourceVideoRepository(_db), ArtifactRepository(_db), _storage, _settings
     )
@@ -442,6 +472,7 @@ def import_source(body: SourceImportRequest) -> SourceVideoResponse:
 
 @_sources.post("/upload", response_model=SourceVideoResponse, status_code=status.HTTP_201_CREATED)
 async def upload_source(
+    user: CurrentUser,
     project_id: str = Form(..., min_length=1),
     file: UploadFile = File(...),  # noqa: B008 - FastAPI DI pattern
 ) -> SourceVideoResponse:
@@ -457,9 +488,8 @@ async def upload_source(
     """
     assert _db is not None and _storage is not None and _settings is not None
 
-    # Validate the project exists before accepting any bytes.
-    if ProjectRepository(_db).get(project_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="project not found")
+    # Validate the project exists and belongs to the user before accepting any bytes.
+    require_project_access(_db, project_id, user)
 
     ingestor = SourceIngestor(
         SourceVideoRepository(_db), ArtifactRepository(_db), _storage, _settings
@@ -487,21 +517,21 @@ async def upload_source(
 
 
 @_sources.get("/{source_id}", response_model=SourceVideoResponse)
-def get_source(source_id: str) -> SourceVideoResponse:
+def get_source(
+    source_id: str, user: CurrentUser
+) -> SourceVideoResponse:
     assert _db is not None
-    src = SourceVideoRepository(_db).get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
     return _source_response(src)
 
 
 @_sources.api_route("/{source_id}/media/video", methods=["GET", "HEAD"])
-def source_media_video(source_id: str) -> FileResponse:
+def source_media_video(
+    source_id: str, user: CurrentUser
+) -> FileResponse:
     """Stream browser-compatible MP4 for in-browser video playback and live crop preview."""
     assert _db is not None
-    src = SourceVideoRepository(_db).get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
     if not src.storage_path:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="source has no media file recorded"
@@ -596,7 +626,9 @@ def _subtitle_choice(src: SourceVideo) -> tuple[list[Any], str, SubtitleSelectio
 
 
 @_sources.get("/{source_id}/subtitle-tracks")
-def subtitle_tracks(source_id: str) -> dict[str, Any]:
+def subtitle_tracks(
+    source_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Detected subtitle sources + the current choice.
 
     ``status`` is what the UI keys off: ``no_subtitles`` (explain + offer
@@ -604,9 +636,7 @@ def subtitle_tracks(source_id: str) -> dict[str, Any]:
     ``multiple`` (the user MUST pick a language/track — or pick audio
     transcription — before analysis/generation proceeds)."""
     assert _db is not None
-    src = SourceVideoRepository(_db).get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
     tracks, status_value, sel = _subtitle_choice(src)
     return {
         "tracks": [t.model_dump() for t in tracks],
@@ -617,14 +647,16 @@ def subtitle_tracks(source_id: str) -> dict[str, Any]:
 
 
 @_sources.post("/{source_id}/subtitle-selection", response_model=SourceVideoResponse)
-def set_subtitle_selection(source_id: str, body: SubtitleSelectionCreate) -> SourceVideoResponse:
+def set_subtitle_selection(
+    source_id: str,
+    body: SubtitleSelectionCreate,
+    user: CurrentUser,
+) -> SourceVideoResponse:
     """Persist the transcript-source choice BEFORE analysis (422 on an
     unknown/non-selectable track). Reruns reuse it — no re-deciding."""
     assert _db is not None
     repo = SourceVideoRepository(_db)
-    src = repo.get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
     from datetime import UTC, datetime
 
     from ..subtitles.detect import SubtitleSelection, find_track
@@ -659,6 +691,7 @@ def set_subtitle_selection(source_id: str, body: SubtitleSelectionCreate) -> Sou
 )
 def analyze_source(
     source_id: str,
+    user: CurrentUser,
     body: AnalyzeSourceRequest | None = None,
 ) -> JobResponse:
     """Start (or join) the analysis pipeline for an imported source.
@@ -670,9 +703,7 @@ def analyze_source(
     automatic) so reruns are reproducible.
     """
     assert _db is not None and _queue is not None
-    src = SourceVideoRepository(_db).get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
 
     tracks, status_value, sel = _subtitle_choice(src)
     if sel is None:
@@ -729,13 +760,12 @@ def analyze_source(
 
 
 @_sources.get("/{source_id}/analysis", response_model=AnalysisStatusResponse)
-def analysis_status(source_id: str) -> AnalysisStatusResponse:
+def analysis_status(
+    source_id: str, user: CurrentUser
+) -> AnalysisStatusResponse:
     """Per-stage pipeline status plus artifact metadata for a source."""
     assert _db is not None and _queue is not None
-    repo = SourceVideoRepository(_db)
-    src = repo.get(source_id)
-    if src is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    src = require_source_access(_db, source_id, user)
     jobs = _queue.latest_jobs_for_source(source_id, list(STAGE_ORDER))
     stages = []
     for stage in STAGE_ORDER:
@@ -775,11 +805,12 @@ def analysis_status(source_id: str) -> AnalysisStatusResponse:
 
 
 @_sources.get("/{source_id}/candidate-runs", response_model=list[CandidateRunResponse])
-def list_source_candidate_runs(source_id: str) -> list[CandidateRunResponse]:
+def list_source_candidate_runs(
+    source_id: str, user: CurrentUser
+) -> list[CandidateRunResponse]:
     """Candidate runs for a source, newest first (includes losers/runs)."""
     assert _db is not None
-    if SourceVideoRepository(_db).get(source_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="source not found")
+    require_source_access(_db, source_id, user)
     return [_run_response(r) for r in CandidateRunRepository(_db).list_for_source(source_id)]
 
 
@@ -790,10 +821,12 @@ def list_source_candidate_runs(source_id: str) -> list[CandidateRunResponse]:
 )
 def start_episode_recap(
     source_id: str,
+    user: CurrentUser,
     body: EpisodeRecapCreate | None = None,
 ) -> ShortStartResponse:
     """Generate a whole-episode story recap candidate and start Short rendering."""
     assert _db is not None and _queue is not None
+    require_source_access(_db, source_id, user)
     with _db.transaction():
         return _create_episode_recap(source_id, body)
 
@@ -945,8 +978,12 @@ _jobs = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 @_jobs.post("/", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
-def enqueue_job(body: JobCreate) -> JobResponse:
-    assert _queue is not None
+def enqueue_job(
+    body: JobCreate, user: CurrentUser
+) -> JobResponse:
+    assert _queue is not None and _db is not None
+    if body.project_id:
+        require_project_access(_db, body.project_id, user)
     try:
         job = _queue.enqueue(
             job_type=body.type,
@@ -978,9 +1015,17 @@ def enqueue_job(body: JobCreate) -> JobResponse:
 
 
 @_jobs.get("/", response_model=list[JobResponse])
-def list_jobs(project_id: str | None = None, limit: int = 50) -> list[JobResponse]:
-    assert _queue is not None
-    jobs = _queue.list_jobs(project_id=project_id, limit=limit)
+def list_jobs(
+    user: CurrentUser,
+    project_id: str | None = None,
+    limit: int = 50,
+) -> list[JobResponse]:
+    assert _queue is not None and _db is not None
+    if project_id:
+        require_project_access(_db, project_id, user)
+        jobs = _queue.list_jobs(project_id=project_id, limit=limit)
+    else:
+        jobs = _queue.list_jobs(user_id=user.id, limit=limit)
     return [
         JobResponse(
             id=j.id,
@@ -1005,11 +1050,13 @@ def list_jobs(project_id: str | None = None, limit: int = 50) -> list[JobRespons
 
 
 @_jobs.get("/{job_id}", response_model=JobResponse)
-def get_job(job_id: str) -> JobResponse:
-    assert _queue is not None
+def get_job(job_id: str, user: CurrentUser) -> JobResponse:
+    assert _queue is not None and _db is not None
     job = _queue.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
+    if job.project_id:
+        require_project_access(_db, job.project_id, user)
     return JobResponse(
         id=job.id,
         project_id=job.project_id,
@@ -1031,14 +1078,21 @@ def get_job(job_id: str) -> JobResponse:
 
 
 @_jobs.post("/{job_id}/cancel")
-def cancel_job(job_id: str) -> JSONResponse:
-    assert _queue is not None
+def cancel_job(
+    job_id: str, user: CurrentUser
+) -> JSONResponse:
+    assert _queue is not None and _db is not None
+    job = _queue.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found")
+    if job.project_id:
+        require_project_access(_db, job.project_id, user)
     cancelled = _queue.cancel(job_id)
     return JSONResponse({"cancelled": cancelled, "job_id": job_id})
 
 
 @_jobs.get("/status/queue", response_model=QueueStatusResponse)
-def queue_status() -> QueueStatusResponse:
+def queue_status(user: CurrentUser) -> QueueStatusResponse:
     assert _queue is not None
     s = _queue.status()
     return QueueStatusResponse(running_job_id=s.running_job_id, queued_count=s.queued_count)
@@ -1113,9 +1167,12 @@ def _candidate_response(c: Candidate) -> CandidateResponse:
 
 
 @_runs.post("/", response_model=CandidateRunStartResponse, status_code=status.HTTP_202_ACCEPTED)
-def start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
+def start_candidate_run(
+    body: CandidateRunCreate, user: CurrentUser
+) -> CandidateRunStartResponse:
     """Create + enqueue a candidate run. Requires completed analysis."""
     assert _db is not None and _queue is not None
+    require_source_access(_db, body.source_id, user)
     with _db.transaction():
         return _start_candidate_run(body)
 
@@ -1189,21 +1246,21 @@ def _start_candidate_run(body: CandidateRunCreate) -> CandidateRunStartResponse:
 
 
 @_runs.get("/{run_id}", response_model=CandidateRunResponse)
-def get_candidate_run(run_id: str) -> CandidateRunResponse:
+def get_candidate_run(
+    run_id: str, user: CurrentUser
+) -> CandidateRunResponse:
     assert _db is not None
-    run = CandidateRunRepository(_db).get(run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="candidate run not found")
+    run = require_run_access(_db, run_id, user)
     return _run_response(run)
 
 
 @_runs.get("/{run_id}/candidates", response_model=list[CandidateResponse])
-def list_run_candidates(run_id: str, limit: int = 200) -> list[CandidateResponse]:
+def list_run_candidates(
+    run_id: str, user: CurrentUser, limit: int = 200
+) -> list[CandidateResponse]:
     """All candidates incl. losers (dedup/rejected) — inspectable."""
     assert _db is not None
-    run = CandidateRunRepository(_db).get(run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="candidate run not found")
+    require_run_access(_db, run_id, user)
     cands = CandidateRepository(_db).list_for_run(run_id)
     # Ranked first (by rank), then unranked by score/start.
     cands.sort(key=lambda c: (c.rank is None, c.rank or 0, -(c.final_score or 0.0), c.start_s))
@@ -1211,12 +1268,12 @@ def list_run_candidates(run_id: str, limit: int = 200) -> list[CandidateResponse
 
 
 @_runs.get("/{run_id}/provenance", response_model=list[dict[str, Any]])
-def run_provenance(run_id: str) -> list[dict[str, Any]]:
+def run_provenance(
+    run_id: str, user: CurrentUser
+) -> list[dict[str, Any]]:
     """AI call provenance (provider/model/prompt version, incl. failures)."""
     assert _db is not None
-    run = CandidateRunRepository(_db).get(run_id)
-    if run is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="candidate run not found")
+    require_run_access(_db, run_id, user)
     return AiJobRepository(_db).list_for_run(run_id)
 
 
@@ -1285,16 +1342,12 @@ _candidates = APIRouter(prefix="/candidates", tags=["candidates"])
 @_candidates.post("/{candidate_id}/suggest-hooks", response_model=SuggestHooksResponse)
 def suggest_candidate_hooks(
     candidate_id: str,
+    user: CurrentUser,
     body: SuggestHooksRequest | None = None,
 ) -> SuggestHooksResponse:
     """Read transcript dialogue of the candidate and suggest 3 viral hook angles."""
     assert _db is not None
-    cand = CandidateRepository(_db).get(candidate_id)
-    if cand is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Candidate {candidate_id} not found",
-        )
+    cand = require_candidate_access(_db, candidate_id, user)
     transcript_text = (cand.text or "").strip()
     part_num = body.series_part if body and body.series_part else 1
     total_parts = body.total_parts if body and body.total_parts else 1
@@ -1498,8 +1551,10 @@ def _short_response(short: dict[str, Any]) -> ShortResponse:
     )
 
 
-def _load_short(short_id: str) -> dict[str, Any]:
+def _load_short(short_id: str, user: User | None = None) -> dict[str, Any]:
     assert _db is not None
+    if user is not None:
+        return require_short_access(_db, short_id, user)
     short = ShortRepository(_db).get(short_id)
     if short is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
@@ -1619,11 +1674,14 @@ def _merge_generation(
 
 
 @_shorts.post("/", response_model=ShortStartResponse, status_code=status.HTTP_202_ACCEPTED)
-def create_short(body: ShortCreate) -> ShortStartResponse:
+def create_short(
+    body: ShortCreate, user: CurrentUser
+) -> ShortStartResponse:
     """Request rendering of a selected candidate. The candidate is an
     immutable input: its window, text and ranking provenance are frozen;
     the shorts row references it by FK (RESTRICT)."""
     assert _db is not None and _queue is not None
+    require_candidate_access(_db, body.candidate_id, user)
     # Serialize the overlap check with the short and job insert. Concurrent
     # requests must not both pass the check before either creates a row.
     with _db.transaction():
@@ -1873,37 +1931,46 @@ def _create_hindi_companion(
 
 
 @_shorts.get("/", response_model=list[ShortResponse])
-def list_shorts(project_id: str | None = None, limit: int = 100) -> list[ShortResponse]:
+def list_shorts(
+    user: CurrentUser,
+    project_id: str | None = None,
+    limit: int = 100,
+) -> list[ShortResponse]:
     assert _db is not None
     repo = ShortRepository(_db)
     if project_id:
+        require_project_access(_db, project_id, user)
         shorts = repo.list_for_project(project_id)
     else:
         with _db.connect() as conn:
             rows = conn.execute(
-                "SELECT id FROM shorts ORDER BY created_at DESC LIMIT ?", (limit,)
+                "SELECT s.id FROM shorts s"
+                " JOIN projects p ON p.id = s.project_id"
+                " WHERE p.user_id = ?"
+                " ORDER BY s.created_at DESC LIMIT ?",
+                (user.id, limit),
             ).fetchall()
         shorts = [s for r in rows if (s := repo.get(r["id"])) is not None]
     return [_short_response(s) for s in shorts[:limit]]
 
 
 @_shorts.get("/{short_id}", response_model=ShortResponse)
-def get_short(short_id: str) -> ShortResponse:
+def get_short(
+    short_id: str, user: CurrentUser
+) -> ShortResponse:
     assert _db is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     return _short_response(short)
 
 
 @_shorts.delete("/{short_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_short(short_id: str) -> None:
+def delete_short(
+    short_id: str, user: CurrentUser
+) -> None:
     """Delete a short and its output media file from disk."""
     assert _db is not None
     repo = ShortRepository(_db)
-    short = repo.get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     out_path = short.get("output_path")
     if out_path:
         p = Path(out_path)
@@ -1915,13 +1982,13 @@ def delete_short(short_id: str) -> None:
 
 
 @_shorts.get("/{short_id}/artifacts")
-def short_artifacts(short_id: str) -> list[dict[str, Any]]:
+def short_artifacts(
+    short_id: str, user: CurrentUser
+) -> list[dict[str, Any]]:
     """TTS/mix/MP4 artifacts belonging to this short (matched by the
     fingerprints stored on the shorts row — not just by source)."""
     assert _db is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     fps = {
         "tts": short["tts_fingerprint"],
         "compose": short["audio_fingerprint"],
@@ -1958,7 +2025,9 @@ def short_artifacts(short_id: str) -> list[dict[str, Any]]:
 
 
 @_shorts.get("/{short_id}/captions")
-def short_captions(short_id: str) -> dict[str, Any]:
+def short_captions(
+    short_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Caption status + artifact paths for one short (Phase 6).
 
     Reads the validated document recorded by the caption stage; nothing is
@@ -1967,9 +2036,7 @@ def short_captions(short_id: str) -> dict[str, Any]:
     (``enabled=true, generated=false``) instead of pretending.
     """
     assert _db is not None and _settings is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     cap_raw = (short.get("meta") or {}).get("captions")
     # Legacy rows may hold a bare "burned" string (pre-Phase-14 render
     # overwrite); dict("burned") used to raise a 500 here.
@@ -2000,15 +2067,15 @@ def short_captions(short_id: str) -> dict[str, Any]:
 @_shorts.post(
     "/{short_id}/captions", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED
 )
-def enqueue_short_captions(short_id: str) -> JobResponse:
+def enqueue_short_captions(
+    short_id: str, user: CurrentUser
+) -> JobResponse:
     """Enqueue the caption sidecar job (retry after a caption failure, or to
     pick up a caption config change). Captions must be enabled in
     configuration — the render stage only ever burns what the caption stage
     validated, so a forced one-off here would not be burned anyway."""
     assert _db is not None and _queue is not None and _settings is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     if not _settings.captions_enabled:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2039,13 +2106,13 @@ def enqueue_short_captions(short_id: str) -> JobResponse:
 
 
 @_shorts.get("/{short_id}/thumbnail")
-def short_thumbnail(short_id: str) -> dict[str, Any]:
+def short_thumbnail(
+    short_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Thumbnail status + path for one short (Phase 6). Extracted frame
     only — the response says which strategy picked it."""
     assert _db is not None and _settings is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     thumb = (short.get("meta") or {}).get("thumbnail")
     return {
         "short_id": short_id,
@@ -2060,15 +2127,15 @@ def short_thumbnail(short_id: str) -> dict[str, Any]:
 @_shorts.post(
     "/{short_id}/thumbnail", response_model=JobResponse, status_code=status.HTTP_202_ACCEPTED
 )
-def enqueue_short_thumbnail(short_id: str, force: bool = True) -> JobResponse:
+def enqueue_short_thumbnail(
+    short_id: str, user: CurrentUser, force: bool = True
+) -> JobResponse:
     """Enqueue the thumbnail sidecar job (retry after a thumbnail failure, or
     to pick up a thumbnail config change). Requires the finished MP4, so the
     short must already have rendered; the pipeline runs this automatically
     after ``validate`` when thumbnails are enabled."""
     assert _db is not None and _queue is not None and _settings is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     if not _settings.thumbnails_enabled and not (short.get("meta") or {}).get(
         "core_compilation_id"
     ):
@@ -2100,13 +2167,13 @@ def enqueue_short_thumbnail(short_id: str, force: bool = True) -> JobResponse:
 
 
 @_shorts.get("/{short_id}/provenance")
-def short_provenance(short_id: str) -> dict[str, Any]:
+def short_provenance(
+    short_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Full provenance chain: source sha -> candidate (immutable window)
     -> run requirements -> narration provenance -> stage fingerprints."""
     assert _db is not None
-    short = ShortRepository(_db).get(short_id)
-    if short is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="short not found")
+    short = require_short_access(_db, short_id, user)
     cand = CandidateRepository(_db).get(short["candidate_id"])
     run = CandidateRunRepository(_db).get(short["run_id"])
     src = SourceVideoRepository(_db).get(short["source_id"])
@@ -2160,9 +2227,11 @@ def short_provenance(short_id: str) -> dict[str, Any]:
 
 
 @_shorts.get("/{short_id}/review", response_model=ReviewResponse)
-def get_short_review(short_id: str) -> ReviewResponse:
+def get_short_review(
+    short_id: str, user: CurrentUser
+) -> ReviewResponse:
     """Current review record for a short. 404 if it has not reached review."""
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     review = review_svc.get_review(short)
     if review is None:
         raise HTTPException(
@@ -2173,18 +2242,26 @@ def get_short_review(short_id: str) -> ReviewResponse:
 
 
 @_shorts.post("/{short_id}/review/start", response_model=ReviewResponse)
-def start_short_review(short_id: str, body: ReviewStartRequest) -> ReviewResponse:
+def start_short_review(
+    short_id: str,
+    body: ReviewStartRequest,
+    user: CurrentUser,
+) -> ReviewResponse:
     """ready_for_review → reviewing (opens the review session)."""
-    short = _prepare_for_action(_load_short(short_id))
+    short = _prepare_for_action(_load_short(short_id, user))
     return _run_review(
         short, lambda s: review_svc.start_review(s, reviewer=body.reviewer, set_meta=_set_meta)
     )
 
 
 @_shorts.post("/{short_id}/review/request-changes", response_model=ReviewResponse)
-def request_changes_short(short_id: str, body: ReviewRequestChangesRequest) -> ReviewResponse:
+def request_changes_short(
+    short_id: str,
+    body: ReviewRequestChangesRequest,
+    user: CurrentUser,
+) -> ReviewResponse:
     """reviewing → needs_changes. requested_changes is required."""
-    short = _prepare_for_action(_load_short(short_id))
+    short = _prepare_for_action(_load_short(short_id, user))
     return _run_review(
         short,
         lambda s: review_svc.request_changes(
@@ -2199,9 +2276,13 @@ def request_changes_short(short_id: str, body: ReviewRequestChangesRequest) -> R
 
 
 @_shorts.post("/{short_id}/review/notes", response_model=ReviewResponse)
-def update_short_notes(short_id: str, body: ReviewNotesRequest) -> ReviewResponse:
+def update_short_notes(
+    short_id: str,
+    body: ReviewNotesRequest,
+    user: CurrentUser,
+) -> ReviewResponse:
     """Update free-form + structured notes without changing status."""
-    short = _prepare_for_action(_load_short(short_id))
+    short = _prepare_for_action(_load_short(short_id, user))
     return _run_review(
         short,
         lambda s: review_svc.update_notes(
@@ -2290,9 +2371,11 @@ def _maybe_autogenerate_metadata(short: dict[str, Any]) -> None:
 
 
 @_shorts.get("/{short_id}/metadata", response_model=MetadataResponse)
-def get_short_metadata(short_id: str) -> MetadataResponse:
+def get_short_metadata(
+    short_id: str, user: CurrentUser
+) -> MetadataResponse:
     """Stored YouTube metadata for review (what upload/schedule will use)."""
-    return _metadata_response(_load_short(short_id))
+    return _metadata_response(_load_short(short_id, user))
 
 
 @_shorts.post(
@@ -2302,15 +2385,11 @@ def get_short_metadata(short_id: str) -> MetadataResponse:
 )
 def generate_short_metadata(
     short_id: str,
+    user: CurrentUser,
 ) -> MetadataGenerateResponse:
-    """Generate title/description/tags with the configured AI provider.
-
-    Completed shorts only. While a
-    generation job is active for this short, a duplicate request is 409 —
-    the queue's idempotency key enforces it, not the client's opinion.
-    """
+    """Generate title/description/tags with the configured AI provider."""
     assert _settings is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     if short["status"] != "completed":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2329,7 +2408,11 @@ def generate_short_metadata(
 
 
 @_shorts.put("/{short_id}/metadata", response_model=MetadataResponse)
-def update_short_metadata(short_id: str, body: MetadataUpdateRequest) -> MetadataResponse:
+def update_short_metadata(
+    short_id: str,
+    body: MetadataUpdateRequest,
+    user: CurrentUser,
+) -> MetadataResponse:
     """Human review/edit pass BEFORE publishing. Stored values are exactly
     what the upload/schedule routes use as defaults; limits mirror
     YouTube's own so publishing cannot be surprised later."""
@@ -2340,7 +2423,7 @@ def update_short_metadata(short_id: str, body: MetadataUpdateRequest) -> Metadat
         TITLE_MAX,
     )
 
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     meta = short.get("meta") or {}
     updates: dict[str, Any] = {}
     if body.title is not None:
@@ -2386,9 +2469,11 @@ def update_short_metadata(short_id: str, body: MetadataUpdateRequest) -> Metadat
 
 
 @_shorts.get("/{short_id}/versions", response_model=list[ShortResponse])
-def list_short_versions(short_id: str) -> list[ShortResponse]:
+def list_short_versions(
+    short_id: str, user: CurrentUser
+) -> list[ShortResponse]:
     """Every version built from this short's candidate, oldest→newest."""
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     assert _db is not None
     versions = ShortRepository(_db).list_for_candidate(short["candidate_id"])
     return [_short_response(v) for v in versions]
@@ -2399,10 +2484,14 @@ def list_short_versions(short_id: str) -> list[ShortResponse]:
     response_model=ShortStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-def regenerate_short_endpoint(short_id: str, body: RegenerateRequest) -> ShortStartResponse:
+def regenerate_short_endpoint(
+    short_id: str,
+    body: RegenerateRequest,
+    user: CurrentUser,
+) -> ShortStartResponse:
     """Create a new version and re-run narration with reviewer feedback."""
     assert _db is not None and _queue is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     new_row, job = regenerate_short(
         _queue, ShortRepository(_db), short, requested_changes=body.requested_changes
     )
@@ -2418,10 +2507,14 @@ def regenerate_short_endpoint(short_id: str, body: RegenerateRequest) -> ShortSt
     response_model=ShortStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
-def edit_script_endpoint(short_id: str, body: EditScriptRequest) -> ShortStartResponse:
+def edit_script_endpoint(
+    short_id: str,
+    body: EditScriptRequest,
+    user: CurrentUser,
+) -> ShortStartResponse:
     """Create a new version with an edited script (downstream-only recompute)."""
     assert _db is not None and _queue is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     if short.get("narration") is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="short has no narration to edit"
@@ -2442,7 +2535,9 @@ def edit_script_endpoint(short_id: str, body: EditScriptRequest) -> ShortStartRe
 @_shorts.post(
     "/{short_id}/retry", response_model=ShortStartResponse, status_code=status.HTTP_202_ACCEPTED
 )
-def retry_short_endpoint(short_id: str) -> ShortStartResponse:
+def retry_short_endpoint(
+    short_id: str, user: CurrentUser
+) -> ShortStartResponse:
     """Retry a FAILED short in place (same short row, same version).
 
     Only ``failed`` shorts are retryable — pending/running/completed/review
@@ -2452,7 +2547,7 @@ def retry_short_endpoint(short_id: str) -> ShortStartResponse:
     and their attempt history stay untouched.
     """
     assert _db is not None and _queue is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     if short["status"] != "failed":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2477,10 +2572,12 @@ def retry_short_endpoint(short_id: str) -> ShortStartResponse:
 
 
 @_shorts.get("/{short_id}/publishable", response_model=PublishableResponse)
-def short_publishable(short_id: str) -> PublishableResponse:
+def short_publishable(
+    short_id: str, user: CurrentUser
+) -> PublishableResponse:
     """The single authoritative publishability gate (reasons included)."""
     assert _db is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     versions = ShortRepository(_db).list_for_candidate(short["candidate_id"])
     ok, reasons = review_svc.is_publishable(short, versions)
     return PublishableResponse(short_id=short_id, publishable=ok, reasons=reasons)
@@ -2519,14 +2616,18 @@ def _media_file(
 
 
 @_shorts.get("/{short_id}/media/video")
-def short_media_video(short_id: str, download: bool = False) -> FileResponse:
+def short_media_video(
+    short_id: str,
+    user: CurrentUser,
+    download: bool = False,
+) -> FileResponse:
     """The rendered MP4 for the <video> preview (and local download).
 
     ``?download=1`` adds a Content-Disposition attachment header so the
     browser saves the file instead of playing it — the file is still served
     ONLY through this path-confined route.
     """
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     return _media_file(
         short,
         short["output_path"],
@@ -2536,9 +2637,13 @@ def short_media_video(short_id: str, download: bool = False) -> FileResponse:
 
 
 @_shorts.get("/{short_id}/media/thumbnail")
-def short_media_thumbnail(short_id: str, download: bool = False) -> FileResponse:
+def short_media_thumbnail(
+    short_id: str,
+    user: CurrentUser,
+    download: bool = False,
+) -> FileResponse:
     """The thumbnail JPEG for preview or path-confined download."""
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     thumb = (short.get("meta") or {}).get("thumbnail") or {}
     return _media_file(
         short,
@@ -2565,11 +2670,12 @@ class SubtitleContentUpdate(BaseModel):
 @_shorts.get("/{short_id}/media/subtitles")
 def short_media_subtitles(
     short_id: str,
+    user: CurrentUser,
     download: bool = False,
     format: Literal["srt", "vtt"] = "srt",
 ) -> Response:
     """The SRT subtitle sidecar for download or WebVTT preview."""
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     captions = (short.get("meta") or {}).get("captions") or {}
     srt_path = captions.get("srt_path") if isinstance(captions, dict) else None
     if format == "vtt":
@@ -2595,10 +2701,14 @@ def short_media_subtitles(
 
 
 @_shorts.put("/{short_id}/media/subtitles")
-def update_short_subtitles(short_id: str, body: SubtitleContentUpdate) -> dict[str, Any]:
+def update_short_subtitles(
+    short_id: str,
+    body: SubtitleContentUpdate,
+    user: CurrentUser,
+) -> dict[str, Any]:
     """Manually save or upload an SRT subtitle file for a short."""
     assert _db is not None and _storage is not None
-    short = _load_short(short_id)
+    short = _load_short(short_id, user)
     cleaned = body.srt.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not cleaned:
         raise HTTPException(

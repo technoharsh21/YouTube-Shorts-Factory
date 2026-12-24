@@ -839,11 +839,34 @@ def _build_migrations() -> dict[int, str]:
 
     ALTER TABLE core_compilations ADD COLUMN batch_id TEXT REFERENCES core_batches(id) ON DELETE SET NULL;
     """,
+    23: """
+    CREATE TABLE users (
+        id            TEXT PRIMARY KEY,
+        username      TEXT NOT NULL UNIQUE COLLATE NOCASE
+                      CHECK (length(username) BETWEEN 2 AND 64),
+        display_name  TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        is_admin      INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    );
+
+    CREATE TABLE user_sessions (
+        token_hash  TEXT PRIMARY KEY,
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at  TEXT NOT NULL,
+        expires_at  TEXT NOT NULL
+    );
+    CREATE INDEX ix_user_sessions_user ON user_sessions(user_id);
+
+    ALTER TABLE projects ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+    CREATE INDEX ix_projects_user ON projects(user_id);
+    """,
     }
 
 
 MIGRATIONS: dict[int, str] = _build_migrations()
-LATEST_SCHEMA_VERSION = 22  # Batch Core factory & moments pool
+LATEST_SCHEMA_VERSION = 23  # User accounts, sessions, and per-user project ownership
 
 
 

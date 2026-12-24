@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import AuthGate from '@/components/auth-gate';
 import Nav from '@/components/nav';
 import './globals.css';
 
@@ -14,10 +15,12 @@ export default function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body suppressHydrationWarning>
         <a className="skip-link" href="#main-content">Skip to content</a>
-        <div className="shell">
-          <Nav />
-          <main id="main-content" tabIndex={-1}>{children}</main>
-        </div>
+        <AuthGate>
+          <div className="shell">
+            <Nav />
+            <main id="main-content" tabIndex={-1}>{children}</main>
+          </div>
+        </AuthGate>
       </body>
     </html>
   );

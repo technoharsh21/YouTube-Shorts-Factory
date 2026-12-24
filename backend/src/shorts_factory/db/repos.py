@@ -27,8 +27,11 @@ def _new_id() -> str:
 
 
 def _row_to_project(row: Any) -> Project:
+    keys = row.keys() if hasattr(row, "keys") else ()
+    user_id = row["user_id"] if "user_id" in keys else None
     return Project(
         id=row["id"],
+        user_id=user_id,
         name=row["name"],
         status=row["status"],
         storage_path=row["storage_path"],
@@ -43,7 +46,12 @@ class ProjectRepository:
         self._db = db
 
     def create(
-        self, name: str, storage_path: str, settings: dict[str, Any] | None = None
+        self,
+        name: str,
+        storage_path: str,
+        settings: dict[str, Any] | None = None,
+        *,
+        user_id: str | None = None,
     ) -> Project:
         if not name or not name.strip():
             raise ValueError("project name must not be empty")
@@ -54,12 +62,22 @@ class ProjectRepository:
         now = _utcnow_iso()
         with self._db.connect() as conn:
             conn.execute(
-                "INSERT INTO projects (id, name, status, storage_path, settings_json,"
-                " created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?)",
-                (project_id, name, storage_path, json.dumps(settings or {}), now, now),
+                "INSERT INTO projects (id, user_id, name, status, storage_path,"
+                " settings_json, created_at, updated_at)"
+                " VALUES (?, ?, ?, 'active', ?, ?, ?, ?)",
+                (
+                    project_id,
+                    user_id,
+                    name,
+                    storage_path,
+                    json.dumps(settings or {}),
+                    now,
+                    now,
+                ),
             )
         return Project(
             id=project_id,
+            user_id=user_id,
             name=name,
             storage_path=storage_path,
             settings=settings or {},
@@ -74,11 +92,18 @@ class ProjectRepository:
             ).fetchone()
         return _row_to_project(row) if row else None
 
-    def list(self) -> list[Project]:
+    def list(self, *, user_id: str | None = None) -> list[Project]:
         with self._db.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM projects ORDER BY updated_at DESC"
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM projects WHERE user_id = ?"
+                    " ORDER BY updated_at DESC",
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM projects ORDER BY updated_at DESC"
+                ).fetchall()
         return [_row_to_project(r) for r in rows]
 
     def list_sorted(
@@ -87,6 +112,7 @@ class ProjectRepository:
         sort: str = "updated",
         search: str | None = None,
         limit: int = 200,
+        user_id: str | None = None,
     ) -> builtins.list[Project]:
         """Sorted and optionally filtered project list.
 
@@ -98,17 +124,19 @@ class ProjectRepository:
             "created": "created_at DESC",
             "name": "name COLLATE NOCASE ASC",
         }.get(sort, "updated_at DESC")
+        clauses: builtins.list[str] = []
+        params_list: builtins.list[Any] = []
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params_list.append(user_id)
         if search:
-            sql = (
-                "SELECT * FROM projects WHERE name LIKE ?"
-                f" ORDER BY {order} LIMIT ?"
-            )
-            params: tuple[Any, ...] = (f"%{search}%", limit)
-        else:
-            sql = f"SELECT * FROM projects ORDER BY {order} LIMIT ?"
-            params = (limit,)
+            clauses.append("name LIKE ?")
+            params_list.append(f"%{search}%")
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        sql = f"SELECT * FROM projects {where}ORDER BY {order} LIMIT ?"
+        params_list.append(limit)
         with self._db.connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
         return [_row_to_project(r) for r in rows]
 
     def rename(self, project_id: str, new_name: str) -> Project:

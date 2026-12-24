@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { useAuth } from '@/components/auth-gate';
 
 type NavItem = { href: string; label: string; icon: keyof typeof ICONS };
 type NavGroup = { title: string; items: NavItem[] };
@@ -53,6 +54,7 @@ function isActive(pathname: string, href: string): boolean {
 
 export default function Nav() {
   const pathname = usePathname();
+  const { user, logout } = useAuth();
   return (
     <nav className="sidebar" aria-label="Main navigation">
       <Link href="/" className="sidebar-brand">
@@ -83,6 +85,36 @@ export default function Nav() {
           </div>
         </div>
       ))}
+      {user && (
+        <div className="sidebar-user">
+          <div className="sidebar-user-row">
+            <div className="sidebar-user-avatar" aria-hidden="true">
+              {(user.display_name || user.username).slice(0, 2)}
+            </div>
+            <div className="sidebar-user-meta">
+              <div className="sidebar-user-name">
+                <span className="sidebar-user-name-text">
+                  {user.display_name || user.username}
+                </span>
+                {user.is_admin && (
+                  <span className="sidebar-user-badge">Admin</span>
+                )}
+              </div>
+              <div className="sidebar-user-handle">@{user.username}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="sidebar-logout-btn"
+            onClick={() => void logout()}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9" />
+            </svg>
+            Sign out
+          </button>
+        </div>
+      )}
     </nav>
   );
 }

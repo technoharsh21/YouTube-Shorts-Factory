@@ -21,6 +21,12 @@ from ..db.repos import (
     SourceVideoRepository,
 )
 from ..jobs.queue import JobQueue
+from .auth_deps import (
+    CurrentUser,
+    require_batch_access,
+    require_compilation_access,
+    require_project_access,
+)
 
 router = APIRouter(prefix="/core", tags=["core"])
 _db: Database | None = None
@@ -76,20 +82,29 @@ def _get(compilation_id: str) -> dict[str, Any]:
 
 
 @router.get("/project/{project_id}")
-def list_core(project_id: str) -> list[dict[str, Any]]:
+def list_core(
+    project_id: str, user: CurrentUser
+) -> list[dict[str, Any]]:
     assert _db is not None
+    require_project_access(_db, project_id, user)
     return CoreRepository(_db).list_for_project(project_id)
 
 
 @router.get("/batches/project/{project_id}")
-def list_core_batches(project_id: str) -> list[dict[str, Any]]:
+def list_core_batches(
+    project_id: str, user: CurrentUser
+) -> list[dict[str, Any]]:
     assert _db is not None
+    require_project_access(_db, project_id, user)
     return CoreBatchRepository(_db).list_for_project(project_id)
 
 
 @router.post("/batches", status_code=201)
-def create_core_batch(body: CoreBatchCreate) -> dict[str, Any]:
+def create_core_batch(
+    body: CoreBatchCreate, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None and _queue is not None
+    require_project_access(_db, body.project_id, user)
     if not body.label.strip() or "\n" in body.label or "\r" in body.label:
         raise HTTPException(422, "label must be one nonempty line")
     _check_logo(body.style)
@@ -109,8 +124,11 @@ def create_core_batch(body: CoreBatchCreate) -> dict[str, Any]:
 
 
 @router.get("/batches/{batch_id}")
-def get_core_batch(batch_id: str) -> dict[str, Any]:
+def get_core_batch(
+    batch_id: str, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None
+    require_batch_access(_db, batch_id, user)
     batch = CoreBatchRepository(_db).get(batch_id)
     if batch is None:
         raise HTTPException(404, "batch not found")
@@ -118,8 +136,11 @@ def get_core_batch(batch_id: str) -> dict[str, Any]:
 
 
 @router.post("/", status_code=201)
-def create_core(body: CoreCreate) -> dict[str, Any]:
+def create_core(
+    body: CoreCreate, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None
+    require_project_access(_db, body.project_id, user)
     try:
         with _db.transaction():
             result = CoreRepository(_db).create(body.project_id, body.run_ids)
@@ -129,19 +150,29 @@ def create_core(body: CoreCreate) -> dict[str, Any]:
 
 
 @router.get("/{compilation_id}")
-def get_core(compilation_id: str) -> dict[str, Any]:
+def get_core(
+    compilation_id: str, user: CurrentUser
+) -> dict[str, Any]:
+    assert _db is not None
+    require_compilation_access(_db, compilation_id, user)
     return _get(compilation_id)
 
 
 @router.get("/{compilation_id}/suggestions")
-def suggestions(compilation_id: str) -> list[dict[str, Any]]:
+def suggestions(
+    compilation_id: str, user: CurrentUser
+) -> list[dict[str, Any]]:
     assert _db is not None
+    require_compilation_access(_db, compilation_id, user)
     return CoreRepository(_db).suggestions(_get(compilation_id))
 
 
 @router.put("/{compilation_id}")
-def edit_core(compilation_id: str, body: CoreEdit) -> dict[str, Any]:
+def edit_core(
+    compilation_id: str, body: CoreEdit, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None
+    require_compilation_access(_db, compilation_id, user)
     with _db.transaction():
         compilation = _get(compilation_id)
         if compilation["status"] not in ("draft", "completed"):
@@ -184,8 +215,11 @@ def edit_core(compilation_id: str, body: CoreEdit) -> dict[str, Any]:
 
 
 @router.put("/{compilation_id}/style")
-def update_core_style(compilation_id: str, style: CoreStyle) -> dict[str, Any]:
+def update_core_style(
+    compilation_id: str, style: CoreStyle, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None
+    require_compilation_access(_db, compilation_id, user)
     with _db.transaction():
         compilation = _get(compilation_id)
         if compilation["status"] not in ("draft", "completed"):
@@ -196,8 +230,11 @@ def update_core_style(compilation_id: str, style: CoreStyle) -> dict[str, Any]:
 
 
 @router.post("/{compilation_id}/render")
-def start_render(compilation_id: str) -> dict[str, Any]:
+def start_render(
+    compilation_id: str, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None and _queue is not None
+    require_compilation_access(_db, compilation_id, user)
     with _db.transaction():
         compilation = _get(compilation_id)
         if compilation["status"] != "draft" or not compilation["moments"]:
@@ -233,8 +270,11 @@ def start_render(compilation_id: str) -> dict[str, Any]:
 
 
 @router.post("/{compilation_id}/retry")
-def retry_render(compilation_id: str) -> dict[str, Any]:
+def retry_render(
+    compilation_id: str, user: CurrentUser
+) -> dict[str, Any]:
     assert _db is not None and _queue is not None
+    require_compilation_access(_db, compilation_id, user)
     with _db.transaction():
         compilation = _get(compilation_id)
         if compilation["status"] not in ("failed", "cancelled") or not compilation["short_id"]:
@@ -259,9 +299,12 @@ def retry_render(compilation_id: str) -> dict[str, Any]:
 
 
 @router.post("/{compilation_id}/rerender")
-def rerender_core(compilation_id: str) -> dict[str, Any]:
+def rerender_core(
+    compilation_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Create a new Short version, keeping the original render available."""
     assert _db is not None and _queue is not None
+    require_compilation_access(_db, compilation_id, user)
     with _db.transaction():
         compilation = _get(compilation_id)
         if compilation["status"] != "completed" or not compilation["short_id"]:

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Badge, Card, EmptyState, MediaIcon, PageHeader, Stat } from '@/components/ui';
-import { API_URL, api } from '@/lib/api';
+import { api, mediaUrl } from '@/lib/api';
 
 type Short = {
   id: string;
@@ -58,7 +58,7 @@ export default function AutopilotClient() {
 
   function downloadMedia(url: string) {
     const link = document.createElement('a');
-    link.href = `${API_URL}${url}?download=1`;
+    link.href = mediaUrl(`${url}?download=1`);
     link.download = '';
     document.body.appendChild(link);
     link.click();
@@ -72,7 +72,7 @@ export default function AutopilotClient() {
     if (!short.subtitle_url) return;
     setSrtLoading(true);
     try {
-      const res = await fetch(`${API_URL}${short.subtitle_url}`, { cache: 'no-store' });
+      const res = await fetch(mediaUrl(short.subtitle_url), { cache: 'no-store' });
       if (res.ok) {
         setSrtText(await res.text());
       }
@@ -141,9 +141,9 @@ export default function AutopilotClient() {
         <div className="autopilot-shorts-grid">
           {items.map((short) => <Card key={short.id}>
             <div id={`short-${short.id}`} className="autopilot-short">
-              <video controls preload="metadata" crossOrigin="anonymous" poster={`${API_URL}${short.thumbnail_url}`} src={`${API_URL}${short.video_url}`}>
+              <video controls preload="metadata" crossOrigin="anonymous" poster={short.thumbnail_url ? mediaUrl(short.thumbnail_url) : undefined} src={mediaUrl(short.video_url)}>
                 {short.subtitle_url && (
-                  <track kind="subtitles" src={`${API_URL}${short.subtitle_url}?format=vtt`} label="Subtitles" default />
+                  <track kind="subtitles" src={mediaUrl(`${short.subtitle_url}?format=vtt`)} label="Subtitles" default />
                 )}
               </video>
               <div className="btn-row"><span className="chip">{short.project_name}</span><Badge status={short.short_type} label={short.short_type} /></div>

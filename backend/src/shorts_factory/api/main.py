@@ -86,6 +86,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         "will fail until installed")
         set_state(db, queue, storage, settings=settings,
                   ffmpeg_available=ffmpeg_ok)
+        from .auth_deps import init_auth_deps
+        from .auth_routes import init_auth_routes
+        init_auth_deps(db)
+        init_auth_routes(db)
         from .core_routes import init_core
         init_core(db, queue, settings)
         from .ai_routes import init_ai_routes
@@ -142,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(PrivateNetworkAccessMiddleware)
     app.include_router(router)
     from .ai_routes import _ai
+    from .auth_routes import router as auth_router
     from .autopilot_routes import _router as autopilot_router
     from .branding_routes import router as branding_router
     from .core_routes import router as core_router
@@ -149,6 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .settings_routes import _settings_router
     from .storage_routes import router as storage_router
     from .template_routes import router as template_router
+    app.include_router(auth_router)
     app.include_router(_ai)
     app.include_router(core_router)
     app.include_router(product_router)

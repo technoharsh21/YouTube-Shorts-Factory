@@ -54,8 +54,18 @@ class InvalidJobTransition(ValueError):
     pass
 
 
+class User(BaseModel):
+    id: str
+    username: str
+    display_name: str = ""
+    is_admin: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
 class Project(BaseModel):
     id: str
+    user_id: str | None = None
     name: str = Field(min_length=1, max_length=200)
     status: str = "active"
     storage_path: str

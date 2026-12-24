@@ -22,7 +22,6 @@ from pydantic import BaseModel, Field, ValidationError
 from ..audio.bgm_library import BGMMood
 from ..db.database import Database
 from ..db.repos import (
-    ShortRepository,
     SourceVideoRepository,
 )
 from ..jobs.queue import JobQueue
@@ -34,6 +33,7 @@ from ..render.profile import (
     profile_from_settings,
 )
 from ..storage.layout import StorageLayout
+from .auth_deps import CurrentUser, require_short_access
 
 if TYPE_CHECKING:
     from ..config import Settings
@@ -483,7 +483,9 @@ def effective_render_settings() -> dict[str, Any]:
 
 
 @router.get("/shorts/{short_id}/preview")
-def short_preview(short_id: str) -> FileResponse:
+def short_preview(
+    short_id: str, user: CurrentUser
+) -> FileResponse:
     """Fast low-resolution preview of a short. NOT a pipeline artifact:
     never validated, never reusable as the real render, purely a look-check.
     Cached on disk per (source, range, profile) fingerprint.
@@ -499,9 +501,7 @@ def short_preview(short_id: str) -> FileResponse:
     db = _require_db()
     if _settings is None or _storage is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "not ready")
-    short = ShortRepository(db).get(short_id)
-    if short is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "short not found")
+    short = require_short_access(db, short_id, user)
     candidate = CandidateRepository(db).get(short["candidate_id"])
     source = SourceVideoRepository(db).get(short["source_id"])
     if candidate is None or source is None:

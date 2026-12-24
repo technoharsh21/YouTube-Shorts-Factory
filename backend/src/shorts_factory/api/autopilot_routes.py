@@ -22,7 +22,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..autopilot.model import (
@@ -42,7 +42,9 @@ from ..db.repos import (
 )
 from ..jobs.queue import JobQueue
 from ..logging_setup import get_logger
+from ..models import User
 from ..storage.layout import StorageLayout
+from .auth_deps import CurrentUser, require_project_access, require_short_access
 from ..youtube.metadata_builder import (
     clean_series_title,
     enrich_short_metadata,
@@ -154,10 +156,10 @@ class AutopilotStartResponse(BaseModel):
 
 
 @_router.get("/overview")
-def get_autopilot_overview() -> dict[str, Any]:
+def get_autopilot_overview(user: CurrentUser) -> dict[str, Any]:
     """Retrieve aggregate counts across review queue, scheduled queue, and uploaded shorts."""
-    review_queue = get_review_queue()
-    reviewed = get_reviewed_shorts()
+    review_queue = _list_review_shorts(reviewed=False, user_id=user.id)
+    reviewed = _list_review_shorts(reviewed=True, user_id=user.id)
 
     return {
         "pending_review_count": len(review_queue),
@@ -168,18 +170,18 @@ def get_autopilot_overview() -> dict[str, Any]:
 
 
 @_router.get("/review-queue")
-def get_review_queue() -> list[dict[str, Any]]:
-    """Retrieve all rendered shorts across all projects pending creator review."""
-    return _list_review_shorts(reviewed=False)
+def get_review_queue(user: CurrentUser) -> list[dict[str, Any]]:
+    """Retrieve all rendered shorts across the user's projects pending creator review."""
+    return _list_review_shorts(reviewed=False, user_id=user.id)
 
 
 @_router.get("/reviewed")
-def get_reviewed_shorts() -> list[dict[str, Any]]:
-    """Retrieve manually approved, rejected and published shorts."""
-    return _list_review_shorts(reviewed=True)
+def get_reviewed_shorts(user: CurrentUser) -> list[dict[str, Any]]:
+    """Retrieve manually approved, rejected and published shorts for the user."""
+    return _list_review_shorts(reviewed=True, user_id=user.id)
 
 
-def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
+def _list_review_shorts(*, reviewed: bool, user_id: str) -> list[dict[str, Any]]:
     db = _get_db()
     with db.connect() as conn:
         rows = conn.execute(
@@ -189,12 +191,14 @@ def _list_review_shorts(*, reviewed: bool) -> list[dict[str, Any]]:
                    p.name AS project_name,
                    sv.filename AS source_filename
             FROM shorts s
-            LEFT JOIN projects p ON p.id = s.project_id
+            JOIN projects p ON p.id = s.project_id
             LEFT JOIN source_videos sv ON sv.id = s.source_id
             WHERE s.status = 'completed'
               AND s.output_path IS NOT NULL
+              AND p.user_id = ?
             ORDER BY s.created_at DESC
-            """
+            """,
+            (user_id,),
         ).fetchall()
 
     items: list[dict[str, Any]] = []
@@ -302,8 +306,13 @@ def _set_review_status(
 
 
 @_router.post("/reviewed/{short_id}/publish")
-def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, Any]:
+def mark_published(
+    short_id: str,
+    payload: ManualPublishPayload,
+    user: CurrentUser,
+) -> dict[str, Any]:
     """Record creator-confirmed publication; never call YouTube or enqueue a job."""
+    require_short_access(_get_db(), short_id, user)
     url = (payload.youtube_url or "").strip() or None
     if url:
         from urllib.parse import urlparse
@@ -318,13 +327,13 @@ def mark_published(short_id: str, payload: ManualPublishPayload) -> dict[str, An
 
 
 @_router.delete("/shorts/{short_id}")
-def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
+def delete_short_from_autopilot(
+    short_id: str, user: CurrentUser
+) -> dict[str, Any]:
     """Delete a short from disk and database."""
     db = _get_db()
+    short = require_short_access(db, short_id, user)
     short_repo = ShortRepository(db)
-    short = short_repo.get(short_id)
-    if not short:
-        raise HTTPException(status_code=404, detail="Short not found")
 
     out_path = short.get("output_path")
     if out_path:
@@ -343,7 +352,9 @@ def delete_short_from_autopilot(short_id: str) -> dict[str, Any]:
 
 
 @_router.post("/scan", response_model=AutopilotScanResponse)
-def scan_directory(req: AutopilotScanRequest) -> AutopilotScanResponse:
+def scan_directory(
+    req: AutopilotScanRequest, user: CurrentUser
+) -> AutopilotScanResponse:
     """Legacy directory scan endpoint."""
     config = AutopilotConfig(
         folder_path=req.folder_path,
@@ -363,7 +374,9 @@ def scan_directory(req: AutopilotScanRequest) -> AutopilotScanResponse:
 
 
 @_router.post("/start", response_model=AutopilotStartResponse)
-def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
+def start_autopilot(
+    req: AutopilotStartRequest, user: CurrentUser
+) -> AutopilotStartResponse:
     """Legacy start endpoint."""
     config = AutopilotConfig(
         folder_path=req.folder_path,
@@ -380,6 +393,12 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
     )
     orch = _get_orchestrator()
     state = orch.initialize_run(config)
+    if state.project_id:
+        with _get_db().connect() as conn:
+            conn.execute(
+                "UPDATE projects SET user_id = ? WHERE id = ?",
+                (user.id, state.project_id),
+            )
 
     queue = _queue
     for ep in state.episodes:
@@ -425,6 +444,7 @@ def start_autopilot(req: AutopilotStartRequest) -> AutopilotStartResponse:
 
 @_router.get("/status")
 def get_autopilot_status(
+    user: CurrentUser,
     run_id: str | None = Query(default=None),
     project_id: str | None = Query(default=None),
 ) -> dict[str, Any]:
@@ -436,18 +456,22 @@ def get_autopilot_status(
     if state and state.project_id:
         target_project_id = state.project_id
 
-    if not target_project_id:
+    if target_project_id:
+        require_project_access(db, target_project_id, user)
+    else:
         with db.connect() as conn:
             row = conn.execute(
                 "SELECT id FROM projects WHERE status = 'active'"
+                " AND user_id = ?"
                 " AND json_extract(settings_json, '$.autopilot') = 1"
-                " ORDER BY created_at DESC LIMIT 1"
+                " ORDER BY created_at DESC LIMIT 1",
+                (user.id,),
             ).fetchone()
             if row:
                 target_project_id = str(row["id"])
 
-    if not target_project_id and not state:
-        overview = get_autopilot_overview()
+    if not target_project_id:
+        overview = get_autopilot_overview(user=user)
         return {
             "status": "idle",
             "message": "No active autopilot run. Select a folder to start.",
@@ -603,8 +627,13 @@ def get_autopilot_status(
 
 
 @_router.post("/reset")
-def reset_autopilot_data(clear_db: bool = Query(default=True)) -> dict[str, Any]:
-    """Reset active autopilot states and clear project/short/job tables."""
+def reset_autopilot_data(
+    user: CurrentUser,
+    clear_db: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Reset active autopilot states and clear project/short/job tables (admin only)."""
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required.")
     global _active_states
     _active_states.clear()
 
